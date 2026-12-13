@@ -13,9 +13,11 @@ describe("unload level", () => {
     expect(autoLevel(settings(2048))).toBe("minimal");
     expect(autoLevel(settings(0))).toBe("minimal");
   });
-  it("a phone uses at least 'light' when automatic", () => {
+  it("a phone uses at least 'light' and running on battery steps down to 'balanced' or 'aggressive'", () => {
     expect(autoLevel(settings(0), true)).toBe("light");
     expect(autoLevel(settings(256), true)).toBe("balanced");
+    expect(autoLevel(settings(0), false, true)).toBe("balanced");
+    expect(autoLevel(settings(256), false, true)).toBe("aggressive");
   });
   it("a level chosen in settings wins over the performance level", () => {
     expect(unloadLevelOf(settings(4096, { "perf.uiUnload": "aggressive" }))).toBe("aggressive");

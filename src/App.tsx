@@ -234,6 +234,10 @@ function AppInner() {
       startUnloader({
         settings: () => useStore.getState().settings,
         mobile: () => isMobileOs(useStore.getState().info?.os),
+        onBattery: () => {
+          const st = useStore.getState();
+          return Boolean(st.settings?.performance.reduceOnBattery && (st.budget?.tier === "saver" || (st.budget?.intensity ?? 50) <= 35));
+        },
         before: () => {
           rememberScrolls();
           keepSelection(useStore.getState().selection);

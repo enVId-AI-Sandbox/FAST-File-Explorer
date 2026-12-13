@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 export const isDevicePath = (p: string) => p.slice(0, 6).toLowerCase() === "mtp://";
 
 /** Below this charge, on battery, optional background work waits. */
-export const LOW_BATTERY = 0.2;
+export const LOW_BATTERY = 0.3;
 
 export const isLowBattery = (b: { charging: boolean; level: number } | null | undefined) => !!b && !b.charging && b.level < LOW_BATTERY;
 

@@ -31,8 +31,75 @@ const BIG_PER_DIR: usize = 32;
 pub struct ScanProgress {
     /// Files and folders seen so far.
     pub entries: AtomicU64,
+    /// Non-directory files seen so far.
+    pub files: AtomicU64,
     /// Total size of the files seen so far.
     pub bytes: AtomicU64,
+}
+
+/// Which signal produced the expected-total / remaining-items estimate.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum EstimateSource {
+    Index,
+    Snapshot,
+    Inodes,
+    BytesRatio,
+}
+
+/// Query filesystem used inode count on Unix (`statvfs`). Returns `None` on non-Unix
+/// or filesystems that do not expose inode counts (e.g. FAT/exFAT/virtual mounts).
+#[cfg(unix)]
+pub fn used_inodes(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let cstr = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(cstr.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let total = st.f_files as u64;
+    let free = st.f_ffree as u64;
+    (total > 0 && total > free).then(|| total - free)
+}
+
+#[cfg(not(unix))]
+pub fn used_inodes(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// Estimate `(expected_total, remaining_est, source)` from the best available prior:
+/// local index count > previous saved snapshot file count > Unix volume inodes > used-bytes ratio.
+/// Always clamps `expected_total >= seen` so `remaining_est` is monotonic and non-negative.
+pub fn estimate_remaining(
+    seen_files: u64,
+    seen_entries: u64,
+    seen_bytes: u64,
+    index_total: Option<u64>,
+    snapshot_files: Option<u64>,
+    volume_used_inodes: Option<u64>,
+    volume_used_bytes: Option<u64>,
+) -> Option<(u64, u64, EstimateSource)> {
+    if let Some(idx) = index_total.filter(|&n| n > 0) {
+        let expected = idx.max(seen_entries);
+        return Some((expected, expected.saturating_sub(seen_entries), EstimateSource::Index));
+    }
+    if let Some(snap) = snapshot_files.filter(|&n| n > 0) {
+        let expected = snap.max(seen_files);
+        return Some((expected, expected.saturating_sub(seen_files), EstimateSource::Snapshot));
+    }
+    if let Some(inodes) = volume_used_inodes.filter(|&n| n > 0) {
+        let expected = inodes.max(seen_entries);
+        return Some((expected, expected.saturating_sub(seen_entries), EstimateSource::Inodes));
+    }
+    if let Some(used_bytes) = volume_used_bytes.filter(|&n| n > 0) {
+        if seen_files >= 256 && seen_bytes > 0 {
+            let est = ((used_bytes as f64 / seen_bytes as f64) * seen_files as f64).round() as u64;
+            let expected = est.max(seen_files);
+            return Some((expected, expected.saturating_sub(seen_files), EstimateSource::BytesRatio));
+        }
+    }
+    None
 }
 
 /// Called now and then during a scan with what has been measured so far.
@@ -244,6 +311,7 @@ fn scan_dir(path: &Path, node: &std::sync::Arc<LiveDir>, ctx: &Ctx) {
     }
     if let Some(p) = ctx.opts.progress {
         p.entries.fetch_add(seen, Ordering::Relaxed);
+        p.files.fetch_add(file_count, Ordering::Relaxed);
         p.bytes.fetch_add(bytes, Ordering::Relaxed);
     }
     let kids: Vec<std::sync::Arc<LiveDir>> = subdirs.iter().map(|(_, n)| std::sync::Arc::new(LiveDir::new(n.clone()))).collect();
@@ -562,6 +630,7 @@ pub fn scan_remote_with(
 
         if let Some(p) = ctx.opts.progress {
             p.entries.fetch_add(seen, Ordering::Relaxed);
+            p.files.fetch_add(file_count, Ordering::Relaxed);
             p.bytes.fetch_add(files_bytes, Ordering::Relaxed);
         }
 
@@ -1100,5 +1169,38 @@ mod tests {
         assert!(!a.types.is_empty());
         assert_eq!(a.largest[0].name, "c.raw");
         assert!(a.complete);
+    }
+
+    #[test]
+    fn remaining_estimate_prefers_index_then_snapshot_then_inodes_then_bytes_ratio() {
+        let progress = ScanProgress::default();
+        let d = sample();
+        let a = scan(d.path(), &UsageOptions { progress: Some(&progress), ..full() }).unwrap();
+        assert_eq!(progress.files.load(Ordering::Relaxed), a.file_count);
+        assert_eq!(progress.files.load(Ordering::Relaxed), 5);
+
+        assert_eq!(
+            estimate_remaining(100, 120, 10_000, Some(500), Some(400), Some(300), Some(90_000)),
+            Some((500, 380, EstimateSource::Index))
+        );
+        assert_eq!(
+            estimate_remaining(100, 120, 10_000, None, Some(400), Some(300), Some(90_000)),
+            Some((400, 300, EstimateSource::Snapshot))
+        );
+        // Monotonic clamping when folder grew past prior snapshot:
+        assert_eq!(
+            estimate_remaining(450, 500, 50_000, None, Some(400), None, None),
+            Some((450, 0, EstimateSource::Snapshot))
+        );
+        assert_eq!(
+            estimate_remaining(100, 120, 10_000, None, None, Some(1000), Some(90_000)),
+            Some((1000, 880, EstimateSource::Inodes))
+        );
+        // Bytes ratio requires a fair sample of >= 256 files first:
+        assert_eq!(estimate_remaining(100, 120, 10_000, None, None, None, Some(90_000)), None);
+        assert_eq!(
+            estimate_remaining(300, 340, 30_000, None, None, None, Some(90_000)),
+            Some((900, 600, EstimateSource::BytesRatio))
+        );
     }
 }

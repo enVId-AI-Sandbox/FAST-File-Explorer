@@ -3375,8 +3375,12 @@ pub struct AnalysisResult {
 struct AnalysisProgress {
     path: String,
     entries: u64,
+    files: u64,
     bytes: u64,
     elapsed_secs: f64,
+    expected_total: Option<u64>,
+    remaining_est: Option<u64>,
+    estimate_source: Option<usage::EstimateSource>,
     /// How busy the drive is right now. Only sent while the live graph is on.
     activity: Option<DriveActivity>,
 }
@@ -3459,7 +3463,34 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
             let keep = advanced_bool(&st, "cache.usageSnapshots", true)
                 && allowed
                 && (is_remote || !fast_core::cachepolicy::touches(&cache_rules(&st), &root));
-            let has_complete = !keep || usage::load_snapshot(&st.paths.usage, &root).is_some_and(|(a, _)| a.complete);
+            let saved_snap = if keep { usage::load_snapshot(&st.paths.usage, &root) } else { None };
+            let has_complete = !keep || saved_snap.as_ref().is_some_and(|(a, _)| a.complete);
+            let snapshot_files = saved_snap.as_ref().map(|(a, _)| a.file_count).filter(|&n| n > 0);
+            let index_total = (!is_remote && kind == fast_core::foldercache::SourceKind::Local)
+                .then(|| {
+                    st.index
+                        .read()
+                        .parts()
+                        .iter()
+                        .filter(|p| p.covers(&root))
+                        .find_map(|p| p.count_under(&root))
+                        .map(|n| n as u64)
+                })
+                .flatten();
+            let root_key = fast_core::foldercache::norm_key(&path);
+            let whole_drive_used_bytes = (!is_remote)
+                .then(|| {
+                    drives
+                        .iter()
+                        .find(|d| fast_core::foldercache::norm_key(&d.mount) == root_key)
+                        .map(|d| d.total.saturating_sub(d.available))
+                })
+                .flatten();
+            let volume_used_inodes = if whole_drive_used_bytes.is_some() {
+                usage::used_inodes(&root)
+            } else {
+                None
+            };
             let on_partial = |analysis: Analysis| {
                 let taken_at = now_secs();
                 if !has_complete {
@@ -3476,13 +3507,29 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
             let result = std::thread::scope(|scope| {
                 scope.spawn(|| {
                     while !finished.load(Ordering::Relaxed) {
+                        let seen_entries = progress.entries.load(Ordering::Relaxed);
+                        let seen_files = progress.files.load(Ordering::Relaxed);
+                        let seen_bytes = progress.bytes.load(Ordering::Relaxed);
+                        let est = usage::estimate_remaining(
+                            seen_files,
+                            seen_entries,
+                            seen_bytes,
+                            index_total,
+                            snapshot_files,
+                            volume_used_inodes,
+                            whole_drive_used_bytes,
+                        );
                         let _ = app.emit(
                             "analysis-progress",
                             AnalysisProgress {
                                 path: path.clone(),
-                                entries: progress.entries.load(Ordering::Relaxed),
-                                bytes: progress.bytes.load(Ordering::Relaxed),
+                                entries: seen_entries,
+                                files: seen_files,
+                                bytes: seen_bytes,
                                 elapsed_secs: started.elapsed().as_secs_f64(),
+                                expected_total: est.map(|e| e.0),
+                                remaining_est: est.map(|e| e.1),
+                                estimate_source: est.map(|e| e.2),
                                 activity: sampler.as_mut().map(|s| {
                                     let io = s.sample();
                                     DriveActivity { read_bps: io.read_bps, write_bps: io.write_bps }

@@ -77,7 +77,7 @@ import { dropOnPanes, endHover, hoverPanes } from "../split/state";
 import { driveSlot } from "../util/customIcons";
 import { deviceSlot, deviceTarget, driveTarget, iconTarget, serverSlot } from "../util/iconTarget";
 import { SETTING as LAYOUT_KEY, isDefault as layoutIsDefault, moveNav, parseLayout, placed, serializeLayout, zoneOf, type NavId, type Zone } from "../util/sideLayout";
-import { driveMenuItems, networkMenuItems, serverMenuItems } from "./driveActions";
+import { driveMenuItems, mapNetworkDrive, networkMenuItems, serverMenuItems } from "./driveActions";
 import { SIDE_NAMES, useChrome } from "../util/chrome";
 import { toggleTerminalPanel, useTerminal } from "../terminal/state";
 import { fileToolsItems } from "./toolsOpen";
@@ -2321,7 +2321,11 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
               menu: serverMenuItems(sv),
             });
           })}
-          <button className="side-item" title="Connect to an FTP, SFTP, SSH or WebDAV server" onClick={() => useStore.getState().openConnect()}>
+          <button className="side-item" title="Map a shared folder or network drive" onClick={() => void mapNetworkDrive(drives, info?.os !== "windows", info?.os)}>
+            <Icon name="network" />
+            {!collapsed && <span className="side-label">Map network location…</span>}
+          </button>
+          <button className="side-item" title="Connect to an FTP, SFTP, SSH, WebDAV, or SMB server" onClick={() => useStore.getState().openConnect()}>
             <Icon name="network" />
             {!collapsed && <span className="side-label">Connect to server…</span>}
           </button>

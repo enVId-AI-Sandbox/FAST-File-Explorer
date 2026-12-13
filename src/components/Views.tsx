@@ -46,7 +46,7 @@ function ReflowGrid({ className, children }: { className: string; children: Reac
   );
 }
 import { openGlobalContextMenu, updateGlobalContextMenu, type MenuItem } from "./ContextMenu";
-import { driveMenuItems, networkMenuItems, renameServer, serverMenuItems } from "./driveActions";
+import { driveMenuItems, mapNetworkDrive, networkMenuItems, renameServer, serverMenuItems } from "./driveActions";
 import { FileIcon, Icon } from "./Icons";
 import { usePulse } from "../util/pulse";
 import { sniffedLook } from "../util/sniffCache";
@@ -315,20 +315,43 @@ export function DrivesView() {
       {!appearance.showLocalDrives && !appearance.showNetworkDrives && <p className="muted">Local drives and network drives are both hidden. Turn one back on above.</p>}
       {!fresh && drives.length > 0 && <div className="loading-bar" title="Refreshing drive information and checking the network locations" />}
       {groups.map(
-        ([title, list]) =>
-          list.length > 0 && (
+        ([title, list]) => {
+          const alwaysShowNet = title === "Network locations" && appearance.showNetworkDrives;
+          if (list.length === 0 && !alwaysShowNet) return null;
+          return (
             <section key={title}>
               <h3>
                 <button className="section-fold" aria-expanded={!folded[title]} onClick={() => setFolded({ ...folded, [title]: !folded[title] })}>
                   <Icon name={folded[title] ? "chevron" : "expand"} size={10} /> {title} <span className="muted">({list.length})</span>
                 </button>
-                {title === "Network locations" && os === "windows" && (
-                  <button className="link-button section-action" title="Connect again to some or all of these with a new user name and password" onClick={() => useStore.getState().openSignIn()}>
-                    Sign in again…
-                  </button>
+                {title === "Network locations" && (
+                  <>
+                    <button
+                      className="link-button section-action"
+                      title="Map a network folder or shared drive"
+                      onClick={() => void mapNetworkDrive(drives, os !== "windows", os)}
+                    >
+                      Map network location…
+                    </button>
+                    <button
+                      className="link-button section-action"
+                      title="Connect to an SFTP, SSH, FTP, WebDAV, or SMB server"
+                      onClick={() => useStore.getState().openConnect()}
+                    >
+                      Connect to server…
+                    </button>
+                    {os === "windows" && list.length > 0 && (
+                      <button className="link-button section-action" title="Connect again to some or all of these with a new user name and password" onClick={() => useStore.getState().openSignIn()}>
+                        Sign in again…
+                      </button>
+                    )}
+                  </>
                 )}
               </h3>
-              {!folded[title] && <ReflowGrid className="card-grid drives">
+              {!folded[title] && list.length === 0 && (
+                <p className="muted">No network locations mapped yet. Use “Map network location…” or “Connect to server…” above.</p>
+              )}
+              {!folded[title] && list.length > 0 && <ReflowGrid className="card-grid drives">
                 {list.map((d) => {
                   const used = d.total - d.available;
                   const usedFraction = d.total > 0 ? used / d.total : 0;
@@ -393,7 +416,8 @@ export function DrivesView() {
                 })}
               </ReflowGrid>}
             </section>
-          ),
+          );
+        },
       )}
       {deviceGroups.map(
         ([title, list]) =>
@@ -455,6 +479,13 @@ export function DrivesView() {
           <h3>
             <button className="section-fold" aria-expanded={!folded.Servers} onClick={() => setFolded({ ...folded, Servers: !folded.Servers })}>
               <Icon name={folded.Servers ? "chevron" : "expand"} size={10} /> Servers <span className="muted">({servers.length})</span>
+            </button>
+            <button
+              className="link-button section-action"
+              title="Connect to an SFTP, SSH, FTP, WebDAV, or SMB server"
+              onClick={() => useStore.getState().openConnect()}
+            >
+              Connect to server…
             </button>
           </h3>
           {!folded.Servers && (

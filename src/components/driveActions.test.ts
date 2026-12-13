@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { explainNetError, needsSignIn } from "./driveActions";
+import { explainNetError, freeLetters, needsSignIn } from "./driveActions";
+
+const { readFileSync } = (await import(/* @vite-ignore */ "node:" + "fs")) as { readFileSync: (p: URL, enc: string) => string };
+const viewsSrc = readFileSync(new URL("./Views.tsx", import.meta.url), "utf8");
+const chromeSrc = readFileSync(new URL("./Chrome.tsx", import.meta.url), "utf8");
 
 describe("mapping a network drive", () => {
   it("asks to sign in when Windows says the sign-in was cancelled or refused", () => {
@@ -17,5 +21,13 @@ describe("mapping a network drive", () => {
     expect(explainNetError("System error 1219 has occurred.")).toMatch(/another user name/);
     expect(explainNetError("System error 53 has occurred.")).toMatch(/could not find/);
     expect(explainNetError("something else")).toBe("something else");
+  });
+  it("picks unused drive letters cleanly and surfaces Map network location buttons in Views and Sidebar", () => {
+    const free = freeLetters([{ mount: "C:\\" } as never, { mount: "Z:\\" } as never]);
+    expect(free).not.toContain("C");
+    expect(free).not.toContain("Z");
+    expect(free).toContain("Y");
+    expect(viewsSrc).toContain("Map network location…");
+    expect(chromeSrc).toContain("Map network location…");
   });
 });

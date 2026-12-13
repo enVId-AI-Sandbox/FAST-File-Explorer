@@ -4,7 +4,7 @@ import { useStore } from "../store";
 import { useTerminal } from "../terminal/state";
 import { pickFile, sshFolder } from "../util/pickFile";
 import { rawRemoteLabel, splitRemote } from "../util/path";
-import { migrateServerIcon } from "./driveActions";
+import { freeLetters, migrateServerIcon } from "./driveActions";
 import { Icon } from "./Icons";
 import { toggleRememberSshLogins, toggleRememberSshPassphrase } from "./Locks";
 
@@ -36,9 +36,10 @@ interface Fields {
   path: string;
   remember: boolean;
   name: string;
+  driveLetter: string;
 }
 
-const EMPTY: Fields = { protocol: "sftp", host: "", port: "", user: "", password: "", keyFile: "", tls: true, path: "", remember: true, name: "" };
+const EMPTY: Fields = { protocol: "sftp", host: "", port: "", user: "", password: "", keyFile: "", tls: true, path: "", remember: true, name: "", driveLetter: "" };
 
 /** Read `sftp://user@host:2222/folder`, `smb://host/share`, or `\\host\share` into form fields. */
 export function fieldsFromUrl(url: string): Partial<Fields> {
@@ -140,6 +141,16 @@ export function ConnectServer() {
     const usesSshKey = f.protocol === "sftp" || f.protocol === "ssh";
     const server: Server = { protocol: f.protocol, host: f.host.trim(), port, user: f.user.trim(), password: f.password, keyFile: usesSshKey && f.keyFile.trim() ? f.keyFile.trim() : null, tls: f.protocol === "dav" && f.tls, trust: trust ?? null };
     try {
+      const os = useStore.getState().info?.os;
+      if (server.protocol === "smb" && os === "windows" && f.driveLetter) {
+        const cleanShare = f.path.trim().replace(/\//g, "\\").replace(/^\\+/, "");
+        const unc = `\\\\${server.host}${cleanShare ? `\\${cleanShare}` : ""}`;
+        const mount = await api.networkMap(unc, f.driveLetter, server.user || undefined, server.password || undefined);
+        useStore.getState().refreshDrives();
+        close();
+        if (mount) useStore.getState().navigate(mount);
+        return;
+      }
       const url = await api.remoteConnect(
         server,
         f.path.trim() || undefined,
@@ -309,6 +320,17 @@ export function ConnectServer() {
             <span>{f.protocol === "smb" ? "Share & subfolder (required)" : "Remote folder (optional)"}</span>
             <input className="text-input" value={f.path} placeholder={f.protocol === "dav" ? "/remote.php/dav/files/me" : f.protocol === "smb" ? "media or Documents/Work" : "/home/me"} spellCheck={false} onChange={(e) => set("path", e.target.value)} />
           </label>
+          {f.protocol === "smb" && useStore.getState().info?.os === "windows" && (
+            <label className="batch-field">
+              <span>Drive letter (optional — leave blank for direct SMB browsing)</span>
+              <select className="text-input" value={f.driveLetter} onChange={(e) => set("driveLetter", e.target.value)}>
+                <option value="">Direct SMB connection (no drive letter)</option>
+                {freeLetters(useStore.getState().drives).map((l) => (
+                  <option key={l} value={`${l}:`}>{l}:</option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
         {plain && (

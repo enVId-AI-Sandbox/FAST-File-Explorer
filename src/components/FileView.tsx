@@ -2149,6 +2149,7 @@ export function FileView({ path }: { path: string }) {
               ? visibleRows.map((row) =>
                 (() => {
                   const e = entries[row.index];
+                  if (!e) return null;
                   if (mobile)
                     return (
                       <div key={e.name} className="file-row m-row" data-alt={(row.index & 1) === 1 || undefined} data-dir={e.isDir || undefined} style={{ transform: `translateY(${row.start}px)`, height: rowHeight }} {...itemProps(e, row.index)}>

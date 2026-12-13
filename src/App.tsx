@@ -4,7 +4,7 @@ import { dropThumbCache, trimThumbCache } from "./components/Thumb";
 import { clearFolderFillCache, trimFolderFillCache } from "./util/folderFill";
 import { forgetSniffed, trimSniffed } from "./util/sniffCache";
 import { clearOpenerCache, trimOpenerCache } from "./util/opener";
-import { Suspense, lazy, useEffect, useState, useSyncExternalStore } from "react";
+import { Component, Suspense, lazy, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { adoptJobs, api, on } from "./api";
 import { adv } from "./settings/advanced";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -680,8 +680,15 @@ function AppInner() {
             <SplitArea
               folder={loc.kind === "folder" ? loc.path : plainFolder(location)}
               allowed={loc.kind !== "folder" || (!isRemote(loc.path) && !isArchiveLoc(loc.path))}
-              main={
-                <>
+                main={
+                <ViewErrorBoundary
+                  resetKey={`${location}|${adv<boolean>(settings, "view.miller") ? "m" : "s"}`}
+                  onReset={() =>
+                    useStore.getState().updateSettings((s) => {
+                      s.advanced = { ...(s.advanced ?? {}), ["view.miller"]: false };
+                    })
+                  }
+                >
                   {loc.kind === "home" && <HomeView />}
                   {loc.kind === "thispc" && <DrivesView />}
                   {loc.kind === "trash" && <Part><TrashView /></Part>}
@@ -689,7 +696,7 @@ function AppInner() {
                   {loc.kind === "analyze" && <Part><AnalyzerView path={loc.path} /></Part>}
                   {loc.kind === "clear" && <Part><SmartClearView drive={loc.drive} /></Part>}
                   {loc.kind === "folder" && (adv<boolean>(settings, "view.miller") ? <MillerColumns path={loc.path} /> : <FileView path={loc.path} />)}
-                </>
+                </ViewErrorBoundary>
               }
             />
             {loc.kind === "folder" && <CommandLine />}
@@ -961,6 +968,38 @@ async function toggleFullscreen() {
     await w.setFullscreen(!(await w.isFullscreen()));
   } catch {
     /* no window to change (the browser preview, a phone) */
+  }
+}
+
+class ViewErrorBoundary extends Component<{ children: ReactNode; resetKey: string; onReset?: () => void }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="empty-state" data-error>
+          <strong>View failed to render</strong>
+          <span>{this.state.error.message}</span>
+          <button
+            className="primary"
+            onClick={() => {
+              this.props.onReset?.();
+              this.setState({ error: null });
+            }}
+          >
+            Reload view
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
   }
 }
 

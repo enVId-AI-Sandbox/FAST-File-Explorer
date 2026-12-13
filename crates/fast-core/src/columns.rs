@@ -87,19 +87,30 @@ pub fn values(path: &Path, keys: &[String]) -> BTreeMap<String, String> {
         }
     }
 
-    // Size in pixels, and what follows from it.
-    if wants_any(SHAPE) && !is_dir {
-        if let Some((w, h)) = pixel_size(path) {
-            let mut put = |k: &str, v: String| {
-                if asked(k) {
-                    out.insert(k.to_string(), v);
+    // Size in pixels, and what follows from it. Also populate `frameSize`/`dimensions` across images & video containers.
+    let need_shape = (wants_any(SHAPE) || asked("frameSize") || asked("dimensions")) && !is_dir;
+    if need_shape {
+        let missing_frame_size = asked("frameSize") && !out.contains_key("frameSize");
+        let missing_dimensions = asked("dimensions") && !out.contains_key("dimensions");
+        if wants_any(SHAPE) || missing_frame_size || missing_dimensions {
+            if let Some((w, h)) = pixel_size(path) {
+                if missing_frame_size {
+                    out.insert("frameSize".to_string(), format!("{w} × {h}"));
                 }
-            };
-            put("width", w.to_string());
-            put("height", h.to_string());
-            put("megapixels", format!("{:.1}", f64::from(w) * f64::from(h) / 1_000_000.0));
-            put("aspect", aspect(w, h));
-            put("shape", (if w > h { "Landscape" } else if h > w { "Portrait" } else { "Square" }).to_string());
+                if missing_dimensions {
+                    out.insert("dimensions".to_string(), format!("{w} × {h}"));
+                }
+                let mut put = |k: &str, v: String| {
+                    if asked(k) {
+                        out.insert(k.to_string(), v);
+                    }
+                };
+                put("width", w.to_string());
+                put("height", h.to_string());
+                put("megapixels", format!("{:.1}", f64::from(w) * f64::from(h) / 1_000_000.0));
+                put("aspect", aspect(w, h));
+                put("shape", (if w > h { "Landscape" } else if h > w { "Portrait" } else { "Square" }).to_string());
+            }
         }
     }
     if want_seconds {
@@ -233,5 +244,24 @@ mod tests {
     #[test]
     fn a_missing_file_gives_nothing() {
         assert!(values(Path::new("/definitely/not/here"), &keys(&["accessed"])).is_empty());
+    }
+
+    #[test]
+    fn frame_size_populates_for_images_and_videos() {
+        let d = tempfile::tempdir().unwrap();
+        let img = d.path().join("frame.png");
+        std::fs::write(&img, png(1920, 1080)).unwrap();
+        let v = values(&img, &keys(&["frameSize", "dimensions"]));
+        assert_eq!(v.get("frameSize").map(String::as_str), Some("1920 × 1080"));
+        assert_eq!(v.get("dimensions").map(String::as_str), Some("1920 × 1080"));
+
+        let mkv = d.path().join("clip.mkv");
+        let mut mkv_bytes = vec![0x1A, 0x45, 0xDF, 0xA3];
+        mkv_bytes.resize(32, 0);
+        mkv_bytes.extend_from_slice(&[0xE0, 0x8A, 0xB0, 0x82, 0x05, 0x00, 0xBA, 0x82, 0x02, 0xD0]);
+        std::fs::write(&mkv, mkv_bytes).unwrap();
+        let vm = values(&mkv, &keys(&["frameSize", "dimensions"]));
+        assert_eq!(vm.get("frameSize").map(String::as_str), Some("1280 × 720"));
+        assert_eq!(vm.get("dimensions").map(String::as_str), Some("1280 × 720"));
     }
 }

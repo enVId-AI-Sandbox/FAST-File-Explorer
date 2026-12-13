@@ -297,11 +297,20 @@ mod tests {
     #[test]
     fn owner_matches_verbatim_prefix_and_slash_variants() {
         let mut dirs = std::collections::HashMap::new();
-        let canonical = PathBuf::from(r"A:\Work\Sub");
-        dirs.insert(imp::watch_key(&canonical), canonical.clone());
-        let child_verbatim = PathBuf::from(r"\\?\a:/work/sub/DeletedFolder");
-        assert_eq!(imp::owner(&child_verbatim, &dirs), Some(canonical.clone()));
-        assert_eq!(imp::owner(std::path::Path::new(r"\\?\A:\Work\Sub"), &dirs), Some(canonical));
-        assert_eq!(imp::owner(std::path::Path::new(r"A:\Other\item"), &dirs), None);
+        if cfg!(windows) {
+            let canonical = PathBuf::from(r"A:\Work\Sub");
+            dirs.insert(imp::watch_key(&canonical), canonical.clone());
+            let child_verbatim = PathBuf::from(r"\\?\a:/work/sub/DeletedFolder");
+            assert_eq!(imp::owner(&child_verbatim, &dirs), Some(canonical.clone()));
+            assert_eq!(imp::owner(std::path::Path::new(r"\\?\A:\Work\Sub"), &dirs), Some(canonical));
+            assert_eq!(imp::owner(std::path::Path::new(r"A:\Other\item"), &dirs), None);
+        } else {
+            let canonical = PathBuf::from("/work/sub");
+            dirs.insert(imp::watch_key(&canonical), canonical.clone());
+            let child = PathBuf::from("/work/sub/DeletedFolder");
+            assert_eq!(imp::owner(&child, &dirs), Some(canonical.clone()));
+            assert_eq!(imp::owner(std::path::Path::new("/work/sub/"), &dirs), Some(canonical));
+            assert_eq!(imp::owner(std::path::Path::new("/other/item"), &dirs), None);
+        }
     }
 }

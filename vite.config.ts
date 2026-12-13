@@ -20,5 +20,8 @@ export default defineConfig({
   server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**"] } },
   // The app loads its files from disk, not over a network, so the usual 500 kB advice does not apply; the parts few people open are split out already.
   build: { target: "es2022", outDir: "dist", chunkSizeWarningLimit: 800 },
-  test: { include: ["src/**/*.test.ts", "website/src/**/*.test.ts"] },
+  test: {
+    include: ["src/**/*.test.ts", "website/src/**/*.test.ts", "scripts/**/*.test.ts"],
+    setupFiles: ["src/test/strictConsole.ts"],
+  },
 });

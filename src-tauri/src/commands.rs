@@ -1689,27 +1689,74 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 st.mark_cache_write("sizes");
             }
         };
-        for name in todo {
-            if cancel.load(Ordering::Relaxed) {
-                save(&st);
-                return;
-            }
-            let path = Path::new(&dir).join(&name);
-            let remember = policy.remember && !cache_off(&st, &path);
-            let stats = details::folder_stats(&path, threads, Some(&cancel));
-            if cancel.load(Ordering::Relaxed) {
-                save(&st);
-                return;
-            }
-            if stats.complete && !cache_off(&st, &path) {
-                let now_u64 = now_secs().max(0) as u64;
-                st.folder_stats_cache.lock().put(&path, stats.clone(), now_u64);
-                if remember {
-                    st.folder_sizes.lock().put(&path, stats.total_bytes, stats.files, now_u64);
+        if !todo.is_empty() && !cancel.load(Ordering::Relaxed) {
+            use rayon::prelude::*;
+            let sub_threads = if todo.len() <= 2 { threads } else { 1 };
+            let now_u64 = now_secs().max(0) as u64;
+            todo.into_par_iter().for_each(|name| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let path = Path::new(&dir).join(&name);
+                let remember = policy.remember && !cache_off(&st, &path);
+                let cached_child = |child: &Path| -> Option<(u64, u64)> {
+                    if !refresh {
+                        if let Some(hit) = st
+                            .folder_sizes
+                            .try_lock()
+                            .and_then(|c| c.get(child))
+                            .filter(|e| now_u64.saturating_sub(e.at) < policy.fresh_secs)
+                        {
+                            return Some((hit.bytes, hit.files));
+                        }
+                    }
+                    st.folder_stats_cache
+                        .try_lock()
+                        .and_then(|c| c.get(child, now_u64, policy.fresh_secs))
+                        .filter(|s| s.complete)
+                        .map(|s| (s.total_bytes, s.files))
+                };
+                let on_progress = |bytes: u64, files: u64| {
+                    if !cancel.load(Ordering::Relaxed) {
+                        let _ = app.emit(
+                            "folder-size",
+                            FolderSizeEvent {
+                                dir: dir.clone(),
+                                name: name.clone(),
+                                bytes,
+                                files,
+                                complete: false,
+                                cached: false,
+                            },
+                        );
+                    }
+                };
+                let (bytes, files, complete) = details::folder_size_fast(
+                    &path,
+                    sub_threads,
+                    Some(&cancel),
+                    Some(&cached_child),
+                    Some(&on_progress),
+                );
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if complete && !cache_off(&st, &path) && remember {
+                    st.folder_sizes.lock().put(&path, bytes, files, now_u64);
                     st.mark_cache_write("sizes");
                 }
-            }
-            let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name, bytes: stats.total_bytes, files: stats.files, complete: stats.complete, cached: false });
+                let _ = app.emit(
+                    "folder-size",
+                    FolderSizeEvent {
+                        dir: dir.clone(),
+                        name,
+                        bytes,
+                        files,
+                        complete,
+                        cached: false,
+                    },
+                );
+            });
         }
         if policy.remember {
             save(&st);

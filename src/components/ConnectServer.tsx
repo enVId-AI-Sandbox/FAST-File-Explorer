@@ -5,6 +5,7 @@ import { useTerminal } from "../terminal/state";
 import { pickFile, sshFolder } from "../util/pickFile";
 import { rawRemoteLabel, splitRemote } from "../util/path";
 import { freeLetters, migrateServerIcon } from "./driveActions";
+import { Select } from "./CustomSelect";
 import { Icon } from "./Icons";
 import { toggleRememberSshLogins, toggleRememberSshPassphrase } from "./Locks";
 
@@ -323,12 +324,15 @@ export function ConnectServer() {
           {f.protocol === "smb" && useStore.getState().info?.os === "windows" && (
             <label className="batch-field">
               <span>Drive letter (optional — leave blank for direct SMB browsing)</span>
-              <select className="text-input" value={f.driveLetter} onChange={(e) => set("driveLetter", e.target.value)}>
-                <option value="">Direct SMB connection (no drive letter)</option>
-                {freeLetters(useStore.getState().drives).map((l) => (
-                  <option key={l} value={`${l}:`}>{l}:</option>
-                ))}
-              </select>
+              <Select
+                ariaLabel="Drive letter"
+                value={f.driveLetter}
+                options={[
+                  { value: "", label: "Direct SMB connection (no drive letter)" },
+                  ...freeLetters(useStore.getState().drives).map((l) => ({ value: `${l}:`, label: `${l}:` })),
+                ]}
+                onChange={(v) => set("driveLetter", v)}
+              />
             </label>
           )}
         </div>

@@ -582,26 +582,33 @@ export function FileView({ path }: { path: string }) {
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, noDiskDetails, details, sortNeedsDisk, sort.key, colFilterIds.join()]);
+  const pathRef = useRef(path);
+  pathRef.current = path;
   useEffect(() => {
     setExtra({});
     asked.current = new Set();
   }, [path, forceVersion]);
   const fetchDetails = (names: string[]) => {
     if (!wanted.length) return;
+    const reqPath = path;
     const missing = names.filter((n) => wanted.some((k) => !asked.current.has(`${n}\0${k}`)));
     for (let at = 0; at < missing.length; at += 200) {
       const chunk = missing.slice(at, at + 200);
       for (const n of chunk) for (const k of wanted) asked.current.add(`${n}\0${k}`);
       void api
-        .columnValues(path, chunk, wanted)
-        .then((rows) =>
+        .columnValues(reqPath, chunk, wanted)
+        .then((rows) => {
+          if (pathRef.current !== reqPath) return;
           setExtra((prev) => {
             const next = { ...prev };
             for (const r of rows) next[r.name] = { ...next[r.name], ...r.values };
             return next;
-          }),
-        )
-        .catch(() => {});
+          });
+        })
+        .catch(() => {
+          if (pathRef.current !== reqPath) return;
+          for (const n of chunk) for (const k of wanted) asked.current.delete(`${n}\0${k}`);
+        });
     }
   };
   const sorted = useMemo(
@@ -950,14 +957,14 @@ export function FileView({ path }: { path: string }) {
     tilePosStateRef.current = { folder: path, map: nextMap };
   }, [tileLayoutItems, path]);
   useEffect(() => {
-    if (!wanted.length || !current) return;
+    if (!wanted.length || !current || visibleRows.length === 0) return;
     const t = setTimeout(
       () => fetchDetails(entries.slice(firstRow * columnsPerRow, (lastRow + 1) * columnsPerRow).map((e) => e.name)),
       scrollPlan.detailDelayMs,
     );
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstRow, lastRow, wanted.join(), entries, path, scrollPlan.detailDelayMs]);
+  }, [firstRow, lastRow, visibleRows.length, wanted.join(), entries, path, scrollPlan.detailDelayMs]);
   // Ordering by one of them needs it for every item, not just those on screen.
   // Filtering by one needs it for every item too, and so does the list of values to choose from.
   const openFilterDisk = !!colFilterOpen && columnDef(colFilterOpen.id)?.source === "disk";

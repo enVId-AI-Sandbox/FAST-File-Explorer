@@ -56,6 +56,7 @@ describe("extra columns", () => {
     expect(cellValue(columnDef("artist")!, e("a"), { artist: "Someone" })).toBe("Someone");
     expect(cellValue(columnDef("sizeOnDisk")!, e("a"), { sizeOnDisk: "2048" })).not.toBe("2048");
     expect(cellValue(columnDef("accessed")!, e("a"), { accessed: "1700000000000" })).not.toBe("");
+    expect(cellValue(columnDef("frameSize")!, e("pic.png"), { frameSize: "1920 × 1080" })).toBe("1920 × 1080");
     expect(cellValue(columnDef("extension")!, e("report.pdf"), undefined).toLowerCase()).toContain("pdf");
   });
 });

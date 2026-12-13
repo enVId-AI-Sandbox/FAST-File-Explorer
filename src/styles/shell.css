@@ -754,6 +754,10 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .os-rec[data-show] { visibility: visible; }
 .os-rec[data-show]::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px; background: var(--accent); transform: translateX(-50%) rotate(45deg); }
 .os-col > button { flex: 1; }
+.setup-simple-row { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.setup-simple-sep { font-size: 13px; text-align: center; }
+.os-card-simple { padding: 14px 18px; border-radius: 16px; }
+.os-card-simple strong { font-size: 18px; }
 
 /* Interface style: three big cards with a simple wireframe. */
 .os-card, .setup-mode { position: relative; display: flex; flex-direction: column; gap: 10px; align-items: stretch; padding: 18px; text-align: left; border-radius: 20px; border: 2px solid var(--border); background: color-mix(in srgb, var(--surface-raised) 88%, transparent); transition: transform 0.12s, box-shadow 0.12s, border-color 0.12s; }

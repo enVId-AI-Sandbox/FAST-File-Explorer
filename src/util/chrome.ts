@@ -15,7 +15,8 @@ export type Chrome =
   | "mac-classic"
   | "linux"
   | "kde"
-  | "xfce";
+  | "xfce"
+  | "simplified";
 
 /** The phone arrangements, each like the file manager that comes with that maker's phones. */
 export type PhoneChrome = "google" | "samsung" | "apple";
@@ -31,6 +32,7 @@ const ALL_CHROMES = new Set<Chrome>([
   "linux",
   "kde",
   "xfce",
+  "simplified",
 ]);
 
 /** The computer arrangement to use. A phone look saved in the settings shows as the nearest computer one. */
@@ -71,4 +73,5 @@ export const SIDE_NAMES: Record<Chrome, Record<string, string>> = {
   linux: LINUX_SIDE,
   kde: KDE_SIDE,
   xfce: LINUX_SIDE,
+  simplified: { Pinned: "Folders", Drives: "Drives" },
 };

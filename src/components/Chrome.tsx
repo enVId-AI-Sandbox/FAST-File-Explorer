@@ -1840,6 +1840,11 @@ const MAX_WIDTH = SIDEBAR_LIMITS.max;
 /** The address a saved server opens at. */
 export const serverUrl = savedServerUrl;
 
+/** Sections kept in the navigation bar under the barebones Simplified view. */
+export function isSimplifiedSidebarSection(section: string): boolean {
+  return section === "pinned" || section === "drives";
+}
+
 export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
   const pins = useStore((s) => s.pins);
   const places = useStore((s) => s.places);
@@ -2031,12 +2036,13 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
   // ---- where the five fixed entries are shown ----
   const layout = parseLayout(settings?.advanced?.[LAYOUT_KEY]);
   const setAdv = (key: string, value: boolean | number | string) => updateSettings((st) => void (st.advanced = { ...st.advanced, [key]: value }));
-  const showRecents = adv<boolean>(settings, "recents.show");
-  const shownZones = new Set<Zone>(["top", ...(appearance.showFrequent ? ["frequent" as const] : []), ...(showRecents ? ["recents" as const] : []), ...(appearance.showPinned ? ["pinned" as const] : []), ...(appearance.showDrives ? ["drives" as const] : [])]);
+  const simplified = chrome === "simplified";
+  const showRecents = adv<boolean>(settings, "recents.show") && !simplified;
+  const shownZones = new Set<Zone>(["top", ...(appearance.showFrequent && !simplified ? ["frequent" as const] : []), ...(showRecents ? ["recents" as const] : []), ...(appearance.showPinned ? ["pinned" as const] : []), ...(appearance.showDrives ? ["drives" as const] : [])]);
   const hiddenNav = new Set<NavId>([
-    ...(adv<boolean>(settings, "sidebar.showTrash") ? [] : ["trash" as const]),
-    ...(adv<boolean>(settings, "sidebar.showAnalyze") ? [] : ["analyze" as const]),
-    ...(adv<boolean>(settings, "sidebar.showClear") ? [] : ["clear" as const]),
+    ...(!simplified && adv<boolean>(settings, "sidebar.showTrash") ? [] : ["trash" as const]),
+    ...(!simplified && adv<boolean>(settings, "sidebar.showAnalyze") ? [] : ["analyze" as const]),
+    ...(!simplified && adv<boolean>(settings, "sidebar.showClear") ? [] : ["clear" as const]),
   ]);
   const where = placed(layout, shownZones, hiddenNav);
   const move = (id: NavId, zone: Zone) => setAdv(LAYOUT_KEY, serializeLayout(moveNav(layout, id, zone)));
@@ -2294,7 +2300,9 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
         {navRows("top")}
       </div>
 
-      {sidebarOrder(settings).map((id) => (
+      {sidebarOrder(settings)
+        .filter((id) => !simplified || isSimplifiedSidebarSection(id))
+        .map((id) => (
         <Fragment key={id}>
           {blocks[id]}
           {/* The strip below a section: entries can be dropped here to sit between sections. */}
@@ -2304,6 +2312,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
         </Fragment>
       ))}
 
+      {!simplified && (
       <div className="side-group" key="servers">
         {collapsed ? <div className="side-divider" /> : (
           <div className="side-heading" aria-expanded={!folded.has("servers")} title={folded.has("servers") ? "Click to expand" : "Click to collapse"} onClick={() => toggleFold("servers")}>
@@ -2331,7 +2340,8 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
           </button>
         </div>}
       </div>
-      {!isMobileOs(info?.os) && (
+      )}
+      {!simplified && !isMobileOs(info?.os) && (
         <div className="side-group side-terminal" key="terminal">
           {collapsed && <div className="side-divider" />}
           <button className="side-item" data-active={terminalOpen || undefined} title="Show or hide the built-in terminal (Ctrl+`)" aria-pressed={terminalOpen} onClick={toggleTerminalPanel}>

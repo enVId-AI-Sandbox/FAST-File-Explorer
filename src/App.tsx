@@ -628,8 +628,9 @@ function AppInner() {
 
   const loc = parseLocation(location);
   const winChrome = isWindowsChrome(chrome);
+  const hideSingleTab = !winChrome && chrome !== "simplified";
   // A hidden tab strip (Finder and GNOME show it only with two or more tabs) cannot own the window buttons.
-  const topFirst = panelsAt(layout, "top").filter((id) => !(id === "tabs" && !winChrome && tabCount < 2))[0];
+  const topFirst = panelsAt(layout, "top").filter((id) => !(id === "tabs" && hideSingleTab && tabCount < 2))[0];
   const tabsOwnWindowButtons = topFirst === "tabs";
   // The Finder-like and GNOME-like windows put the window buttons in the header row.
   const headerOwnsControls = !winChrome && topFirst === "address" && !layout.address.collapsed;
@@ -639,13 +640,15 @@ function AppInner() {
     switch (id) {
       case "tabs":
         // Finder and GNOME Files show the tab strip only once there is more than one tab.
-        if (!winChrome && tabCount < 2) return null;
+        if (hideSingleTab && tabCount < 2) return null;
         return <TabBar controls={tabsOwnWindowButtons && dock === "top"} vertical={vertical} />;
       case "address":
         if (chrome === "macos")
           return <Toolbar parts={["nav", "title", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "share", "more"]} iconOnly />} />;
         if (chrome === "linux")
           return <Toolbar parts={["nav", "address", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "more"]} iconOnly />} />;
+        if (chrome === "simplified")
+          return <Toolbar parts={["nav", "address"]} controls={headerOwnsControls} />;
         return <Toolbar />;
       case "commands":
         return <CommandBar vertical={vertical} onFilter={setFilterAnchor} />;

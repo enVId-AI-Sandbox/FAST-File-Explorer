@@ -111,6 +111,7 @@ export const ADVANCED: AdvDef[] = [
     ["linux", "Linux (GNOME Files)"],
     ["kde", "KDE Plasma (Dolphin)"],
     ["xfce", "Linux XFCE (Thunar)"],
+    ["simplified", "Simplified (Barebones)"],
     ["google", "Phone: Google (Files by Google)"],
     ["samsung", "Phone: Samsung (My Files)"],
     ["apple", "Phone: Apple (Files)"],

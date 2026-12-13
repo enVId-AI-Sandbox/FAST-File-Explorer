@@ -343,6 +343,21 @@ export function Setup() {
                     </div>
                   ))}
                 </div>
+                {!mobile && (
+                  <div className="setup-simple-row">
+                    <span className="muted setup-simple-sep">{t("Or start without an OS theme")}</span>
+                    <button
+                      className="os-card os-card-simple"
+                      role="radio"
+                      aria-checked={ui.id === "simplified"}
+                      data-on={ui.id === "simplified" || undefined}
+                      onClick={() => pickUi("simplified")}
+                    >
+                      <strong>{t("Simplified")}</strong>
+                      <span className="muted">{t("Just tabs, the directory bar, a clean navigation bar, and a streamlined file view.")}</span>
+                    </button>
+                  </div>
+                )}
               </>
             )}
             {step === 2 && (
@@ -372,6 +387,21 @@ export function Setup() {
                     </div>
                   ))}
                 </div>
+                {!mobile && (
+                  <div className="setup-simple-row">
+                    <span className="muted setup-simple-sep">{t("Or start without an OS theme")}</span>
+                    <button
+                      className="os-card os-card-simple"
+                      role="radio"
+                      aria-checked={ui.id === "simplified"}
+                      data-on={ui.id === "simplified" || undefined}
+                      onClick={() => pickUi("simplified")}
+                    >
+                      <strong>{t("Simplified")}</strong>
+                      <span className="muted">{t("Just tabs, the directory bar, a clean navigation bar, and a streamlined file view.")}</span>
+                    </button>
+                  </div>
+                )}
               </>
             )}
             {step === 3 && (

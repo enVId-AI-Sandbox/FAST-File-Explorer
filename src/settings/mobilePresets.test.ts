@@ -73,6 +73,7 @@ describe("phone looks", () => {
       "linux",
       "kde",
       "xfce",
+      "simplified",
     ]);
     for (const p of UI_PRESETS) expect(p.patch["advanced.ui.chrome"]).toBe(p.id);
   });

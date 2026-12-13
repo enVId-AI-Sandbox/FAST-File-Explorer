@@ -386,16 +386,18 @@ export type Platform =
   | "linux"
   | "kde"
   | "xfce"
+  | "simplified"
   | "google"
   | "samsung"
   | "apple";
 
-export type OsGroup = "windows" | "macos" | "linux" | "mobile";
+export type OsGroup = "windows" | "macos" | "linux" | "simple" | "mobile";
 
 export const OS_GROUPS: ReadonlyArray<{ id: Exclude<OsGroup, "mobile">; label: string }> = [
   { id: "windows", label: "Windows" },
   { id: "macos", label: "macOS" },
   { id: "linux", label: "Linux" },
+  { id: "simple", label: "Simple (Barebones)" },
 ];
 
 export interface UiPreset {
@@ -761,6 +763,34 @@ export const UI_PRESETS: UiPreset[] = [
       "advanced.files.singleClickOpen": false,
       "advanced.files.sizeUnits": "decimal",
       keys: LINUX_KEYS,
+    },
+  },
+  {
+    id: "simplified",
+    name: "Simplified",
+    osGroup: "simple",
+    description: "Barebones, calm layout separate from any OS: tabs, the directory bar, a clean left navigation bar (Home, Folders, Drives), and a streamlined content viewer.",
+    recommendedFor: "Newcomers or anyone who wants only the essentials on screen.",
+    themes: { dark: "dark", light: "light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": layoutOf("simplified"),
+      "advanced.ui.chrome": "simplified",
+      "advanced.ui.animations": true,
+      "advanced.ui.statusBar": false,
+      "advanced.ui.iconSize": 16,
+      "appearance.density": "comfortable",
+      "appearance.style.icons": "fluent",
+      "appearance.style.radius": 8,
+      "appearance.style.menu": "solid",
+      "appearance.style.folderColor": "classic",
+      "appearance.style.font": "ui",
+      "appearance.showDetailsPane": false,
+      "appearance.showFrequent": false,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "decimal",
+      keys: {},
     },
   },
   // ---- Phones and tablets. The phone layout has no docks or window buttons, so these

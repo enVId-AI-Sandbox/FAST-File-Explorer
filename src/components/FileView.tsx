@@ -3,6 +3,7 @@
 // 100,000 files scrolls as smoothly as one with ten.
 
 import { sk, skShift } from "../util/shortcutText";
+import { useChrome } from "../util/chrome";
 import { viewLevelOf } from "../util/viewLevel";
 import { createNotice, createPacer, loadingNotice, recallVisit, refreshMinMs, rememberVisit } from "../util/progressive";
 import { wheelSteps } from "../util/zoomKeys";
@@ -214,8 +215,13 @@ export function FileView({ path }: { path: string }) {
   const lastSelection = useRef<{ now: Set<string>; before: Set<string> }>({ now: new Set(), before: new Set() });
   const [width, setWidth] = useState(800);
   // The columns this folder shows: its own choice, else the one for all folders (always that one when "same columns in every folder" is on).
+  const chrome = useChrome();
   const ownColumns = columnsPerFolder(settings);
-  const columnSet = useStore((s) => (ownColumns ? s.folderViews[path]?.columns : undefined) ?? s.columnSet);
+  const rawColumnSet = useStore((s) => (ownColumns ? s.folderViews[path]?.columns : undefined) ?? s.columnSet);
+  const columnSet = useMemo(
+    () => (chrome === "simplified" && !ownColumns ? { ...rawColumnSet, order: ["name", "size", "modified"] } : rawColumnSet),
+    [chrome, ownColumns, rawColumnSet],
+  );
   const [colFilterOpen, setColFilterOpen] = useState<{ id: string; x: number; y: number } | null>(null);
   const [dragCol, setDragCol] = useState<{ id: string; to: number } | null>(null);
   const headerRef = useRef<HTMLDivElement>(null);

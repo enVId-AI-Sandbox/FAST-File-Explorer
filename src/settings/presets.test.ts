@@ -160,6 +160,7 @@ describe("interface presets", () => {
       "linux",
       "kde",
       "xfce",
+      "simplified",
       "google",
       "samsung",
       "apple",
@@ -238,7 +239,7 @@ describe("interface presets", () => {
       expect(p.osGroup).toBeTruthy();
       if (!p.mobile) desktopGroups.add(p.osGroup);
     }
-    expect([...desktopGroups].sort()).toEqual(["linux", "macos", "windows"]);
+    expect([...desktopGroups].sort()).toEqual(["linux", "macos", "simple", "windows"]);
   });
 });
 

@@ -8,6 +8,7 @@ import { retryFailedItems, retryTransferAsAdmin, useStore, type Sample } from ".
 import { reportFiles, reportOf } from "../util/jobReport";
 import { formatCount, formatDuration, formatEta, formatRate, formatSize } from "../util/format";
 import { baseName } from "../util/path";
+import { computeTransferTimeSplit } from "../util/transferSplit";
 import { failedGroups, folderOf } from "../util/retryFailed";
 import { adv } from "../settings/advanced";
 import { metricOn } from "../settings/transferMetrics";
@@ -680,6 +681,26 @@ function TransferDetail({ p, endedAt }: { p: Progress; endedAt?: number }) {
             <dd>{p.phase === "running" ? `${formatSize(p.bytesPerSec)}/s · ${p.filesPerSec >= 10 ? formatCount(p.filesPerSec) : p.filesPerSec.toFixed(1)} files/s` : "—"}</dd>
           </>
         )}
+        {on("timeSplit") && (() => {
+          const split = computeTransferTimeSplit(p);
+          return (
+            <>
+              <dt>Data vs metadata</dt>
+              <dd title={split.breakdown ?? split.summary}>
+                <div className="split-row">
+                  <div className="split-bar" aria-label={split.summary}>
+                    <span className="split-seg-data" style={{ width: `${split.dataPct}%` }} />
+                    <span className="split-seg-meta" style={{ width: `${split.metaPct}%` }} />
+                  </div>
+                  <span>{split.summary}</span>
+                  {split.measured && split.metadataBound && (
+                    <span className="split-badge">Metadata-bound ({split.metaPct}%)</span>
+                  )}
+                </div>
+              </dd>
+            </>
+          );
+        })()}
       </dl>
       <button className="link-button" onClick={() => setMore(!more)}>
         {more ? "Fewer details" : "More details"}
@@ -765,12 +786,15 @@ function TransferDetail({ p, endedAt }: { p: Progress; endedAt?: number }) {
               <dd>{formatSize(p.peakBytesPerSec)}/s · {p.peakFilesPerSec.toFixed(1)} files/s</dd>
             </>
           )}
-          {on("timeSplit") && (
-            <>
-              <dt>Time spent on</dt>
-              <dd>{Math.round(p.overheadShare * 100)}% per-file work, {Math.round((1 - p.overheadShare) * 100)}% moving data</dd>
-            </>
-          )}
+          {on("timeSplit") && (() => {
+            const split = computeTransferTimeSplit(p);
+            return split.breakdown ? (
+              <>
+                <dt>Metadata breakdown</dt>
+                <dd>{split.breakdown}</dd>
+              </>
+            ) : null;
+          })()}
           {on("skippedErrors") && (
             <>
               <dt>Skipped / errors</dt>

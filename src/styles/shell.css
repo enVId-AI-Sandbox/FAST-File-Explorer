@@ -245,6 +245,11 @@
 .transfer-row { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 8px; border-radius: var(--radius-small); }
 .transfer-row:hover { background: var(--surface-hover); }
 .transfer-detail { padding: 6px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+.split-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.split-bar { display: flex; width: 110px; height: 7px; border-radius: 999px; overflow: hidden; background: var(--surface-active); flex-shrink: 0; }
+.split-seg-data { display: block; height: 100%; background: var(--accent); }
+.split-seg-meta { display: block; height: 100%; background: var(--warn, #e5a93c); }
+.split-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--warn, #e5a93c) 20%, transparent); color: var(--text); }
 .transfer-facts { grid-template-columns: 130px 1fr; }
 .speed-graph { width: 100%; height: auto; max-height: 240px; background: var(--bg); border-radius: var(--radius-small); }
 .graph-grid { stroke: var(--border); stroke-width: 1; }

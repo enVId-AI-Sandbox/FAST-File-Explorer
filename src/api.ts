@@ -441,6 +441,14 @@ export interface Progress {
   conflict?: ConflictInfo | null;
   display: "bytes" | "files" | "mixed";
   overheadShare: number;
+  dataSecs?: number;
+  metaSecs?: number;
+  metaBreakdown?: {
+    dirsSecs: number;
+    openCloseSecs: number;
+    attrsSecs: number;
+  };
+  timeSplitMeasured?: boolean;
   current: string;
   errors: TransferError[];
   errorCount: number;

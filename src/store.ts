@@ -1889,6 +1889,12 @@ export const useStore = create<State>((set, get) => ({
 
   setViewLevel: (level) => {
     const next = Math.max(0, Math.min(VIEW_LEVELS.length - 1, level));
+    const wasMiller = adv<boolean>(get().settings, "view.miller");
+    if (wasMiller) {
+      get().updateSettings((s) => {
+        s.advanced = { ...(s.advanced ?? {}), ["view.miller"]: false };
+      });
+    }
     if (isPerFolder(get().settings, "view")) {
       // This folder keeps its own view; one that is the same as the default is not stored.
       const loc = activeLocation();

@@ -1254,16 +1254,17 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       },
     ]);
 
-  const viewMenu = (e: React.MouseEvent) =>
-    below(e, [
+  const viewMenu = (e: React.MouseEvent) => {
+    const millerOn = adv<boolean>(settings, "view.miller");
+    return below(e, [
       ...[...VIEW_LEVELS].reverse().map((name) => ({
         id: `view-${name}`,
         label: VIEW_NAMES[name],
-        checked: VIEW_LEVELS[level] === name,
+        checked: !millerOn && VIEW_LEVELS[level] === name,
         run: () => setViewLevel(VIEW_LEVELS.indexOf(name)),
       })),
       ...splitMenuItems(),
-      { id: "miller", label: "Miller columns", checked: adv<boolean>(settings, "view.miller"), run: () => updateSettings((s) => void (s.advanced["view.miller"] = !adv<boolean>(s, "view.miller"))) },
+      { id: "miller", label: "Miller columns", checked: millerOn, run: () => updateSettings((s) => void (s.advanced = { ...(s.advanced ?? {}), ["view.miller"]: !adv<boolean>(s, "view.miller") })) },
       { id: "choose-details", label: "Choose details…", run: () => useStore.setState({ chooseDetailsOpen: true }) },
       {
         id: "details-pane",
@@ -1281,6 +1282,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       },
       { id: "sidebar", label: "Navigation pane", checked: !settings.appearance.sidebarCollapsed, run: () => updateSettings((s) => void (s.appearance.sidebarCollapsed = !s.appearance.sidebarCollapsed)) },
     ]);
+  };
 
   const share = (e: React.MouseEvent) =>
     below(e, [
@@ -1591,7 +1593,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
                         name === "xl" ? "Extra large" : name[0].toUpperCase() + name.slice(1),
                         name === "details" || name === "list" ? "list" : "grid",
                         () => setViewLevel(VIEW_LEVELS.indexOf(name)),
-                        { on: VIEW_LEVELS[level] === name, title: VIEW_NAMES[name] },
+                        { on: !adv<boolean>(settings, "view.miller") && VIEW_LEVELS[level] === name, title: VIEW_NAMES[name] },
                       ),
                     )}
                   </>,
@@ -1610,7 +1612,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
                       "miller",
                       "Miller columns",
                       "split",
-                      () => updateSettings((s) => void (s.advanced["view.miller"] = !adv<boolean>(s, "view.miller"))),
+                      () => updateSettings((s) => void (s.advanced = { ...(s.advanced ?? {}), ["view.miller"]: !adv<boolean>(s, "view.miller") })),
                       { on: adv<boolean>(settings, "view.miller") },
                     )}
                   </>,

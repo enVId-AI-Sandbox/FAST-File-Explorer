@@ -518,7 +518,7 @@ mod tests {
         let dir = tempfile::tempdir_in(std::env::var("HOME").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir())).unwrap();
         let f = dir.path().join("fast-trashbin-test-file.txt");
         std::fs::write(&f, b"hello").unwrap();
-        if crate::platform::trash(&[f.clone()]).is_err() {
+        if crate::platform::trash(std::slice::from_ref(&f)).is_err() {
             return; // no usable trash here
         }
         let bin = list().unwrap();
@@ -529,10 +529,10 @@ mod tests {
         assert_eq!(item.size, Some(5));
         assert!(item.path.as_deref().is_some_and(|p| std::path::Path::new(p).exists()), "{item:?}");
         // Put back.
-        assert_eq!(restore(&[item.id.clone()]).unwrap(), 1);
+        assert_eq!(restore(std::slice::from_ref(&item.id)).unwrap(), 1);
         assert_eq!(std::fs::read(&f).unwrap(), b"hello");
         // Trash again and delete for good.
-        crate::platform::trash(&[f.clone()]).unwrap();
+        crate::platform::trash(std::slice::from_ref(&f)).unwrap();
         let id = list().unwrap().items.into_iter().find(|i| i.name == "fast-trashbin-test-file.txt").unwrap().id;
         assert_eq!(purge(&[id]).unwrap(), 1);
         assert!(!f.exists());

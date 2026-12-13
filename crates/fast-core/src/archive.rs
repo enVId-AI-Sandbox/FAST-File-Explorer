@@ -99,6 +99,7 @@ pub(crate) fn count_files(path: &Path) -> u64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_tree(
     zip: &mut zip::ZipWriter<BufWriter<File>>,
     path: &Path,
@@ -433,7 +434,7 @@ mod tests {
         let src = tmp.path().join("project");
         tree(&src);
         let zip = tmp.path().join("project.zip");
-        let made = compress(&[src.clone()], &zip, &no()).unwrap();
+        let made = compress(std::slice::from_ref(&src), &zip, &no()).unwrap();
         assert_eq!(made.files, 3);
         assert!(fs::metadata(&zip).unwrap().len() < 100_000, "the repeated bytes compress");
 
@@ -478,7 +479,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("d");
         fs::create_dir(&dir).unwrap();
-        let err = compress(&[dir.clone()], &dir.join("d.zip"), &no()).unwrap_err();
+        let err = compress(std::slice::from_ref(&dir), &dir.join("d.zip"), &no()).unwrap_err();
         assert!(err.to_string().contains("itself"));
     }
 

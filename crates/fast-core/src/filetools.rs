@@ -709,7 +709,9 @@ pub fn find_duplicates(roots: &[PathBuf], o: &DupOpts, cancel: &AtomicBool, prog
         let name = if o.by == "nameSize" { file_name(&p).to_lowercase() } else { String::new() };
         by_size.entry((size, name)).or_default().push((p, m));
     }
-    let mut groups: Vec<((u64, String), Vec<(PathBuf, i64)>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
+    type SizeKey = (u64, String);
+    type FileEntryRec = (PathBuf, i64);
+    let mut groups: Vec<(SizeKey, Vec<FileEntryRec>)> = by_size.into_iter().filter(|(_, v)| v.len() > 1).collect();
     let total: u64 = groups.iter().map(|(_, v)| v.len() as u64).sum();
     let done = std::sync::atomic::AtomicU64::new(0);
     let mut out = Vec::new();
@@ -717,15 +719,15 @@ pub fn find_duplicates(roots: &[PathBuf], o: &DupOpts, cancel: &AtomicBool, prog
         for ((size, _), members) in groups.drain(..) {
             stopped(cancel)?;
             // The first 64 KB tells most different files apart cheaply; only the rest are read in full.
-            let heads: Vec<(Option<[u8; 32]>, (PathBuf, i64))> = members.into_par_iter().map(|m| (hash_part(&m.0, Some(64 * 1024)), m)).collect();
-            let mut by_head: HashMap<[u8; 32], Vec<(PathBuf, i64)>> = HashMap::new();
+            let heads: Vec<(Option<[u8; 32]>, FileEntryRec)> = members.into_par_iter().map(|m| (hash_part(&m.0, Some(64 * 1024)), m)).collect();
+            let mut by_head: HashMap<[u8; 32], Vec<FileEntryRec>> = HashMap::new();
             for (h, m) in heads {
                 if let Some(h) = h {
                     by_head.entry(h).or_default().push(m);
                 }
             }
             for (_, same_head) in by_head.into_iter().filter(|(_, v)| v.len() > 1) {
-                let full: Vec<(Option<[u8; 32]>, (PathBuf, i64))> = same_head
+                let full: Vec<(Option<[u8; 32]>, FileEntryRec)> = same_head
                     .into_par_iter()
                     .map(|m| {
                         let h = if cancel.load(Ordering::Relaxed) { None } else { hash_part(&m.0, None) };
@@ -804,7 +806,7 @@ pub struct GrepSummary {
 fn decode_text(bytes: &[u8]) -> Option<String> {
     if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
         let be = bytes[0] == 0xFE;
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|&c| if be { u16::from_be_bytes(c) } else { u16::from_le_bytes(c) }).collect();
         return Some(String::from_utf16_lossy(&units));
     }
     Some(String::from_utf8_lossy(bytes).into_owned())
@@ -989,8 +991,7 @@ fn convert_one(src: &Path, o: &ConvertOpts) -> Res<PathBuf> {
         }
         _ => {
             drop(file);
-            let r = img.save_with_format(&out, fmt);
-            r
+            img.save_with_format(&out, fmt)
         }
     };
     if let Err(e) = res {
@@ -1334,13 +1335,13 @@ mod tests {
         assert_eq!((img.width(), img.height()), (100, 50));
         assert!(r[1].error.is_some());
         // The same again does not overwrite.
-        let r = convert_images(&[src.clone()], &o, &no(), &quiet).unwrap();
+        let r = convert_images(std::slice::from_ref(&src), &o, &no(), &quiet).unwrap();
         assert!(r[0].out.as_ref().unwrap().ends_with("pic-small (2).jpg"));
-        let half = convert_images(&[src.clone()], &ConvertOpts { format: "bmp".into(), percent: Some(50), out_dir: Some(d.path().join("half")), ..ConvertOpts::default() }, &no(), &quiet).unwrap();
+        let half = convert_images(std::slice::from_ref(&src), &ConvertOpts { format: "bmp".into(), percent: Some(50), out_dir: Some(d.path().join("half")), ..ConvertOpts::default() }, &no(), &quiet).unwrap();
         let img = image::open(half[0].out.as_ref().unwrap()).unwrap();
         assert_eq!((img.width(), img.height()), (100, 50));
         // Converting a picture to its own format in its own folder with no suffix would replace it.
-        let same = convert_images(&[src.clone()], &ConvertOpts { format: "png".into(), ..ConvertOpts::default() }, &no(), &quiet).unwrap();
+        let same = convert_images(std::slice::from_ref(&src), &ConvertOpts { format: "png".into(), ..ConvertOpts::default() }, &no(), &quiet).unwrap();
         assert!(same[0].error.is_some());
         let webp = convert_images(&[src], &ConvertOpts { format: "webp".into(), ..ConvertOpts::default() }, &no(), &quiet).unwrap();
         assert!(webp[0].error.is_none(), "{:?}", webp[0].error);

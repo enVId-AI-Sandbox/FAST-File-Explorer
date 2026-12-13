@@ -150,7 +150,8 @@ mod imp {
                     wanted_map.entry(k).or_insert(p);
                 }
             }
-            let (to_unwatch, to_watch): (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) = {
+            type WatchTargetList = Vec<(String, PathBuf)>;
+            let (to_unwatch, to_watch): (WatchTargetList, WatchTargetList) = {
                 let watched = self.watched.lock();
                 let gone = watched
                     .iter()

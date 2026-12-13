@@ -185,18 +185,6 @@ mod imp {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    #[cfg(test)]
-    mod dnd_tests {
-        use super::percent_decode;
-
-        #[test]
-        fn percent_decode_handles_stray_percent_before_multibyte_utf8() {
-            assert_eq!(percent_decode("%C3%A9"), "é");
-            assert_eq!(percent_decode("foo%🦀bar"), "foo%🦀bar");
-            assert_eq!(percent_decode("%ZZ%20ok"), "%ZZ ok");
-        }
-    }
-
     /// The path the drag library will hand to the shell: it makes every path absolute and "real" first, which
     /// turns a mapped network drive (`U:\\folder`) into the share it points at (`\\\\server\\share\\folder`).
     #[cfg(windows)]
@@ -490,6 +478,18 @@ mod imp {
             Ok(())
         }
     }
+
+    #[cfg(test)]
+    mod dnd_tests {
+        use super::percent_decode;
+
+        #[test]
+        fn percent_decode_handles_stray_percent_before_multibyte_utf8() {
+            assert_eq!(percent_decode("%C3%A9"), "é");
+            assert_eq!(percent_decode("foo%🦀bar"), "foo%🦀bar");
+            assert_eq!(percent_decode("%ZZ%20ok"), "%ZZ ok");
+        }
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -539,7 +539,7 @@ mod tests {
         let dir = std::env::temp_dir();
         let here = dir.to_string_lossy().into_owned();
         if !cfg!(windows) {
-            assert_eq!(existing_paths_in_text(&format!("\"{here}\"\n")), [here.clone()]);
+            assert_eq!(existing_paths_in_text(&format!("\"{here}\"\n")), std::slice::from_ref(&here));
             assert!(existing_paths_in_text(&format!("{here}\nthis is just a sentence")).is_empty());
             assert!(existing_paths_in_text("/definitely/not/here").is_empty());
             assert!(existing_paths_in_text("hello").is_empty());

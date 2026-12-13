@@ -182,7 +182,7 @@ impl Hub {
             let _ = core::append_record(&self.st.paths.task_history, &r);
             self.records.lock().push(r.clone());
             // Trimmed now and then rather than after every run.
-            if self.records.lock().len() % 50 == 0 {
+            if self.records.lock().len().is_multiple_of(50) {
                 self.trim();
             }
         }
@@ -478,10 +478,10 @@ impl Hub {
             let _ = self.start(&id, "a folder changed", false);
         }
         // Drives and devices that appeared.
-        if tick_no % 2 == 0 && tasks.iter().any(|t| t.enabled && t.triggers.iter().any(|tr| matches!(tr, Trigger::DriveConnected { .. }))) {
+        if tick_no.is_multiple_of(2) && tasks.iter().any(|t| t.enabled && t.triggers.iter().any(|tr| matches!(tr, Trigger::DriveConnected { .. }))) {
             self.check_drives(&tasks);
         }
-        if tick_no % 6 == 0 {
+        if tick_no.is_multiple_of(6) {
             self.save_state();
         }
     }

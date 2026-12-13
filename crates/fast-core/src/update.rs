@@ -197,7 +197,7 @@ fn fits_arch(name: &str, arm: bool) -> bool {
 
 /// The best installer among a release's files for this computer: the kind that installs without
 /// questions first.
-pub fn pick_asset<'a>(assets: &'a [Value], t: Target) -> Option<&'a Value> {
+pub fn pick_asset(assets: &[Value], t: Target) -> Option<&Value> {
     let rank = |k: InstallerKind| -> Option<u8> {
         match (t.os, k) {
             ("windows", InstallerKind::Nsis) => Some(0),

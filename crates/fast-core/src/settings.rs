@@ -493,17 +493,11 @@ impl Default for Search {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ContextMenu {
     /// Ids of entries hidden from the right-click menu.
     pub hidden: Vec<String>,
-}
-
-impl Default for ContextMenu {
-    fn default() -> Self {
-        ContextMenu { hidden: Vec::new() }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

@@ -646,11 +646,11 @@ pub(crate) fn pump(from: &mut dyn std::io::Read, to: &mut dyn std::io::Write, ct
     let mut total = 0u64;
     loop {
         ctl.check()?;
-        let n = from.read(&mut buf).map_err(|e| fail(e))?;
+        let n = from.read(&mut buf).map_err(fail)?;
         if n == 0 {
             return Ok(total);
         }
-        to.write_all(&buf[..n]).map_err(|e| fail(e))?;
+        to.write_all(&buf[..n]).map_err(fail)?;
         total += n as u64;
         (ctl.on_bytes)(n as u64);
     }

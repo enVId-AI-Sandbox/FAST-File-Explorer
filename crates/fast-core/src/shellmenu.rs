@@ -512,8 +512,8 @@ mod imp {
         }
         // BGRA -> RGBA. Menu bitmaps are premultiplied when they have alpha;
         // those without alpha come back with alpha 0 everywhere.
-        let has_alpha = px.chunks_exact(4).any(|p| p[3] != 0);
-        for p in px.chunks_exact_mut(4) {
+        let has_alpha = px.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+        for p in px.as_chunks_mut::<4>().0 {
             let (b, g, r, a) = (p[0], p[1], p[2], p[3]);
             if has_alpha {
                 let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255) / a as u32).min(255) as u8 };

@@ -1683,7 +1683,6 @@ dependencies = [
  "mp4",
  "mtp-rs",
  "notify",
- "open",
  "parking_lot",
  "plist",
  "portable-pty",

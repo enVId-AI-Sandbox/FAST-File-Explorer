@@ -670,7 +670,7 @@ pub fn collect() -> SystemReport {
             _ => merged.push(p),
         }
     }
-    merged.sort_by(|a, b| b.memory.cmp(&a.memory));
+    merged.sort_by_key(|p| std::cmp::Reverse(p.memory));
     merged.truncate(8);
     report.software.biggest = merged;
 

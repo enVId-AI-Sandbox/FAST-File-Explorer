@@ -77,6 +77,7 @@ pub fn count_dir(path: &Path) -> Result<u64> {
 /// On Windows uses `FindFirstFileExW(LARGE_FETCH)` directly, passing raw extension / mtime / size
 /// without allocating `FileEntry` or filename Strings for non-record files.
 /// Returns `Ok(any_child_seen)` so callers know whether `path` is empty without another syscall.
+#[allow(clippy::type_complexity)]
 pub(crate) fn scan_dir_stats(
     path: &Path,
     cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -636,15 +637,15 @@ pub fn rename_by_copy(path: &Path, new_name: &str, cancel: &std::sync::atomic::A
             let _ = fs::remove_file(&target);
             return Ok(None);
         }
-        let n = input.read(&mut buf).map_err(|e| fail(e))?;
+        let n = input.read(&mut buf).map_err(fail)?;
         if n == 0 {
             break;
         }
-        output.write_all(&buf[..n]).map_err(|e| fail(e))?;
+        output.write_all(&buf[..n]).map_err(fail)?;
         done += n as u64;
         progress(done, meta.len().max(done));
     }
-    output.flush().map_err(|e| fail(e))?;
+    output.flush().map_err(fail)?;
     if let Ok(t) = meta.modified() {
         let _ = output.set_modified(t);
     }

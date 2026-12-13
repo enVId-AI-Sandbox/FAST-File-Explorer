@@ -480,6 +480,7 @@ mod windows_imp {
         out
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn classify_ace(
         account: String,
         name: String,

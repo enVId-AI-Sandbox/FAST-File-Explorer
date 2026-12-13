@@ -60,8 +60,9 @@ pub fn sniff_head(ext: &str, head: &[u8]) -> Option<&'static str> {
     }
 }
 
+type SniffCacheKey = (PathBuf, u64, i64);
 /// Answers already found: (path, length, modified) → answer. Emptied when it grows large.
-static SEEN: Mutex<Option<HashMap<(PathBuf, u64, i64), Option<&'static str>>>> = Mutex::new(None);
+static SEEN: Mutex<Option<HashMap<SniffCacheKey, Option<&'static str>>>> = Mutex::new(None);
 
 /// As `sniff_head`, for a file on disk (cached while the file does not change). Fails when the file cannot be read.
 pub fn sniff_path(path: &Path) -> io::Result<Option<&'static str>> {

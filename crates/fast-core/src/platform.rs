@@ -43,7 +43,7 @@ pub fn windows_build() -> u32 {
 /// The build number from text like "22621" or "10.0.22621".
 #[cfg(any(windows, test))]
 fn parse_build(text: &str) -> u32 {
-    text.split('.').filter_map(|p| p.trim().parse::<u32>().ok()).filter(|n| *n >= 1000).last().unwrap_or(0)
+    text.split('.').filter_map(|p| p.trim().parse::<u32>().ok()).rfind(|n| *n >= 1000).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -136,7 +136,7 @@ fn shell_open(path: &Path, class: Option<&str>) -> Result<()> {
         info.lpFile = file.as_ptr();
         info.lpClass = class.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
         info.lpDirectory = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
-        info.nShow = SW_SHOWNORMAL as i32;
+        info.nShow = SW_SHOWNORMAL;
         if ShellExecuteExW(&mut info) == 0 {
             return Err(CoreError::io(path, std::io::Error::last_os_error()));
         }
@@ -561,7 +561,7 @@ pub fn run_elevated(program: &Path, args: &[String]) -> Result<Elevation> {
         info.lpVerb = verb.as_ptr();
         info.lpFile = file.as_ptr();
         info.lpParameters = params.as_ptr();
-        info.nShow = SW_HIDE as i32;
+        info.nShow = SW_HIDE;
         if ShellExecuteExW(&mut info) == 0 {
             let code = GetLastError();
             return if code == ERROR_CANCELLED {
@@ -654,7 +654,7 @@ pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
             info.fMask = SEE_MASK_INVOKEIDLIST;
             info.lpVerb = verb.as_ptr();
             info.lpFile = file.as_ptr();
-            info.nShow = SW_SHOW as i32;
+            info.nShow = SW_SHOW;
             let ok = ShellExecuteExW(&mut info) != 0;
             let _ = tx.send(ok);
             let until = std::time::Instant::now() + std::time::Duration::from_secs(3);

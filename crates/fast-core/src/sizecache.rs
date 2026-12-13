@@ -120,7 +120,7 @@ impl SizeCache {
             return;
         }
         let mut by_age: Vec<(u64, String)> = self.map.iter().map(|(k, v)| (v.at, k.clone())).collect();
-        by_age.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        by_age.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         for (_, k) in by_age.into_iter().skip(max) {
             self.map.remove(&k);
         }

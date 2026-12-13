@@ -273,7 +273,7 @@ impl Session for Dav {
         let mut total = 0u64;
         loop {
             ctl.check()?;
-            let n = body.read(&mut buf).map_err(|e| fail(e))?;
+            let n = body.read(&mut buf).map_err(fail)?;
             if n == 0 {
                 return Ok(total);
             }

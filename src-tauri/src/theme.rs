@@ -49,7 +49,7 @@ pub fn system_dark(window: &tauri::WebviewWindow) -> bool {
 pub fn for_new_window(app: &tauri::AppHandle) -> Color {
     use tauri::Manager;
     let saved = app.try_state::<crate::state::Shared>().map(|s| s.settings.read().appearance.theme.clone()).unwrap_or_default();
-    let dark = app.get_webview_window("main").map_or(true, |w| system_dark(&w));
+    let dark = app.get_webview_window("main").is_none_or(|w| system_dark(&w));
     background(&saved, dark)
 }
 

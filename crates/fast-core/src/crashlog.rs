@@ -320,7 +320,7 @@ pub fn redact(text: &str) -> String {
             res.push(' ');
         }
         let at = word.find('@');
-        if at.map_or(false, |a| a > 0 && word[a..].contains('.')) {
+        if at.is_some_and(|a| a > 0 && word[a..].contains('.')) {
             res.push_str("<email>");
         } else {
             res.push_str(word);
@@ -409,7 +409,7 @@ fn build(kind: &str, message: &str, location: Option<&str>, started: u64, versio
 fn pending_commands(trail: &[String]) -> Vec<String> {
     let mut open: Vec<(String, String)> = Vec::new();
     for l in trail {
-        let body = l.splitn(2, ' ').nth(1).unwrap_or("");
+        let body = l.split_once(' ').map_or("", |(_, b)| b);
         if let Some(name) = body.strip_prefix("-> ") {
             open.push((name.trim().to_string(), l.clone()));
         } else if let Some(rest) = body.strip_prefix("<- ").or_else(|| body.strip_prefix("!! ")) {
@@ -662,12 +662,12 @@ mod tests {
 
         assert!(delete_one(&dir, "../evil.txt").is_err());
         assert!(delete_one(&dir, "other.txt").is_err());
-        assert_eq!(delete_one(&dir, "crash-2026-01-01-00-00-01.txt").unwrap(), true);
+        assert!(delete_one(&dir, "crash-2026-01-01-00-00-01.txt").unwrap());
         assert!(!a.exists());
         assert!(!a.with_extension("sent").exists());
         assert!(b.exists());
         assert_eq!(list(&dir).len(), 1);
-        assert_eq!(delete_one(&dir, "crash-2026-01-01-00-00-99.txt").unwrap(), false);
+        assert!(!delete_one(&dir, "crash-2026-01-01-00-00-99.txt").unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

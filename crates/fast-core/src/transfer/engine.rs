@@ -884,6 +884,7 @@ fn phase1(spec: &TransferSpec, shared: &Shared, tx: &chan::Sender<Found>) {
     let _ = tx.send(Found::Done { moved_dirs: moved.into_inner() });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     id: u64,
     spec: TransferSpec,
@@ -1284,7 +1285,7 @@ fn run(
     // files keep scan order, which preserves on-disk locality.
     let items = if method == Method::Native { items } else { Vec::new() };
     let (mut large, small): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| i.size >= large_threshold);
-    large.sort_by(|a, b| b.size.cmp(&a.size));
+    large.sort_by_key(|a| std::cmp::Reverse(a.size));
     for i in small {
         let _ = small_tx.send(i);
     }
@@ -1607,7 +1608,7 @@ fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Pl
                     Flight::settle(&mut flights, shared, false);
                 }
                 match rx.recv_timeout(Duration::from_millis(40)) {
-                    Ok(line) => match {
+                    Ok(line) => {
                         let event = method::parse(method, &line);
                         if method.is_robocopy() && failures.len() < 200 {
                             if let Some(f) = method::robocopy_failure(&line) {
@@ -1620,8 +1621,7 @@ fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Pl
                                 awaiting_reason = false;
                             }
                         }
-                        event
-                    } {
+                        match event {
                         method::Event::Started { size, name } => {
                             flights.push(Flight { dst: flight_destination(top, &name), size, credited: 0, born: Instant::now() });
                             Flight::settle(&mut flights, shared, false);
@@ -1641,8 +1641,9 @@ fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Pl
                             total_bytes = total_bytes.max(bytes);
                             total_files = total_files.max(files);
                         }
-                        method::Event::Nothing => {}
-                    },
+                            method::Event::Nothing => {}
+                        }
+                    }
                     Err(chan::RecvTimeoutError::Timeout) => {}
                     Err(chan::RecvTimeoutError::Disconnected) => break,
                 }
@@ -2210,6 +2211,7 @@ fn copy_direct(src: &Path, dst: &Path, size: u64, plan: &Plan, spec: &TransferSp
         let block = shared.chunk_len(plan.buffer_bytes);
         // Linux: let the kernel move each chunk without bringing it into this
         // program (measured about 1.6x faster than read and write here).
+        #[allow(clippy::never_loop)]
         loop {
             if !shared.checkpoint() {
                 return Ok(false);
@@ -2977,7 +2979,7 @@ mod tests {
         let l2 = last.clone();
         let h = start(1, spec(vec![src.path().join("x.txt")], dst.path(), Op::Copy, Conflict::Ask), Budget { io_threads: 2, ..Budget::minimal() }, Vec::new(), None, move |p| *l2.lock().unwrap() = Some(p));
         let t0 = Instant::now();
-        while last.lock().unwrap().as_ref().map_or(true, |p| p.conflict.is_none()) && t0.elapsed() < Duration::from_secs(10) {
+        while last.lock().unwrap().as_ref().is_none_or(|p| p.conflict.is_none()) && t0.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(5));
         }
         h.cancel();

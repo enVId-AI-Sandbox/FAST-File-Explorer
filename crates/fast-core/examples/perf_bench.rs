@@ -47,7 +47,7 @@ fn main() {
 
     // 2. Tree indexing + FASTIDX2 save/load
     let t_scan = Instant::now();
-    let idx = Index::scan(&[tree.clone()], &ScanOptions::default());
+    let idx = Index::scan(std::slice::from_ref(&tree), &ScanOptions::default());
     let scan_ms = ms(t_scan.elapsed());
     let entries_per_sec = (idx.len() as f64 / (scan_ms / 1000.0)).round() as u64;
 

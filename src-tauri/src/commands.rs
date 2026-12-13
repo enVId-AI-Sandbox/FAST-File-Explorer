@@ -2374,7 +2374,7 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                             if thumbs::thumbnail_with(&p, thumb_px, Some(state.paths.thumbs.as_path()), &opts).is_ok() {
                                 generated += 1;
                                 state.mark_cache_write("thumbnails");
-                                if generated % 24 == 0 {
+                                if generated.is_multiple_of(24) {
                                     current_disk = disk_footprint(&state.paths.thumbs).0;
                                     if current_disk >= max_disk_bytes {
                                         break;
@@ -2872,13 +2872,7 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     };
     let workers = scaled_threads.min(roots.len().max(1)).min(if speed == "max" { 4 } else { 2 });
     let per_root_threads = (scaled_threads / workers).max(1);
-    let cap = if everything && budget.index_max_entries == 0 {
-        0
-    } else if budget.index_max_entries == 0 {
-        0
-    } else {
-        budget.index_max_entries
-    };
+    let cap = budget.index_max_entries;
     let per_root_cap = if cap == 0 { 0 } else { (cap / roots.len().max(1)).max(cap / 3) };
     st.cache_activity.index_scan_progress.store(0, Ordering::Relaxed);
     st.cache_activity.index_scan_bytes.store(0, Ordering::Relaxed);
@@ -4066,7 +4060,7 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
         spec.max_parallel = s.transfer.max_parallel;
         // The list of files being copied is only tracked when its line is switched on.
         let shown = |id: &str| s.advanced.get(&format!("transfer.show.{id}")).and_then(|v| v.as_bool()).unwrap_or(true);
-        spec.early_start_ms = adv_num(&s, "transfer.earlyStartMs", 500).min(10_000) as u64;
+        spec.early_start_ms = adv_num(&s, "transfer.earlyStartMs", 500).min(10_000);
         spec.speed_test = s.advanced.get("transfers.speedTest").and_then(|v| v.as_bool()).unwrap_or(false);
         spec.active_files = if shown("activeFiles") { adv_num(&s, "transfer.activeFilesCount", 4).clamp(1, 16) as usize } else { 0 };
         let rules = fast_core::transfer::method::Rules {
@@ -4885,7 +4879,7 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
             }
             let (show_dev, show_other) = device_settings(&st);
             let intensity = st.budget.read().intensity;
-            if show_dev && intensity > 10 && tick % 3 == 0 {
+            if show_dev && intensity > 10 && tick.is_multiple_of(3) {
                 use std::hash::Hasher;
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 fast_core::devices::signature(&mut h);
@@ -5895,7 +5889,7 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
             }
             (cpu, mem, virt, disk, sys.total_memory(), sys.available_memory(), children)
         };
-        webview_procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+        webview_procs.sort_by_key(|a| std::cmp::Reverse(a.memory_bytes));
         let webview_mem: u64 = webview_procs.iter().map(|p| p.memory_bytes).sum();
         let webview_cpu: f32 = webview_procs.iter().map(|p| p.cpu_percent).sum();
 
@@ -6481,7 +6475,7 @@ pub async fn directory_storage_profile(state: State<'_, Shared>, path: String) -
             st.listings.lock().ram_stats_under(&root);
         let (list_disk_total_b, list_disk_total_items) = disk_footprint(&st.paths.folder_cache);
         let list_dir_u64 = list_dir as u64;
-        let list_feature_total = (list_disk_total_items as u64).max(list_ram_total as u64);
+        let list_feature_total = list_disk_total_items.max(list_ram_total as u64);
         let list_dir_disk = if list_ram_total > 0 && list_dir > 0 {
             ((list_disk_total_b as u128 * list_dir as u128) / list_ram_total as u128) as u64
         } else {
@@ -6794,8 +6788,10 @@ pub async fn clear_cache_for(app: AppHandle, state: State<'_, Shared>, path: Str
         if root.as_os_str().is_empty() {
             return Err("no folder given".to_string());
         }
-        let mut r = ForgetReport::default();
-        r.listings = st.listings.lock().remove_under(&root);
+        let mut r = ForgetReport {
+            listings: st.listings.lock().remove_under(&root),
+            ..Default::default()
+        };
         st.folder_stats_cache.lock().remove_under(&root);
         let size_bytes = {
             let mut c = st.folder_sizes.lock();
@@ -7298,7 +7294,7 @@ pub async fn list_assets(state: State<'_, Shared>, kind: String) -> CmdResult<Ve
             .filter_map(|e| Some(Asset { name: e.file_name().to_string_lossy().into_owned(), bytes: e.metadata().ok()?.len() }))
             .filter(|a| allowed_asset(&kind, &a.name))
             .collect();
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         Ok(out)
     })
     .await
@@ -7620,7 +7616,7 @@ fn open_detached(app: &AppHandle, kind: &'static str, title: &str, size: (f64, f
         .min_inner_size(min.0, min.1)
         .resizable(true)
         .background_color(crate::theme::for_new_window(app))
-        .initialization_script(&format!("window.__VIEW__ = '{kind}';"))
+        .initialization_script(format!("window.__VIEW__ = '{kind}';"))
         .build()
         .map_err(err)?;
     crate::webview_perf::disable_browser_accelerators(&win);

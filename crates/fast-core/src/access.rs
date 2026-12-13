@@ -59,7 +59,7 @@ pub fn applies() -> bool {
 
 /// Which category a path belongs to, or None when it is not protected. `home` is passed in so this can be tested.
 pub fn category_of(path: &Path, home: Option<&Path>) -> Option<&'static str> {
-    if let Some(rest) = path.strip_prefix("/Volumes").ok() {
+    if let Ok(rest) = path.strip_prefix("/Volumes") {
         // /Volumes itself and the boot volume's link are fine to list; what is inside any other volume is protected.
         return if rest.as_os_str().is_empty() { None } else { Some("volumes") };
     }

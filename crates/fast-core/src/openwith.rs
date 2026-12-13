@@ -119,7 +119,7 @@ pub fn likely_app(choices: &Choices) -> Option<App> {
     let pools: [&[App]; 2] = [&choices.suggested, &choices.others];
     for pool in pools {
         for keyword in &wanted {
-            if let Some(app) = pool.iter().find(|a| name_matches(&a.name, keyword) || name_matches(&a.id.rsplit(['/', '\\']).next().unwrap_or(&a.id), keyword)) {
+            if let Some(app) = pool.iter().find(|a| name_matches(&a.name, keyword) || name_matches(a.id.rsplit(['/', '\\']).next().unwrap_or(&a.id), keyword)) {
                 return Some(app.clone());
             }
         }
@@ -773,8 +773,8 @@ mod platform {
             let _ = DeleteDC(dc);
             ReleaseDC(None, screen);
 
-            let has_alpha = px.chunks_exact(4).any(|p| p[3] != 0);
-            for p in px.chunks_exact_mut(4) {
+            let has_alpha = px.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+            for p in px.as_chunks_mut::<4>().0 {
                 let (b, g, r, a) = (p[0], p[1], p[2], p[3]);
                 if has_alpha {
                     let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255) / a as u32).min(255) as u8 };
@@ -1853,7 +1853,8 @@ fn as_other_type(path: &Path) -> Option<std::path::PathBuf> {
 fn cached_system_apps() -> Vec<App> {
     use std::sync::{Mutex, OnceLock};
     const TTL: std::time::Duration = std::time::Duration::from_secs(60);
-    static CACHE: OnceLock<Mutex<Option<(std::time::Instant, Vec<App>)>>> = OnceLock::new();
+    type AppCacheEntry = (std::time::Instant, Vec<App>);
+    static CACHE: OnceLock<Mutex<Option<AppCacheEntry>>> = OnceLock::new();
     let lock = CACHE.get_or_init(Default::default);
     if let Ok(guard) = lock.lock() {
         if let Some((at, apps)) = &*guard {
@@ -2206,13 +2207,11 @@ fn find_vscode_program() -> Option<String> {
     #[cfg(windows)]
     {
         let mut candidates = Vec::new();
-        for var in ["LOCALAPPDATA"] {
-            if let Ok(l) = std::env::var(var) {
-                candidates.push(format!(r"{l}\Programs\Microsoft VS Code\Code.exe"));
-                candidates.push(format!(r"{l}\Programs\Microsoft VS Code Insiders\Code - Insiders.exe"));
-                candidates.push(format!(r"{l}\Programs\VSCodium\VSCodium.exe"));
-                candidates.push(format!(r"{l}\Programs\cursor\Cursor.exe"));
-            }
+        if let Ok(l) = std::env::var("LOCALAPPDATA") {
+            candidates.push(format!(r"{l}\Programs\Microsoft VS Code\Code.exe"));
+            candidates.push(format!(r"{l}\Programs\Microsoft VS Code Insiders\Code - Insiders.exe"));
+            candidates.push(format!(r"{l}\Programs\VSCodium\VSCodium.exe"));
+            candidates.push(format!(r"{l}\Programs\cursor\Cursor.exe"));
         }
         for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
             if let Ok(pf) = std::env::var(var) {

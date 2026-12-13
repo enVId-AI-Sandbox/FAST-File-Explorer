@@ -349,6 +349,7 @@ impl History {
 
     /// Add a run that did not come from the transfer engine (an automated task that copied or
     /// moved files) so that the time estimates for ordinary transfers learn from it too.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_external(&mut self, route: &Route, files: u64, bytes: u64, secs: f64, errors: u64, now: i64, limit: usize) -> bool {
         if limit == 0 || files == 0 || bytes == 0 || secs < 0.2 {
             return false;

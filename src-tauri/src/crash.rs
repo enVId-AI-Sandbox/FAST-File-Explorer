@@ -573,7 +573,7 @@ pub async fn crash_log_save(app: tauri::AppHandle, state: State<'_, Shared>, nam
             };
             let to = to.into_path().map_err(|e| e.to_string())?;
             std::fs::copy(&from, &to).map_err(|e| e.to_string())?;
-            return Ok(Some(to.to_string_lossy().into_owned()));
+            Ok(Some(to.to_string_lossy().into_owned()))
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
@@ -633,7 +633,7 @@ pub async fn save_text_file(app: tauri::AppHandle, name: String, variants: Vec<S
                 }
             };
             std::fs::write(&to, variant.contents.as_bytes()).map_err(|e| e.to_string())?;
-            return Ok(Some(to.to_string_lossy().into_owned()));
+            Ok(Some(to.to_string_lossy().into_owned()))
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {

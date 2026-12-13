@@ -445,6 +445,7 @@ pub fn delete_with_meter(
 /// What the elevated helper reports, as one JSON document it rewrites as it goes.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)]
 pub enum HelperReport {
     Transfer { progress: Progress },
     Delete { progress: DeleteProgress },
@@ -735,7 +736,7 @@ mod tests {
         let mut perms = std::fs::metadata(&f).unwrap().permissions();
         perms.set_readonly(true);
         std::fs::set_permissions(&f, perms).unwrap();
-        let end = delete_with_progress(1, &[f.clone()], true, 1, Arc::new(AtomicBool::new(false)), |_| {});
+        let end = delete_with_progress(1, std::slice::from_ref(&f), true, 1, Arc::new(AtomicBool::new(false)), |_| {});
         assert_eq!(end, DeletePhase::Done);
         assert!(!f.exists());
     }

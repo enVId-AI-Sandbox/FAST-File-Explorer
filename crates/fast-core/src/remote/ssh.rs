@@ -304,7 +304,7 @@ where
     std::thread::Builder::new()
         .name(format!("ssh-term-{}", server.host))
         .spawn(move || {
-            let outcome = rt.block_on(async move {
+            rt.block_on(async move {
                 let channel = match handle.channel_open_session().await {
                     Ok(c) => c,
                     Err(e) => {
@@ -377,7 +377,6 @@ where
                 }
                 on_exit(exit_code);
             });
-            let _ = outcome;
         })
         .map_err(fail)?;
 

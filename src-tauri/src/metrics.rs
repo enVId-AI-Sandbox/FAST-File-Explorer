@@ -308,9 +308,7 @@ mod win_hw {
                 let count = (ret_bytes as usize / size_of::<SysProcPerfInfo>()).min(core_buf.len());
                 if state.prev_cores.len() != count {
                     state.prev_cores.resize(count, (0, 0, 0));
-                    for _ in 0..count {
-                        per_core_cpu.push(0.0);
-                    }
+                    per_core_cpu.extend(std::iter::repeat_n(0.0, count));
                     for (i, item) in core_buf[..count].iter().enumerate() {
                         state.prev_cores[i] = (item.idle_time, item.kernel_time, item.user_time);
                     }
@@ -408,6 +406,7 @@ impl Default for DesktopHardwareState {
     }
 }
 
+#[derive(Default)]
 struct SamplerState {
     subscribers: HashSet<String>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -416,20 +415,6 @@ struct SamplerState {
     last_remote_read: u64,
     last_remote_write: u64,
     rtt_cache: HashMap<String, (Instant, Option<f64>)>,
-}
-
-impl Default for SamplerState {
-    fn default() -> Self {
-        Self {
-            subscribers: HashSet::new(),
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            hw: DesktopHardwareState::default(),
-            last_sample: None,
-            last_remote_read: 0,
-            last_remote_write: 0,
-            rtt_cache: HashMap::new(),
-        }
-    }
 }
 
 impl SamplerState {

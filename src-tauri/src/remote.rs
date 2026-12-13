@@ -1090,7 +1090,7 @@ impl Reporter {
                     break Some(choice);
                 }
                 // Say it again now and then: the app only shows one question at a time and retries.
-                if last_sent.map_or(true, |t| t.elapsed() >= Duration::from_millis(300)) {
+                if last_sent.is_none_or(|t| t.elapsed() >= Duration::from_millis(300)) {
                     last_sent = Some(Instant::now());
                     self.emit_with(DeletePhase::Running, (done, total), (0, 0), &c.name, "", &[], Some(info.clone()));
                 }
@@ -1748,7 +1748,7 @@ pub async fn archive_paste_start(app: AppHandle, state: State<'_, Shared>, sourc
             let mut paths = local.clone();
             for (i, l) in foreign.iter().enumerate() {
                 let into = stage.join(i.to_string());
-                fast_core::browse::extract_items(&l.archive, &[l.inner.clone()], &into, &rep.cancel, &mut report).map_err(err)?;
+                fast_core::browse::extract_items(&l.archive, std::slice::from_ref(&l.inner), &into, &rep.cancel, &mut report).map_err(err)?;
                 paths.push(into.join(l.inner.rsplit('/').next().unwrap_or("")));
             }
             Ok(paths)

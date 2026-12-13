@@ -23,7 +23,7 @@ struct PathList {
 
 fn wanted(f: *const FORMATETC) -> bool {
     match unsafe { f.as_ref() } {
-        Some(f) => f.cfFormat == CF_HDROP.0 && (f.tymed & TYMED_HGLOBAL.0 as u32) != 0 && f.dwAspect == DVASPECT_CONTENT.0 as u32,
+        Some(f) => f.cfFormat == CF_HDROP.0 && (f.tymed & TYMED_HGLOBAL.0 as u32) != 0 && f.dwAspect == DVASPECT_CONTENT.0,
         None => false,
     }
 }
@@ -93,7 +93,7 @@ impl IDataObject_Impl for PathList_Impl {
             // DATADIR_GET only
             return Err(windows::core::Error::from_hresult(E_NOTIMPL));
         }
-        let f = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0 as u32, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let f = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         unsafe { SHCreateStdEnumFmtEtc(&[f]) }
     }
     fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<'_, IAdviseSink>) -> Result<u32> {

@@ -198,9 +198,9 @@ pub fn background_throttled(b: &Budget, mode: &str, attention: Attention, full_p
 pub fn startup_ramp(b: &Budget, elapsed_secs: u64) -> Budget {
     let mut r = b.clone();
     if elapsed_secs < 10 {
-        r.io_threads = r.io_threads.min(2).max(1);
+        r.io_threads = r.io_threads.clamp(1, 2);
         r.index_threads = 1;
-        r.thumb_threads = r.thumb_threads.min(2).max(1);
+        r.thumb_threads = r.thumb_threads.clamp(1, 2);
         r.slow_thumb_threads = 1;
         r.cache_mb = r.cache_mb.min(32);
         r.listing_cache_dirs = r.listing_cache_dirs.min(12);

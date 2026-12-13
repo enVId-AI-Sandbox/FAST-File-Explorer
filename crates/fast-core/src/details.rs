@@ -938,6 +938,7 @@ pub fn folder_stats(path: &Path, threads: usize, cancel: Option<&AtomicBool>) ->
 /// Ultra-fast folder `(bytes, files, complete)` measurement prioritizing size metadata only.
 /// Avoids timestamp conversion, extension maps, and largest/newest/oldest tracking, and reuses
 /// `cached_child` hits on subdirectories while reporting atomic progress.
+#[allow(clippy::type_complexity)]
 pub fn folder_size_fast(
     path: &Path,
     threads: usize,
@@ -974,7 +975,7 @@ pub fn folder_size_fast(
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn walk_sizes(
         dir: &Path,
         depth: u32,
@@ -1102,6 +1103,7 @@ pub fn folder_size_fast(
 
 /// Live parallel folder measurement that reuses cached direct-child stats, emits per-child stats as each
 /// direct subdirectory finishes, and updates lock-free atomic progress counters along the way.
+#[allow(clippy::type_complexity)]
 pub fn folder_stats_live(
     path: &Path,
     threads: usize,

@@ -24,6 +24,16 @@ const IMAGE: &[&str] = &["jpg", "jpeg", "tif", "tiff", "png", "webp", "heic", "h
 const AUDIO: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wv", "ape", "aiff", "aif", "mpc"];
 const VIDEO: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm", "avi"];
 
+fn dedupe_facts(facts: impl IntoIterator<Item = Option<Fact>>) -> Vec<Fact> {
+    let mut out: Vec<Fact> = Vec::new();
+    for item in facts.into_iter().flatten() {
+        if !out.iter().any(|existing| existing.label == item.label && existing.value == item.value) {
+            out.push(item);
+        }
+    }
+    out
+}
+
 /// The facts a file holds about itself, in the order worth showing. Empty for
 /// anything that is not a recognized media file or that cannot be read.
 pub fn read(path: &Path) -> Vec<Fact> {
@@ -37,7 +47,7 @@ pub fn read(path: &Path) -> Vec<Fact> {
     } else {
         Vec::new()
     };
-    facts.into_iter().flatten().collect()
+    dedupe_facts(facts)
 }
 
 fn exif_facts(path: &Path) -> Vec<Option<Fact>> {
@@ -178,6 +188,7 @@ fn video_facts(path: &Path) -> Vec<Option<Fact>> {
     let Ok(size) = file.metadata().map(|m| m.len()) else { return Vec::new() };
     let Ok(mp4) = mp4::Mp4Reader::read_header(BufReader::new(file), size) else { return Vec::new() };
     let mut out = vec![fact("Length", duration(mp4.duration().as_secs_f64()))];
+    let mut audio_codecs: Vec<String> = Vec::new();
     for track in mp4.tracks().values() {
         match track.track_type() {
             Ok(mp4::TrackType::Video) => {
@@ -186,9 +197,19 @@ fn video_facts(path: &Path) -> Vec<Option<Fact>> {
                 out.push(fact("Video codec", track.media_type().map(|m| m.to_string()).unwrap_or_default()));
                 out.push(fact("Video bit rate", format!("{} kbps", track.bitrate() / 1000)).filter(|f| f.value != "0 kbps"));
             }
-            Ok(mp4::TrackType::Audio) => out.push(fact("Audio codec", track.media_type().map(|m| m.to_string()).unwrap_or_default())),
+            Ok(mp4::TrackType::Audio) => {
+                if let Ok(mt) = track.media_type() {
+                    let codec = mt.to_string().trim().to_string();
+                    if !codec.is_empty() && !audio_codecs.contains(&codec) {
+                        audio_codecs.push(codec);
+                    }
+                }
+            }
             _ => {}
         }
+    }
+    if !audio_codecs.is_empty() {
+        out.push(fact("Audio codec", audio_codecs.join(", ")));
     }
     out
 }
@@ -406,6 +427,46 @@ mod tests {
         assert_eq!(get("Frame size").as_deref(), Some("320 × 240"));
         assert_eq!(get("Frame rate").as_deref(), Some("25.00 fps"));
         assert_eq!(get("Length").as_deref(), Some("0:02"));
+    }
+
+    #[test]
+    fn dedupe_facts_collapses_duplicate_label_value_pairs() {
+        let out = dedupe_facts([
+            fact("Length", "4:43"),
+            fact("Audio codec", "aac"),
+            fact("Audio codec", "aac"),
+            fact("Audio codec", "aac"),
+            fact("Audio codec", "opus"),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                Fact { label: "Length".into(), value: "4:43".into() },
+                Fact { label: "Audio codec".into(), value: "aac".into() },
+                Fact { label: "Audio codec".into(), value: "opus".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_track_mp4_reports_single_audio_codec_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("multi-audio.mp4");
+        if !ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            path.to_str().unwrap(),
+        ]) {
+            eprintln!("ffmpeg not available; skipping");
+            return;
+        }
+        let facts = read(&path);
+        let audio_rows: Vec<&Fact> = facts.iter().filter(|f| f.label == "Audio codec").collect();
+        assert_eq!(audio_rows.len(), 1, "expected 1 Audio codec row, got {audio_rows:?}");
+        assert_eq!(audio_rows[0].value, "aac");
     }
 
     #[test]

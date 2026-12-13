@@ -4363,7 +4363,12 @@ pub async fn delete_start(
             let first = paths.first().cloned().unwrap_or_default();
             let predict = |files: u64, bytes: u64| job_prediction(&st, kind, &first, files, bytes);
             let last: parking_lot::Mutex<Option<ops::DeleteProgress>> = parking_lot::Mutex::new(None);
+            let notified = std::sync::atomic::AtomicBool::new(false);
             ops::delete_with_meter(id, &paths, permanent, threads, cancel, Some(&predict), |p| {
+                if p.phase == ops::DeletePhase::Done && !notified.swap(true, Ordering::Relaxed) {
+                    invalidate_subtrees(&st, &paths);
+                    fs_changed(&app, &st, ops::parents(&paths));
+                }
                 *last.lock() = Some(p.clone());
                 let _ = app.emit("delete-progress", p);
             });
@@ -4374,8 +4379,10 @@ pub async fn delete_start(
             }
             st.deletes.lock().remove(&id);
             release_job(&st, id);
-            invalidate_subtrees(&st, &paths);
-            fs_changed(&app, &st, ops::parents(&paths));
+            if !notified.load(Ordering::Relaxed) {
+                invalidate_subtrees(&st, &paths);
+                fs_changed(&app, &st, ops::parents(&paths));
+            }
         })
     {
         state.deletes.lock().remove(&id);

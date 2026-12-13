@@ -117,10 +117,13 @@ jobs:
           [ -n "$apk" ] || { echo "No .apk was produced."; find src-tauri/gen/android/app/build/outputs -type f; exit 1; }
           cp "$apk" mobile-out/FAST-File-Explorer-android.apk
           "$ANDROID_HOME"/build-tools/*/apksigner verify --print-certs mobile-out/FAST-File-Explorer-android.apk | head -n 3 || echo "::warning::The .apk is not signed and will not install."
+          node scripts/write-artifact-meta.mjs "android" "fast-file-explorer-android" mobile-out
       - uses: actions/upload-artifact@v4
         with:
           name: fast-file-explorer-android
-          path: mobile-out/*.apk
+          path: |
+            mobile-out/*.apk
+            mobile-out/version.json
           if-no-files-found: error
 
   ios:
@@ -158,8 +161,12 @@ jobs:
           node scripts/mobile-setup.mjs ios
       - name: Build the unsigned .ipa
         run: bash scripts/ios-unsigned.sh
+      - name: Write iOS artifact version metadata
+        run: node scripts/write-artifact-meta.mjs "ios-unsigned" "fast-file-explorer-ios-unsigned" src-tauri/gen/apple/build/unsigned
       - uses: actions/upload-artifact@v4
         with:
           name: fast-file-explorer-ios-unsigned
-          path: src-tauri/gen/apple/build/unsigned/*.ipa
+          path: |
+            src-tauri/gen/apple/build/unsigned/*.ipa
+            src-tauri/gen/apple/build/unsigned/version.json
           if-no-files-found: error

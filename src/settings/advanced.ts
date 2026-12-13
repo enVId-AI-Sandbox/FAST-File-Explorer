@@ -304,7 +304,9 @@ export const ADVANCED: AdvDef[] = [
   num(900, "windows.mergeDwellMs", "General", "How long to hold the window still before it asks", 300, 5000, "ms", "Used by the setting above.", 100),
   sel("minimize", "windows.afterMerge", "General", "When all of a window's tabs have moved to another window", [["minimize", "Leave the emptied window minimized"], ["close", "Close the emptied window"]]),
   yn(false, "windows.rememberDetached", "General", "Remember detached windows", "Off: Settings or Transfers that you moved into their own window come back inside the main window next time, where they were before. On: they reopen detached."),
-  num(5, "notify.seconds", "Notifications", "Pop-ups stay for", 1, 60, "sec"),
+  num(3, "notify.seconds", "Notifications", "Display duration", 1, 30, "sec", "How long pop-up notices and toast messages stay on screen before fading out."),
+  num(2, "notify.maxPopups", "Notifications", "Maximum stacked pop-ups", 1, 5, undefined, "Caps how many pop-up notices appear on screen at once. Older pop-ups move into the notifications list."),
+  yn(true, "notify.showBadge", "Notifications", "Show unread count badge on bell", "Keep the notifications bell button visible while hiding the unread count badge. Can also be toggled inside the notifications menu."),
   num(30, "notify.keep", "Notifications", "Notices kept in the list", 5, 200),
   yn(false, "notify.sound", "Notifications", "Play a soft beep with each notice"),
 

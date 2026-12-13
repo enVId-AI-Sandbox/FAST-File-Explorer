@@ -40,3 +40,50 @@ export function itemFacts(action: string, paths: string[], extra: [string, strin
   facts.push(...extra);
   return { facts, names: paths.map((p) => baseName(p)) };
 }
+
+/** Clamps notification display duration to a safe [1, 30]s range (default 3s). */
+export function clampNoticeSeconds(seconds: unknown): number {
+  const n = typeof seconds === "number" ? seconds : Number(seconds);
+  if (!Number.isFinite(n)) return 3;
+  return Math.max(1, Math.min(30, Math.round(n)));
+}
+
+/** Computes notice pop-up display timeout in milliseconds. */
+export function noticeTimeoutMs(settingSeconds: unknown, overrideSeconds?: number): number {
+  return clampNoticeSeconds(overrideSeconds ?? settingSeconds) * 1000;
+}
+
+/** Computes toast display timeout in milliseconds, giving errors slightly more room to click. */
+export function toastTimeoutMs(settingSeconds: unknown, isError: boolean): number {
+  const baseMs = clampNoticeSeconds(settingSeconds) * 1000;
+  return isError ? Math.min(Math.max(Math.round(baseMs * 1.5), 4000), 15000) : baseMs;
+}
+
+/**
+ * Caps active floating pop-ups to `maxPopups`, demoting older pop-ups to the
+ * history list (`popup: false`) and returning their IDs so timers can be cleared.
+ */
+export function capPopupNotices(
+  notices: Notice[],
+  maxPopups: number,
+): { notices: Notice[]; demotedIds: number[] } {
+  const limit = Math.max(1, Math.round(Number.isFinite(maxPopups) ? maxPopups : 2));
+  let seen = 0;
+  const demotedIds: number[] = [];
+  const next = new Array<Notice>(notices.length);
+  for (let i = notices.length - 1; i >= 0; i--) {
+    const n = notices[i];
+    if (n.popup) {
+      if (seen < limit) {
+        seen++;
+        next[i] = n;
+      } else {
+        demotedIds.push(n.id);
+        next[i] = { ...n, popup: false };
+      }
+    } else {
+      next[i] = n;
+    }
+  }
+  return { notices: next, demotedIds };
+}

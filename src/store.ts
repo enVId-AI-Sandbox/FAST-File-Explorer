@@ -39,7 +39,7 @@ import { failedGroups } from "./util/retryFailed";
 import { DEFAULT_SET, normalizeSet, setFromLegacyWidths, type ColumnSet } from "./util/columns";
 import { isPerFolder, scopesSignature } from "./util/folderMemory";
 import { columnsPerFolder, loadViews, saveViews, withView, withoutColumns, type FolderViews } from "./folderViews";
-import { describeItems, itemFacts, transferNotice, type Notice, type NoticeKind } from "./util/notices";
+import { capPopupNotices, describeItems, itemFacts, noticeTimeoutMs, toastTimeoutMs, transferNotice, type Notice, type NoticeKind } from "./util/notices";
 import { adv, frequentPolicy } from "./settings/advanced";
 import type { IconTarget } from "./util/iconTarget";
 import { metricOn } from "./settings/transferMetrics";
@@ -618,6 +618,7 @@ function beep() {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+const noticeTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 // ---- Settings: changes apply and save as they are made, and can be undone until Settings is closed ----
 
@@ -2071,21 +2072,47 @@ export const useStore = create<State>((set, get) => ({
     const id = nextNoticeId++;
     const bell = adv<string>(settings, "notify.mode") === "bell" && !important;
     const keep = Math.max(5, adv<number>(settings, "notify.keep"));
+    const maxPopups = adv<number>(settings, "notify.maxPopups");
     const { seconds, important: _i, ...rest } = more ?? {};
     const notice: Notice = { id, kind, title, detail, at: Date.now(), popup: !bell, ...rest };
+    const capped = capPopupNotices([...get().notices, notice].slice(-keep), maxPopups);
+    for (const demoted of capped.demotedIds) {
+      const t = noticeTimers.get(demoted);
+      if (t !== undefined) {
+        clearTimeout(t);
+        noticeTimers.delete(demoted);
+      }
+    }
     set({
-      notices: [...get().notices, notice].slice(-keep),
+      notices: capped.notices,
       unreadNotices: get().noticesOpen ? 0 : get().unreadNotices + 1,
     });
     if (adv<boolean>(settings, "notify.sound")) beep();
-    if (!bell) setTimeout(() => get().dismissNotice(id), (more?.seconds ?? adv<number>(settings, "notify.seconds")) * 1000);
+    if (!bell) {
+      const ms = noticeTimeoutMs(adv<number>(settings, "notify.seconds"), seconds);
+      const timer = setTimeout(() => {
+        noticeTimers.delete(id);
+        get().dismissNotice(id);
+      }, ms);
+      noticeTimers.set(id, timer);
+    }
   },
 
   /** Hide a pop-up; with `forget` also remove it from the list. */
-  dismissNotice: (id, forget = false) =>
-    set({ notices: forget ? get().notices.filter((n) => n.id !== id) : get().notices.map((n) => (n.id === id ? { ...n, popup: false } : n)) }),
+  dismissNotice: (id, forget = false) => {
+    const timer = noticeTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      noticeTimers.delete(id);
+    }
+    set({ notices: forget ? get().notices.filter((n) => n.id !== id) : get().notices.map((n) => (n.id === id ? { ...n, popup: false } : n)) });
+  },
 
-  clearNotices: () => set({ notices: [], unreadNotices: 0 }),
+  clearNotices: () => {
+    for (const timer of noticeTimers.values()) clearTimeout(timer);
+    noticeTimers.clear();
+    set({ notices: [], unreadNotices: 0 });
+  },
 
   trimMemory: (mode) => {
     trimInstantListingCache(mode === "all" ? 0 : 16);
@@ -2147,8 +2174,8 @@ export const useStore = create<State>((set, get) => ({
   showToast: (toast) => {
     set({ toast });
     clearTimeout(toastTimer);
-    // A message about something that went wrong stays a little longer: it can be clicked to open the activity log.
-    toastTimer = setTimeout(() => set({ toast: null }), looksLikeError(toast) ? 9000 : 5000);
+    const secs = adv<number>(get().settings, "notify.seconds");
+    toastTimer = setTimeout(() => set({ toast: null }), toastTimeoutMs(secs, looksLikeError(toast)));
   },
   openActivityLog: () => {
     set({ settingsSection: "Logs", toast: null, noticesOpen: false });

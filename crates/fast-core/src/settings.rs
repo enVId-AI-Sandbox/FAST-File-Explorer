@@ -653,4 +653,19 @@ mod tests {
         let parsed: Settings = serde_json::from_str("{}").unwrap();
         assert!(!parsed.performance.keep_running_in_background);
     }
+
+    #[test]
+    fn notification_advanced_settings_roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("settings.json");
+        let mut s = Settings::default();
+        s.advanced.insert("notify.seconds".into(), serde_json::json!(4));
+        s.advanced.insert("notify.maxPopups".into(), serde_json::json!(2));
+        s.advanced.insert("notify.showBadge".into(), serde_json::json!(false));
+        s.save(&f).unwrap();
+        let loaded = Settings::load(&f);
+        assert_eq!(loaded.advanced.get("notify.seconds"), Some(&serde_json::json!(4)));
+        assert_eq!(loaded.advanced.get("notify.maxPopups"), Some(&serde_json::json!(2)));
+        assert_eq!(loaded.advanced.get("notify.showBadge"), Some(&serde_json::json!(false)));
+    }
 }

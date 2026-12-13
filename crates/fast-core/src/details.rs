@@ -652,7 +652,8 @@ pub struct FolderStatsCounters {
 }
 
 impl FolderStatsCounters {
-    fn record_dir(&self, files: u64, folders: u64, bytes: u64, depth: u32, dir_acc: &StatsAccum) {
+    /// Lock-free incremental batch flush so huge flat folders report progress mid-scan.
+    fn record_batch(&self, files: u64, folders: u64, bytes: u64, depth: u32) {
         if files > 0 {
             self.files.fetch_add(files, Ordering::Relaxed);
         }
@@ -665,24 +666,30 @@ impl FolderStatsCounters {
         if depth > 0 {
             self.max_depth.fetch_max(depth, Ordering::Relaxed);
         }
+    }
+
+    fn record_dir(&self, files: u64, folders: u64, bytes: u64, depth: u32, dir_acc: &StatsAccum) {
+        self.record_batch(files, folders, bytes, depth);
         if files > 0 || !dir_acc.largest.is_empty() || dir_acc.newest.is_some() || dir_acc.oldest.is_some() {
-            let mut g = self.live.lock();
-            for (ext, &(cnt, sz)) in &dir_acc.by_ext {
-                if let Some(slot) = g.by_ext.get_mut(ext) {
-                    slot.0 += cnt;
-                    slot.1 += sz;
-                } else {
-                    g.by_ext.insert(ext.clone(), (cnt, sz));
+            // Non-blocking try_lock prevents worker threads from stalling behind a single live mutex.
+            if let Some(mut g) = self.live.try_lock() {
+                for (ext, &(cnt, sz)) in &dir_acc.by_ext {
+                    if let Some(slot) = g.by_ext.get_mut(ext) {
+                        slot.0 += cnt;
+                        slot.1 += sz;
+                    } else {
+                        g.by_ext.insert(ext.clone(), (cnt, sz));
+                    }
                 }
-            }
-            if let Some(n) = &dir_acc.newest {
-                update_max(&mut g.newest, &n.path, n.value);
-            }
-            if let Some(o) = &dir_acc.oldest {
-                update_min(&mut g.oldest, &o.path, o.value);
-            }
-            for (sz, p) in &dir_acc.largest {
-                g.push_largest(*sz, &mut || p.clone());
+                if let Some(n) = &dir_acc.newest {
+                    update_max(&mut g.newest, &n.path, n.value);
+                }
+                if let Some(o) = &dir_acc.oldest {
+                    update_min(&mut g.oldest, &o.path, o.value);
+                }
+                for (sz, p) in &dir_acc.largest {
+                    g.push_largest(*sz, &mut || p.clone());
+                }
             }
         }
     }
@@ -760,6 +767,8 @@ fn walk_folder_stats(
     let mut folders_here = 0u64;
     let mut files_here = 0u64;
     let mut bytes_here = 0u64;
+    let mut flushed_files = 0u64;
+    let mut flushed_bytes = 0u64;
     let child_depth = depth + 1;
     let any = match crate::entry::scan_dir_stats(
         dir,
@@ -803,6 +812,13 @@ fn walk_folder_stats(
                 }
             }
             acc.push_largest(size, &mut full_path);
+            if let Some(p) = progress {
+                if files_here - flushed_files >= 256 {
+                    p.record_batch(files_here - flushed_files, 0, bytes_here - flushed_bytes, child_depth);
+                    flushed_files = files_here;
+                    flushed_bytes = bytes_here;
+                }
+            }
         },
     ) {
         Ok(any) => any,
@@ -815,7 +831,7 @@ fn walk_folder_stats(
     };
     if let Some(p) = progress {
         let live_depth = if files_here > 0 || folders_here > 0 { child_depth } else { 0 };
-        p.record_dir(files_here, folders_here, bytes_here, live_depth, &acc);
+        p.record_dir(files_here - flushed_files, folders_here, bytes_here - flushed_bytes, live_depth, &acc);
     }
     if folders_here > 0 {
         acc.folders += folders_here;
@@ -919,6 +935,171 @@ pub fn folder_stats(path: &Path, threads: usize, cancel: Option<&AtomicBool>) ->
     finalize_stats_accum(acc)
 }
 
+/// Ultra-fast folder `(bytes, files, complete)` measurement prioritizing size metadata only.
+/// Avoids timestamp conversion, extension maps, and largest/newest/oldest tracking, and reuses
+/// `cached_child` hits on subdirectories while reporting atomic progress.
+pub fn folder_size_fast(
+    path: &Path,
+    threads: usize,
+    cancel: Option<&AtomicBool>,
+    cached_child: Option<&(dyn Fn(&Path) -> Option<(u64, u64)> + Sync)>,
+    on_progress: Option<&(dyn Fn(u64, u64) + Sync)>,
+) -> (u64, u64, bool) {
+    use rayon::prelude::*;
+
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return (0, 0, false);
+    }
+    let skip = crate::index::default_skip_list();
+    let bytes_acc = AtomicU64::new(0);
+    let files_acc = AtomicU64::new(0);
+    let aborted = AtomicBool::new(false);
+    let last_emit_ms = AtomicU64::new(0);
+    let start = std::time::Instant::now();
+
+    fn maybe_emit(
+        start: std::time::Instant,
+        last_emit_ms: &AtomicU64,
+        bytes_acc: &AtomicU64,
+        files_acc: &AtomicU64,
+        cb: Option<&(dyn Fn(u64, u64) + Sync)>,
+    ) {
+        let Some(emit) = cb else { return };
+        let now_ms = start.elapsed().as_millis() as u64;
+        let prev = last_emit_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) >= 120
+            && last_emit_ms.compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
+            emit(bytes_acc.load(Ordering::Relaxed), files_acc.load(Ordering::Relaxed));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_sizes(
+        dir: &Path,
+        depth: u32,
+        threads: usize,
+        skip: &[std::path::PathBuf],
+        cancel: Option<&AtomicBool>,
+        cached_child: Option<&(dyn Fn(&Path) -> Option<(u64, u64)> + Sync)>,
+        bytes_acc: &AtomicU64,
+        files_acc: &AtomicU64,
+        aborted: &AtomicBool,
+        start: std::time::Instant,
+        last_emit_ms: &AtomicU64,
+        on_progress: Option<&(dyn Fn(u64, u64) + Sync)>,
+    ) {
+        if aborted.load(Ordering::Relaxed) || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            aborted.store(true, Ordering::Relaxed);
+            return;
+        }
+        let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
+        let mut local_bytes = 0u64;
+        let mut local_files = 0u64;
+        if crate::entry::scan_dir_sizes(
+            dir,
+            cancel,
+            &mut |name| {
+                let child = dir.join(name);
+                if !skip.iter().any(|s| s == &child) {
+                    subdirs.push(child);
+                }
+            },
+            &mut |sz| {
+                local_bytes += sz;
+                local_files += 1;
+                if local_files & 511 == 0 {
+                    bytes_acc.fetch_add(local_bytes, Ordering::Relaxed);
+                    files_acc.fetch_add(local_files, Ordering::Relaxed);
+                    local_bytes = 0;
+                    local_files = 0;
+                    maybe_emit(start, last_emit_ms, bytes_acc, files_acc, on_progress);
+                }
+            },
+        )
+        .is_err()
+        {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                aborted.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+
+        if local_files > 0 || local_bytes > 0 {
+            bytes_acc.fetch_add(local_bytes, Ordering::Relaxed);
+            files_acc.fetch_add(local_files, Ordering::Relaxed);
+            maybe_emit(start, last_emit_ms, bytes_acc, files_acc, on_progress);
+        }
+
+        let mut remaining: Vec<std::path::PathBuf> = Vec::new();
+        for sub in subdirs {
+            if let Some((cb, cf)) = cached_child.and_then(|f| f(&sub)) {
+                bytes_acc.fetch_add(cb, Ordering::Relaxed);
+                files_acc.fetch_add(cf, Ordering::Relaxed);
+                maybe_emit(start, last_emit_ms, bytes_acc, files_acc, on_progress);
+            } else {
+                remaining.push(sub);
+            }
+        }
+        if remaining.is_empty() {
+            return;
+        }
+        if threads > 1 && remaining.len() > 1 && depth < 12 {
+            remaining.par_iter().for_each(|sub| {
+                walk_sizes(
+                    sub,
+                    depth + 1,
+                    threads,
+                    skip,
+                    cancel,
+                    cached_child,
+                    bytes_acc,
+                    files_acc,
+                    aborted,
+                    start,
+                    last_emit_ms,
+                    on_progress,
+                );
+            });
+        } else {
+            for sub in &remaining {
+                walk_sizes(
+                    sub,
+                    depth + 1,
+                    threads,
+                    skip,
+                    cancel,
+                    cached_child,
+                    bytes_acc,
+                    files_acc,
+                    aborted,
+                    start,
+                    last_emit_ms,
+                    on_progress,
+                );
+            }
+        }
+    }
+
+    walk_sizes(
+        path,
+        0,
+        threads.max(1),
+        &skip,
+        cancel,
+        cached_child,
+        &bytes_acc,
+        &files_acc,
+        &aborted,
+        start,
+        &last_emit_ms,
+        on_progress,
+    );
+
+    let done = !aborted.load(Ordering::Relaxed) && !cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+    (bytes_acc.load(Ordering::Relaxed), files_acc.load(Ordering::Relaxed), done)
+}
+
 /// Live parallel folder measurement that reuses cached direct-child stats, emits per-child stats as each
 /// direct subdirectory finishes, and updates lock-free atomic progress counters along the way.
 pub fn folder_stats_live(
@@ -952,6 +1133,8 @@ pub fn folder_stats_live(
     let mut folders_here = 0u64;
     let mut files_here = 0u64;
     let mut bytes_here = 0u64;
+    let mut flushed_files = 0u64;
+    let mut flushed_bytes = 0u64;
     match crate::entry::scan_dir_stats(
         path,
         cancel,
@@ -994,6 +1177,13 @@ pub fn folder_stats_live(
                 }
             }
             acc.push_largest(size, &mut full_path);
+            if let Some(p) = progress {
+                if files_here - flushed_files >= 256 {
+                    p.record_batch(files_here - flushed_files, 0, bytes_here - flushed_bytes, 1);
+                    flushed_files = files_here;
+                    flushed_bytes = bytes_here;
+                }
+            }
         },
     ) {
         Ok(_) => {}
@@ -1007,7 +1197,7 @@ pub fn folder_stats_live(
 
     if let Some(p) = progress {
         let live_depth = if files_here > 0 || folders_here > 0 { 1 } else { 0 };
-        p.record_dir(files_here, folders_here, bytes_here, live_depth, &acc);
+        p.record_dir(files_here - flushed_files, folders_here, bytes_here - flushed_bytes, live_depth, &acc);
     }
     if folders_here > 0 {
         acc.folders += folders_here;

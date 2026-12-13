@@ -188,6 +188,76 @@ pub(crate) fn scan_dir_stats(
     }
 }
 
+/// Ultra-fast directory scan for folder size totals: skips extension/mtime/filename parsing
+/// completely, only allocating a subdir name for non-symlink child directories.
+pub(crate) fn scan_dir_sizes(
+    path: &Path,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    on_subdir: &mut dyn FnMut(String),
+    on_file: &mut dyn FnMut(u64),
+) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(CoreError::Invalid("Cancelled.".into()));
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{FindNextFileW, FILE_ATTRIBUTE_DIRECTORY};
+        let Some((handle, mut data)) = open_find_ex(path)? else {
+            return Ok(());
+        };
+        let _guard = FindCloseGuard(handle);
+        let mut ticks = 0u32;
+        loop {
+            ticks = ticks.wrapping_add(1);
+            if ticks & 63 == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(CoreError::Invalid("Cancelled.".into()));
+            }
+            if !utf16_name_is_dot_or_dotdot(&data.cFileName) {
+                let attrs = data.dwFileAttributes;
+                if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                    if !is_symlink_reparse(attrs, data.dwReserved0) {
+                        let end = data
+                            .cFileName
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(data.cFileName.len());
+                        on_subdir(String::from_utf16_lossy(&data.cFileName[..end]));
+                    }
+                } else {
+                    let size = ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64);
+                    on_file(size);
+                }
+            }
+            if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
+        let mut ticks = 0u32;
+        for e in rd.filter_map(|e| e.ok()) {
+            ticks = ticks.wrapping_add(1);
+            if ticks & 63 == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(CoreError::Invalid("Cancelled.".into()));
+            }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                on_subdir(e.file_name().to_string_lossy().into_owned());
+            } else {
+                on_file(e.metadata().map(|m| m.len()).unwrap_or(0));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[doc(hidden)]
 pub fn list_dir_stdlib(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
     let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;

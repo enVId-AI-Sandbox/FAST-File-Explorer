@@ -662,6 +662,10 @@ mod tests {
             active_files: Vec::new(),
             counting: false,
             reading_stalled: false,
+            data_secs: 0.0,
+            meta_secs: 0.0,
+            meta_breakdown: crate::transfer::engine::MetaBreakdown::default(),
+            time_split_measured: false,
             method: Some(Method::Native),
         }
     }

@@ -150,6 +150,12 @@ impl Default for Rules {
 
 /// The method for a job by its shape alone. `can` is what this computer and route can run.
 pub fn rule_choice(files: u64, bytes: u64, is_move: bool, can: &[Method], r: &Rules) -> Method {
+    rule_choice_for_route(files, bytes, is_move, false, can, r)
+}
+
+/// Route-aware method selection: factors in network shares (`is_network`) so SMB/NFS/rclone/rsync
+/// accelerate both small-file metadata bursts and modestly large network transfers.
+pub fn rule_choice_for_route(files: u64, bytes: u64, is_move: bool, is_network: bool, can: &[Method], r: &Rules) -> Method {
     if is_move || can.len() < 2 {
         return Method::Native;
     }
@@ -157,6 +163,21 @@ pub fn rule_choice(files: u64, bytes: u64, is_move: bool, can: &[Method], r: &Ru
     let wanted = if small { r.small } else { r.large };
     if let Some(m) = wanted.method() {
         return if can.contains(&m) { m } else { Method::Native };
+    }
+    if is_network {
+        if small {
+            return [Method::Smb, Method::Nfs, Method::Rclone, Method::Robocopy, Method::Rsync]
+                .into_iter()
+                .find(|m| can.contains(m))
+                .unwrap_or(Method::Native);
+        }
+        if bytes >= (8 << 20) {
+            return [Method::Smb, Method::Nfs, Method::Rclone, Method::Rsync]
+                .into_iter()
+                .find(|m| can.contains(m))
+                .unwrap_or(Method::Native);
+        }
+        return Method::Native;
     }
     if !small {
         return Method::Native;
@@ -357,6 +378,11 @@ fn trim_slash(p: &Path) -> OsString {
 
 /// The command line for one item.
 pub fn command(method: Method, t: &Top, conflict: Conflict, preserve_times: bool, workers: usize) -> Command {
+    command_for(method, t, conflict, preserve_times, workers, false)
+}
+
+/// Like [`command`], adding unbuffered I/O (`/J` on Robocopy) when files are modestly large or larger.
+pub fn command_for(method: Method, t: &Top, conflict: Conflict, preserve_times: bool, workers: usize, unbuffered_large: bool) -> Command {
     let program = method.program().unwrap_or("rsync");
     if method.is_robocopy() {
         let mut c = Command::new(program);
@@ -369,6 +395,9 @@ pub fn command(method: Method, t: &Top, conflict: Conflict, preserve_times: bool
             .arg("/DCOPY:T")
             .args(["/R:1", "/W:1", "/BYTES", "/FP", "/NJH", "/NJS", "/NP", "/NDL"])
             .arg(format!("/MT:{}", workers.clamp(1, 32)));
+        if unbuffered_large {
+            c.arg("/J");
+        }
         if method == Method::Smb {
             c.arg("/COMPRESS"); // SMB compression: fewer bytes over the wire when the link is the limit
         }
@@ -645,5 +674,20 @@ mod rule_tests {
         assert_eq!(rule_choice(3, 4 << 30, false, ALL, &r), Method::Smb);
         let r = Rules { small: MethodPref::Rsync, ..Rules::default() };
         assert_eq!(rule_choice(5000, 200 << 20, false, ALL, &r), Method::Native, "not installed: built-in");
+    }
+
+    #[test]
+    fn network_routes_prefer_smb_or_nfs_and_large_robocopy_enables_unbuffered_io() {
+        let r = Rules::default();
+        let net_can = &[Method::Native, Method::Robocopy, Method::Rclone, Method::Smb];
+        assert_eq!(rule_choice_for_route(200, 10 << 20, false, true, net_can, &r), Method::Smb);
+        assert_eq!(rule_choice_for_route(4, 100 << 20, false, true, net_can, &r), Method::Smb);
+        let linux_can = &[Method::Native, Method::Rsync, Method::Nfs];
+        assert_eq!(rule_choice_for_route(10, 64 << 20, false, true, linux_can, &r), Method::Nfs);
+
+        let top = Top { src: "C:\\a\\big.iso".into(), dst: "\\\\nas\\a\\big.iso".into(), is_dir: false };
+        let c = command_for(Method::Robocopy, &top, Conflict::Overwrite, true, 4, true);
+        let a: Vec<_> = c.get_args().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert!(a.contains(&"/J".to_string()));
     }
 }

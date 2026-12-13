@@ -4043,7 +4043,17 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
     let choose: Option<fast_core::transfer::method::MethodChooser> = Some({
         let st = st.clone();
         Box::new(move |q: &fast_core::history::Query, can: &[fast_core::transfer::method::Method]| {
-            let by_rule = fast_core::transfer::method::rule_choice(q.files, q.bytes, q.is_move, can, &rules);
+            let is_network =
+                q.route.src_media == fast_core::drives::Media::Network
+                    || q.route.dst_media == fast_core::drives::Media::Network;
+            let by_rule = fast_core::transfer::method::rule_choice_for_route(
+                q.files,
+                q.bytes,
+                q.is_move,
+                is_network,
+                can,
+                &rules,
+            );
             let small = q.files >= rules.small_min_files && q.bytes / q.files.max(1) < rules.small_avg_bytes;
             let fixed = if small { rules.small } else { rules.large };
             if fixed.method().is_some() {

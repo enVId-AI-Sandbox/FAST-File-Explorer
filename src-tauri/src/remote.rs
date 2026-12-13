@@ -42,6 +42,157 @@ fn err<E: ToString>(e: E) -> String {
     e.to_string()
 }
 
+fn rclone_installed() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let mut c = std::process::Command::new("rclone");
+        c.arg("version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        fast_core::transfer::method::no_window(&mut c);
+        c.status().is_ok_and(|s| s.success())
+    })
+}
+
+fn rclone_obscure(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    let mut c = std::process::Command::new("rclone");
+    c.args(["obscure", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    fast_core::transfer::method::no_window(&mut c);
+    let mut child = c.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(raw.as_bytes());
+    }
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Build process-scoped `RCLONE_CONFIG_<NAME>_*` environment entries for a connected server.
+/// Keeps credentials out of CLI arguments and off disk. Returns `(remote_prefix, env_vars)`.
+pub(crate) fn rclone_env_spec(remote_name: &str, srv: &Server, obscured_pass: Option<&str>) -> Option<(String, Vec<(String, String)>)> {
+    let prefix = remote_name.to_ascii_uppercase();
+    let base = format!("RCLONE_CONFIG_{prefix}_");
+    let mut env = Vec::new();
+    match srv.protocol {
+        Protocol::Sftp => {
+            env.push((format!("{base}TYPE"), "sftp".into()));
+            env.push((format!("{base}HOST"), srv.host.clone()));
+            env.push((format!("{base}PORT"), srv.port.to_string()));
+            if !srv.user.is_empty() {
+                env.push((format!("{base}USER"), srv.user.clone()));
+            }
+            if let Some(key) = srv.key_file.as_ref().filter(|s| !s.is_empty()) {
+                env.push((format!("{base}KEY_FILE"), key.clone()));
+                if let Some(p) = obscured_pass {
+                    env.push((format!("{base}KEY_FILE_PASS"), p.to_string()));
+                }
+            } else if let Some(p) = obscured_pass {
+                env.push((format!("{base}PASS"), p.to_string()));
+            } else if !srv.password.is_empty() {
+                return None;
+            }
+        }
+        Protocol::Ftp => {
+            env.push((format!("{base}TYPE"), "ftp".into()));
+            env.push((format!("{base}HOST"), srv.host.clone()));
+            env.push((format!("{base}PORT"), srv.port.to_string()));
+            if !srv.user.is_empty() {
+                env.push((format!("{base}USER"), srv.user.clone()));
+            }
+            if srv.tls {
+                env.push((format!("{base}EXPLICIT_TLS"), "true".into()));
+            }
+            if let Some(p) = obscured_pass {
+                env.push((format!("{base}PASS"), p.to_string()));
+            } else if !srv.password.is_empty() {
+                return None;
+            }
+        }
+        Protocol::Dav => {
+            env.push((format!("{base}TYPE"), "webdav".into()));
+            let scheme = if srv.tls { "https" } else { "http" };
+            env.push((format!("{base}URL"), format!("{scheme}://{}:{}", srv.host, srv.port)));
+            if !srv.user.is_empty() {
+                env.push((format!("{base}USER"), srv.user.clone()));
+            }
+            if let Some(p) = obscured_pass {
+                env.push((format!("{base}PASS"), p.to_string()));
+            } else if !srv.password.is_empty() {
+                return None;
+            }
+        }
+        Protocol::Ssh | Protocol::Smb | Protocol::Mtp => return None,
+    }
+    Some((format!("{remote_name}:"), env))
+}
+
+fn try_rclone_transfer(
+    st: &Shared,
+    cancel: &AtomicBool,
+    src_local: Option<&Path>,
+    remote_loc: &Location,
+    dst_local: Option<&Path>,
+) -> bool {
+    if !rclone_installed() {
+        return false;
+    }
+    let server = {
+        let remotes = st.remotes.lock();
+        remotes.get(&remote_loc.key()).map(|r| r.server.clone())
+    };
+    let Some(srv) = server else { return false };
+    let obscured = if !srv.password.is_empty() {
+        rclone_obscure(&srv.password)
+    } else {
+        None
+    };
+    let Some((remote_prefix, env_vars)) = rclone_env_spec("fastremote", &srv, obscured.as_deref()) else {
+        return false;
+    };
+    let remote_arg = format!("{remote_prefix}{}", remote_loc.path.trim_start_matches('/'));
+    let (src_arg, dst_arg, is_dir) = match (src_local, dst_local) {
+        (Some(local), None) => (local.to_string_lossy().into_owned(), remote_arg, local.is_dir()),
+        (None, Some(local)) => (remote_arg, local.to_string_lossy().into_owned(), local.is_dir()),
+        _ => return false,
+    };
+    let mut c = std::process::Command::new("rclone");
+    c.arg(if is_dir { "copy" } else { "copyto" })
+        .arg(src_arg)
+        .arg(dst_arg)
+        .args(["--transfers", "8", "--checkers", "8", "--ignore-existing"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for (k, v) in env_vars {
+        c.env(k, v);
+    }
+    fast_core::transfer::method::no_window(&mut c);
+    let Ok(mut child) = c.spawn() else { return false };
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+            Err(_) => return false,
+        }
+    }
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
@@ -1161,7 +1312,20 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
                         rep.scanning_step(files, format!("Checking \"{name}\" in {dest_name}…"));
                         let unique = remote::free_name(&name, |n| remote_taken(lease.get(), &dloc.path, n));
                         let before = tally.failed.len();
-                        remote::upload_tree_as(lease.get(), p, &dloc.path, &unique, false, &ctl, &mut tally).map_err(err)?;
+                        let used_rclone = !mv
+                            && tally.failed.is_empty()
+                            && files >= 16
+                            && bytes >= 4 * 1024 * 1024
+                            && try_rclone_transfer(&st, &rep.cancel, Some(p), &dloc.child(&unique), None);
+                        if used_rclone {
+                            tally.files += files;
+                            let total_b = total.load(Ordering::Relaxed);
+                            done.store(total_b, Ordering::Relaxed);
+                            items.store(files, Ordering::Relaxed);
+                            rep.running((files, files), (total_b, total_b), &name);
+                        } else {
+                            remote::upload_tree_as(lease.get(), p, &dloc.path, &unique, false, &ctl, &mut tally).map_err(err)?;
+                        }
                         if mv && tally.failed.len() == before {
                             let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
                             if let Some(parent) = p.parent() {
@@ -1988,5 +2152,28 @@ mod credential_tests {
         assert_eq!(classify_remote_filename("archive.tar.gz"), Some(false));
         assert_eq!(classify_remote_filename("photo.png"), Some(false));
         assert_eq!(classify_remote_filename("mystery_file"), None);
+    }
+
+    #[test]
+    fn rclone_env_spec_isolates_credentials_and_skips_unsupported_protocols() {
+        let srv = Server {
+            protocol: Protocol::Sftp,
+            host: "nas.local".into(),
+            port: 2222,
+            user: "alice".into(),
+            password: "raw-secret-never-in-args".into(),
+            key_file: None,
+            tls: false,
+            trust: None,
+        };
+        assert!(rclone_env_spec("fastremote", &srv, None).is_none());
+        let (prefix, envs) = rclone_env_spec("fastremote", &srv, Some("OBSCURED")).unwrap();
+        assert_eq!(prefix, "fastremote:");
+        assert!(envs.contains(&("RCLONE_CONFIG_FASTREMOTE_TYPE".into(), "sftp".into())));
+        assert!(envs.contains(&("RCLONE_CONFIG_FASTREMOTE_PASS".into(), "OBSCURED".into())));
+        assert!(!envs.iter().any(|(_, v)| v.contains("raw-secret-never-in-args")));
+
+        let mtp = Server { protocol: Protocol::Mtp, ..srv };
+        assert!(rclone_env_spec("fastremote", &mtp, None).is_none());
     }
 }

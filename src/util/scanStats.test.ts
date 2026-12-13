@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateTotal, expectedRate, pushLimited, recentRate, secondsLeft, sparkPath } from "./scanStats";
+import { estimateTotal, expectedRate, pushLimited, recentRate, remainingSummary, secondsLeft, sparkPath } from "./scanStats";
 
 describe("scan statistics", () => {
   it("measures the recent pace", () => {
@@ -38,5 +38,31 @@ describe("scan statistics", () => {
     expect(p.startsWith("M0.0,20.5")).toBe(true);
     expect(p.endsWith("L100.0,0.5")).toBe(true);
     expect(pushLimited([1, 2, 3], 4, 3)).toEqual([2, 3, 4]);
+  });
+
+  it("summarizes expected total, remaining count, and completion percentage from backend estimates", () => {
+    expect(remainingSummary(null)).toBeNull();
+    expect(remainingSummary({ entries: 10, expectedTotal: null, remainingEst: null, estimateSource: null })).toBeNull();
+
+    const snap = remainingSummary({
+      entries: 500,
+      files: 400,
+      expectedTotal: 1_000,
+      remainingEst: 600,
+      estimateSource: "snapshot",
+    })!;
+    expect(snap.pct).toBe(40);
+    expect(snap.label).toContain("600 files left");
+    expect(snap.label).toContain("1,000");
+
+    const idx = remainingSummary({
+      entries: 1_500,
+      files: 1_200,
+      expectedTotal: 2_000,
+      remainingEst: 500,
+      estimateSource: "index",
+    })!;
+    expect(idx.pct).toBe(75);
+    expect(idx.label).toContain("500 items left");
   });
 });

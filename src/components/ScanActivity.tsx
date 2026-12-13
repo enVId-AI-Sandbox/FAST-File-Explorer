@@ -69,8 +69,12 @@ export function ScanActivity({ path, progress }: { path: string; progress: Analy
   const used = drive ? Math.max(0, drive.total - drive.available) : 0;
   // The estimate is for a whole drive; for a folder it would be far too high.
   const wholeDrive = !!drive && path.replace(/[\\/]+$/, "").toLowerCase() === drive.mount.replace(/[\\/]+$/, "").toLowerCase();
-  const total = wholeDrive ? estimateTotal(used, progress.entries, progress.bytes) : null;
-  const left = secondsLeft(total, progress.entries, rate || expected);
+  const total = progress.expectedTotal ?? (wholeDrive ? estimateTotal(used, progress.entries, progress.bytes) : null);
+  const seen =
+    progress.estimateSource === "snapshot" || progress.estimateSource === "bytesRatio"
+      ? (progress.files ?? progress.entries)
+      : progress.entries;
+  const left = secondsLeft(total, seen, rate || expected);
 
   return (
     <div className="scan-activity" aria-label="Live drive activity">

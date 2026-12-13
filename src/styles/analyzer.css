@@ -14,6 +14,7 @@
 .analyzer-filters .chip[data-on] { display: inline-flex; align-items: center; gap: 4px; height: 26px; border-radius: 999px; }
 
 .analysis-banner { margin: 0; padding: 8px 12px; gap: 8px; border-radius: var(--radius); }
+.analysis-meter { width: 88px; flex: none; }
 .analysis-banner[data-state="current"] { border: 1px solid var(--border); background: var(--surface); padding: 6px 12px; color: var(--text-muted); font-size: var(--font-size-small); }
 
 /* The map takes the room; the right side is a sleek tabbed card. */

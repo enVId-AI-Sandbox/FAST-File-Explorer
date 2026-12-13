@@ -24,6 +24,7 @@ import {
   type ListSort,
 } from "../util/analysis";
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, unitBytes } from "../util/format";
+import { remainingSummary } from "../util/scanStats";
 import { analyzeLocation, baseName, isInside, parentPath } from "../util/path";
 import { colorFor, layoutNested, typeColor, type Tile } from "../util/treemap";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
@@ -330,13 +331,22 @@ export function AnalyzerView({ path }: { path: string }) {
 
   // The banner shows what is on screen and whether it is still being updated.
   const partial = data != null && !data.analysis.complete;
+  const remEst = scanning ? remainingSummary(progress) : null;
   const banner = scanning ? (
     <div className="analysis-banner" data-state={partial ? "partial" : "updating"} role="status">
-      <div className="loading-bar" />
+      {remEst ? (
+        <div className="meter analysis-meter" title={remEst.label}>
+          <div className="meter-fill" style={{ width: `${remEst.pct}%` }} />
+        </div>
+      ) : (
+        <div className="loading-bar" />
+      )}
       <span>
         {partial ? "Partial result · " : data ? `Showing the scan from ${formatDate(data.takenAt * 1000)} · ` : "Measuring · "}
         <strong>updating</strong>
-        {progress ? ` — ${formatCount(progress.entries)} items, ${formatSize(progress.bytes)} found so far (${formatDuration(progress.elapsedSecs)})` : "…"}
+        {progress
+          ? ` — ${formatCount(progress.entries)} items, ${formatSize(progress.bytes)} found so far${remEst ? ` · ${remEst.label}` : ""} (${formatDuration(progress.elapsedSecs)})`
+          : "…"}
         {partial && (
           <span className="partial-note">
             {" "}
@@ -395,7 +405,7 @@ export function AnalyzerView({ path }: { path: string }) {
         {banner}
         <p className="muted">
           Measuring {path}…
-          {progress ? ` ${formatCount(progress.entries)} items so far` : ""}
+          {progress ? ` ${formatCount(progress.entries)} items so far${remEst ? ` · ${remEst.label}` : ""}` : ""}
         </p>
       </div>
     );

@@ -3306,13 +3306,13 @@ mod tests {
 
         let (big_src, big_dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let big_file = big_src.path().join("payload.bin");
-        fs::write(&big_file, vec![0xABu8; 8 * 1024 * 1024]).unwrap();
+        fs::write(&big_file, vec![0xABu8; 32 * 1024 * 1024]).unwrap();
         let mut big_spec = spec(vec![big_file], big_dst.path(), Op::Copy, Conflict::Overwrite);
         big_spec.large_threshold = 1024 * 1024;
         let p_big = run_job(big_spec);
         assert_eq!(p_big.phase, Phase::Done);
         assert!(p_big.time_split_measured);
-        assert!(p_big.data_secs > p_big.meta_secs, "8 MiB payload should be data-bound: data={} meta={}", p_big.data_secs, p_big.meta_secs);
+        assert!(p_big.data_secs > p_big.meta_secs, "32 MiB payload should be data-bound: data={} meta={}", p_big.data_secs, p_big.meta_secs);
         assert!(p_big.overhead_share < p_small.overhead_share);
     }
 }

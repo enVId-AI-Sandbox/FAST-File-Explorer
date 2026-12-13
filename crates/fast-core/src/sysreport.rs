@@ -755,7 +755,7 @@ fn platform_details(report: &mut SystemReport) {
         report.gpus = out
             .lines()
             .filter(|l| l.contains("VGA compatible") || l.contains("3D controller") || l.contains("Display controller"))
-            .filter_map(|l| l.splitn(3, ": ").nth(1).map(|s| s.trim().to_string()))
+            .filter_map(|l| l.split(": ").nth(1).map(|s| s.trim().to_string()))
             .collect();
     }
 

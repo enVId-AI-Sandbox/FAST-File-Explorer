@@ -26,6 +26,8 @@ export const THEMES: ThemeInfo[] = [
   { id: "win10-dark", name: "Windows 10 Dark", dark: true, swatch: ["#191919", "#202020", "#ffffff", "#0074d1"] },
   { id: "win10-light", name: "Windows 10 Light", dark: false, swatch: ["#f0f0f0", "#ffffff", "#000000", "#0074d1"] },
   { id: "win10-slate", name: "Windows 10 Slate", dark: true, swatch: ["#141a21", "#1b232c", "#eef3f8", "#2899f5"] },
+  { id: "win7-light", name: "Windows 7 Aero Light", dark: false, swatch: ["#e9f1f9", "#ffffff", "#0e1520", "#136bb8"] },
+  { id: "win7-dark", name: "Windows 7 Aero Night", dark: true, swatch: ["#141e2b", "#1b2736", "#f2f7fc", "#52b2ff"] },
   { id: "winxp-light", name: "Windows XP Light", dark: false, swatch: ["#ece9d8", "#ffffff", "#111111", "#0054e3"] },
   { id: "winxp-dark", name: "Windows XP Slate Dark", dark: true, swatch: ["#1e2636", "#252f42", "#f3f6fc", "#4c9dff"] },
   { id: "win95-light", name: "Windows 95 Classic", dark: false, swatch: ["#c0c0c0", "#ffffff", "#000000", "#000080"] },

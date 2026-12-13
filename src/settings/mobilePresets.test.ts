@@ -65,6 +65,7 @@ describe("phone looks", () => {
     expect(uiPresetsFor(false).map((p) => p.id)).toEqual([
       "windows",
       "windows10",
+      "win7",
       "winxp",
       "win95",
       "mac-glass",

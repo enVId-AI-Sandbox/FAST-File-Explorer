@@ -8,6 +8,7 @@ import { useStore } from "../store";
 export type Chrome =
   | "windows"
   | "windows10"
+  | "win7"
   | "winxp"
   | "win95"
   | "mac-glass"
@@ -24,6 +25,7 @@ export type PhoneChrome = "google" | "samsung" | "apple";
 const ALL_CHROMES = new Set<Chrome>([
   "windows",
   "windows10",
+  "win7",
   "winxp",
   "win95",
   "mac-glass",
@@ -42,8 +44,8 @@ export const asChrome = (v: unknown): Chrome => {
   return "windows";
 };
 
-/** True for Windows desktop chromes (Windows 11, 10, XP, 95). */
-export const isWindowsChrome = (c: Chrome): boolean => c === "windows" || c === "windows10" || c === "winxp" || c === "win95";
+/** True for Windows desktop chromes (Windows 11, 10, 7, XP, 95). */
+export const isWindowsChrome = (c: Chrome): boolean => c === "windows" || c === "windows10" || c === "win7" || c === "winxp" || c === "win95";
 
 /** The phone arrangement to use. A computer look saved in the settings shows as the nearest phone one. */
 export const asPhoneChrome = (v: unknown): PhoneChrome =>
@@ -65,6 +67,7 @@ const KDE_SIDE: Record<string, string> = { Navigation: "", Pinned: "Places", Dri
 export const SIDE_NAMES: Record<Chrome, Record<string, string>> = {
   windows: {},
   windows10: {},
+  win7: { Pinned: "Favorites", Drives: "Computer", Servers: "Network" },
   winxp: { Pinned: "File and Folder Tasks" },
   win95: {},
   "mac-glass": MAC_SIDE,

@@ -647,7 +647,7 @@ function AppInner() {
         if (hideSingleTab && tabCount < 2) return null;
         return <TabBar controls={tabsOwnWindowButtons && dock === "top"} vertical={vertical} />;
       case "address":
-        if (chrome === "macos")
+        if (chrome === "macos" || chrome === "mac-glass")
           return <Toolbar parts={["nav", "title", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "share", "more"]} iconOnly />} />;
         if (chrome === "linux")
           return <Toolbar parts={["nav", "address", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "more"]} iconOnly />} />;
@@ -708,7 +708,7 @@ function AppInner() {
             />
             {loc.kind === "folder" && <CommandLine />}
             {/* Finder shows the path of the folder along the bottom, under the item count. */}
-            {chrome === "macos" && loc.kind === "folder" && <Toolbar parts={["address"]} />}
+            {(chrome === "macos" || chrome === "mac-glass") && loc.kind === "folder" && <Toolbar parts={["address"]} />}
           </div>
           )
         }

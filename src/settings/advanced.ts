@@ -103,6 +103,7 @@ export const ADVANCED: AdvDef[] = [
   sel("windows", "ui.chrome", "Interface", "Window arrangement", [
     ["windows", "Windows 11 (File Explorer)"],
     ["windows10", "Windows 10 (File Explorer)"],
+    ["win7", "Windows 7 (Aero Glass)"],
     ["winxp", "Windows XP (Luna)"],
     ["win95", "Windows 95 (Classic 3D)"],
     ["mac-glass", "macOS Liquid Glass"],

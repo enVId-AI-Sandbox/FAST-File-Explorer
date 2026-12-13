@@ -378,6 +378,7 @@ export function recommendPerf(totalRamMb: number, cpus: number, laptop: boolean)
 export type Platform =
   | "windows"
   | "windows10"
+  | "win7"
   | "winxp"
   | "win95"
   | "mac-glass"
@@ -511,6 +512,37 @@ export const UI_PRESETS: UiPreset[] = [
       "appearance.style.folderColor": "classic",
       "appearance.style.font": "system",
       "appearance.showDetailsPane": false,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "windows",
+      keys: {},
+    },
+  },
+  {
+    id: "win7",
+    name: "Windows 7 Aero",
+    osGroup: "windows",
+    era: "classic",
+    description: "Translucent Aero Glass title bar with pill Back/Forward buttons, glossy command bar, Favorites/Computer/Network sidebar, and bottom Details pane.",
+    recommendedFor: "Fans of classic Windows 7 Aero clarity and depth.",
+    themes: { dark: "win7-dark", light: "win7-light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": {
+        ...layoutOf("modern"),
+        details: { ...layoutOf("modern").details, dock: "bottom" },
+      },
+      "advanced.ui.chrome": "win7",
+      "advanced.ui.animations": true,
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 18,
+      "appearance.density": "compact",
+      "appearance.style.icons": "fluent",
+      "appearance.style.radius": 4,
+      "appearance.style.menu": "glass",
+      "appearance.style.folderColor": "classic",
+      "appearance.style.font": "system",
+      "appearance.showDetailsPane": true,
       "advanced.ui.windowControlsSide": "right",
       "advanced.files.singleClickOpen": false,
       "advanced.files.sizeUnits": "windows",

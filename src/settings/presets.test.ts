@@ -152,6 +152,7 @@ describe("interface presets", () => {
     expect(UI_PRESETS.map((p) => p.id)).toEqual([
       "windows",
       "windows10",
+      "win7",
       "winxp",
       "win95",
       "mac-glass",

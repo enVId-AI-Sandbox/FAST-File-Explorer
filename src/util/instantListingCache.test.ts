@@ -3,14 +3,17 @@ import type { Listing } from "../api";
 import {
   clearInstantListingCache,
   evictInstantListing,
+  evictInstantSubtrees,
   hydrateBootListing,
   instantListingCount,
+  patchInstantListing,
   peekInstantListing,
   putInstantListing,
   putInstantListingsBatch,
   saveBootListing,
   setInstantListingCap,
 } from "./instantListingCache";
+import { patchListingRemove } from "./listingPatch";
 
 const makeListing = (path: string, count = 20): Listing => ({
   path,
@@ -77,5 +80,20 @@ describe("instantListingCache", () => {
     } finally {
       Object.defineProperty(globalThis, "localStorage", { configurable: true, value: orig });
     }
+  });
+
+  it("evicts deleted subtrees and patches instant cache entries case-insensitively on Windows", () => {
+    putInstantListing(makeListing("C:\\Work\\Gone"), false);
+    putInstantListing(makeListing("C:\\Work\\Gone\\Nested"), false);
+    putInstantListing(makeListing("C:\\Work\\GoneElsewhere"), false);
+    putInstantListing(makeListing("C:\\Work"), false);
+
+    patchInstantListing("c:/work", (l) => patchListingRemove(l, ["C:\\Work\\item-0.txt"]));
+    expect(peekInstantListing("C:\\Work", false)?.entries.some((e) => e.name === "item-0.txt")).toBe(false);
+
+    evictInstantSubtrees(["c:/work/gone"]);
+    expect(peekInstantListing("C:\\Work\\Gone", false)).toBeNull();
+    expect(peekInstantListing("C:\\Work\\Gone\\Nested", false)).toBeNull();
+    expect(peekInstantListing("C:\\Work\\GoneElsewhere", false)).not.toBeNull();
   });
 });

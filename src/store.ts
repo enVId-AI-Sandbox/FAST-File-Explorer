@@ -2,7 +2,7 @@
 // transfer progress tick does not re-render the file list.
 import { isTooBig, stageRemote } from "./util/stageRemote";
 import { isMobileOs, openOutside } from "./util/native";
-import { evictInstantListing, hydrateBootListing, putInstantListing, trimInstantListingCache } from "./util/instantListingCache";
+import { evictInstantListing, evictInstantSubtrees, hydrateBootListing, patchInstantListing, putInstantListing, trimInstantListingCache } from "./util/instantListingCache";
 import { create } from "zustand";
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1691,8 +1691,11 @@ export const useStore = create<State>((set, get) => ({
       wake();
       if (from?.length) {
         const dirs = [...new Set(from.map((x) => parentPath(x) ?? "").filter(Boolean))];
-        if (p.phase === "done") patchCachedDir((l) => patchListingRemove(l, from), dirs);
-        if (dirs.length) get().bumpDirs(dirs);
+        if (p.phase === "done") {
+          patchCachedDir((l) => patchListingRemove(l, from), dirs);
+          evictInstantSubtrees(from);
+        }
+        if (dirs.length) get().bumpDirs(dirs, { refresh: true });
       }
       if (p.phase === "done" && p.errorCount === 0 && trashed) get().pushUndo({ kind: "trash", paths: trashed });
       if (p.phase === "done") {
@@ -2874,6 +2877,7 @@ const ACTION_NAME = { rename: "rename", renameMany: "rename", create: "create", 
 function patchCachedDir(transform: (listing: Listing) => Listing, dirs: string[]): void {
   const state = useStore.getState();
   for (const d of dirs) {
+    patchInstantListing(d, transform);
     const key = dirKey(d);
     const existing = key ? state.dirPatch[key] : undefined;
     if (!existing) continue;

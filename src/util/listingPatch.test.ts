@@ -35,10 +35,14 @@ describe("listingPatch", () => {
     expect(next.entries.map((e) => e.name)).toEqual(["alpha", "todo.md"]);
   });
 
-  it("removes moved/deleted entries only when their parent matches", () => {
+  it("removes moved/deleted entries only when their parent matches (case-insensitive on Windows, exact on POSIX)", () => {
     const prev = sampleListing("A:\\Work");
-    const next = patchListingRemove(prev, ["a:\\work\\alpha", "A:\\Other\\notes.txt"]);
+    const next = patchListingRemove(prev, ["a:\\work\\ALPHA", "A:\\Other\\notes.txt"]);
     expect(next.entries.map((e) => e.name)).toEqual(["notes.txt"]);
+
+    const posix = sampleListing("/home/user/Work");
+    const posixNext = patchListingRemove(posix, ["/home/user/Work/ALPHA"]);
+    expect(posixNext.entries.map((e) => e.name)).toEqual(["alpha", "notes.txt"]);
   });
 
   it("adds newly created entries if absent without duplicating existing names", () => {

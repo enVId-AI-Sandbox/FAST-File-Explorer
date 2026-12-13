@@ -325,7 +325,7 @@ function AppInner() {
       on("delete-progress", (p) => useStore.getState().onDeleteProgress(p)),
       on("job-adopted", (ids) => adoptJobs(ids)),
       on("job-finished", onJobFinished),
-      on("fs-changed", (dirs) => useStore.getState().bumpDirs(dirs)),
+      on("fs-changed", (dirs) => useStore.getState().bumpDirs(dirs, { refresh: true })),
       on("fs-activity", ({ dirs, files }) => noteFsActivity(dirs, files)),
       on("dir-updated", (l) => useStore.getState().applyDirUpdate(l)),
       on("index-status", (indexStatus) => useStore.setState({ indexStatus })),

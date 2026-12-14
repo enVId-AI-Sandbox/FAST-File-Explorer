@@ -3315,4 +3315,47 @@ mod tests {
         assert!(p_big.data_secs > p_big.meta_secs, "32 MiB payload should be data-bound: data={} meta={}", p_big.data_secs, p_big.meta_secs);
         assert!(p_big.overhead_share < p_small.overhead_share);
     }
+
+    #[test]
+    fn zero_byte_empty_tree_missing_source_error_and_concurrent_cancel_leave_no_temp_parts() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let zero = src.path().join("empty.bin");
+        let empty_dir = src.path().join("hollow_dir");
+        fs::write(&zero, b"").unwrap();
+        fs::create_dir_all(&empty_dir).unwrap();
+
+        let ok = run_job(spec(vec![zero, empty_dir], dst.path(), Op::Copy, Conflict::Overwrite));
+        assert_eq!(ok.phase, Phase::Done, "{:?}", ok.errors);
+        assert!(dst.path().join("empty.bin").exists());
+        assert_eq!(fs::metadata(dst.path().join("empty.bin")).unwrap().len(), 0);
+        assert!(dst.path().join("hollow_dir").is_dir());
+
+        // Missing source must explicitly record a non-success failure (never silent Done with 0 errors).
+        let missing = run_job(spec(vec![src.path().join("does-not-exist.bin")], dst.path(), Op::Copy, Conflict::Overwrite));
+        assert!(
+            !missing.errors.is_empty() || missing.phase == Phase::Failed,
+            "missing source must report error or Failed phase: {missing:?}"
+        );
+
+        // Concurrent cancel storm on 6 simultaneous jobs leaves zero orphaned .fast-part files.
+        let storm_dst = tempfile::tempdir().unwrap();
+        let storm_src = tempfile::tempdir().unwrap();
+        for i in 0..6 {
+            fs::write(storm_src.path().join(format!("s_{i}.bin")), vec![i as u8; 512 * 1024]).unwrap();
+        }
+        let s_dir = storm_src.path().to_path_buf();
+        let d_dir = storm_dst.path().to_path_buf();
+        crate::test_strict::strict_concurrent("transfer.cancel_storm", 6, move |tid| {
+            let sp = spec(vec![s_dir.join(format!("s_{tid}.bin"))], &d_dir, Op::Copy, Conflict::Overwrite);
+            let h = start(9_000 + tid as u64, sp, Budget::minimal(), Vec::new(), None, |_| {});
+            h.cancel();
+            h.wait();
+        });
+        let stray_parts: Vec<_> = fs::read_dir(storm_dst.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".fast-part"))
+            .collect();
+        assert!(stray_parts.is_empty(), "leftover .fast-part files after cancel storm: {stray_parts:?}");
+    }
 }

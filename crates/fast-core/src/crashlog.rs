@@ -68,15 +68,22 @@ pub fn init(dir: &Path, version: &str, webview: &str) -> Option<PathBuf> {
     if marker.exists() {
         let trail = std::fs::read_to_string(&events).unwrap_or_default();
         let since = std::fs::read_to_string(&marker).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        let ended = std::fs::metadata(&events)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .filter(|&e| e >= since);
         let ctx = std::fs::read_to_string(dir.join("last-context.txt")).unwrap_or_default();
         // A panic that took the app down already wrote its own report; do not write a second one.
         let lines: Vec<&str> = trail.lines().collect();
         let died_of_panic = lines.iter().rev().take(5).any(|l| l.contains(" PANIC on thread "));
-        let text = build(
+        let text = build_with_end(
             "The last run ended without closing properly",
             "No panic was recorded. That usually means a crash inside the system or a graphics/driver library, the program being killed, or the computer losing power. The trail below is what happened right before.",
             None,
             since,
+            ended,
             version,
             webview,
             &ctx,
@@ -368,12 +375,21 @@ pub fn computer_info(version: &str, webview: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn build(kind: &str, message: &str, location: Option<&str>, started: u64, version: &str, webview: &str, ctx: &str, trail: Vec<String>) -> String {
+    build_with_end(kind, message, location, started, None, version, webview, ctx, trail)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_with_end(kind: &str, message: &str, location: Option<&str>, started: u64, ended: Option<u64>, version: &str, webview: &str, ctx: &str, trail: Vec<String>) -> String {
     let now = now_ms() as u64 / 1000;
     let mut s = String::new();
     s.push_str("=== FAST File Explorer crash report ===\n");
     s.push_str(&format!("Time (UTC): {}\n", stamp(now)));
     if started > 0 {
-        s.push_str(&format!("Run started (UTC): {}  (up {} s)\n", stamp(started), now.saturating_sub(started)));
+        let up = ended.unwrap_or(now).saturating_sub(started);
+        s.push_str(&format!("Run started (UTC): {}  (up {} s)\n", stamp(started), up));
+        if let Some(end) = ended {
+            s.push_str(&format!("Last activity (UTC): {}\n", stamp(end)));
+        }
     }
     s.push_str(&format!("Kind: {kind}\n"));
     if let Some(l) = location {
@@ -643,6 +659,7 @@ mod tests {
         let r = init(&dir, "0.0.0", "test").expect("a report");
         let text = std::fs::read_to_string(r).unwrap();
         assert!(text.contains("ended without closing properly"));
+        assert!(text.contains("Last activity (UTC):"));
         assert!(text.contains("copy_items"));
         assert!(text.contains("Commands still running"));
         assert_eq!(list(&dir).len(), 1);

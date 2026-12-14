@@ -2540,6 +2540,8 @@ pub async fn access_reveal_app() -> CmdResult<()> {
 /// Start the app again (a new permission is picked up only by a new process).
 #[tauri::command]
 pub fn restart_app(app: AppHandle) {
+    fast_core::crashlog::note("app restarting");
+    fast_core::crashlog::clean_exit();
     // On a Mac the new copy is started the way a double-click starts it, so the permissions just given apply to it.
     if fast_core::access::relaunch() {
         app.exit(0);

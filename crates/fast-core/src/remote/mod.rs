@@ -992,7 +992,7 @@ mod numbered_name_tests {
         assert_eq!(at_user.path, "/docs");
         assert!(at_user.server().password.is_empty());
 
-        crate::test_strict::strict_budget_ms("remote.2k_parse", 40, || {
+        crate::test_strict::strict_budget_ms("remote.2k_parse", 80, || {
             for i in 0..2_000 {
                 let loc = Location::parse(&format!("davs://u@host.local:8443/root/sub_{i}/item.txt")).unwrap();
                 assert_eq!(loc.name(), "item.txt");

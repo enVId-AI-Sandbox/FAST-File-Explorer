@@ -82,7 +82,7 @@ pub fn choose(p: &JobProfile, budget: &Budget, large_threshold: u64, max_paralle
     }
 
     let large_share = if p.total_bytes > 0 { p.large_bytes as f64 / p.total_bytes as f64 } else { 0.0 };
-    let small_count = p.file_count - p.large_count;
+    let small_count = p.file_count.saturating_sub(p.large_count);
 
     let strategy = if p.file_count <= 4 || (large_share > 0.9 && small_count < 64) {
         Strategy::LargeSequential
@@ -152,5 +152,44 @@ mod tests {
         assert!(choose(&p, &budget(), t, 0).try_clone);
         p.is_move = true;
         assert_eq!(choose(&p, &budget(), t, 0).strategy, Strategy::Rename);
+    }
+
+    #[test]
+    fn zero_byte_and_extreme_parallelism_bounds_remain_valid() {
+        let b_min = Budget::minimal();
+        let p_empty = profile(0, 0, 0, 0);
+        let plan_empty = choose(&p_empty, &b_min, DEFAULT_LARGE_THRESHOLD, 0);
+        assert_eq!(plan_empty.strategy, Strategy::LargeSequential);
+        assert_eq!(plan_empty.small_workers, 1);
+        assert_eq!(plan_empty.large_workers, 1);
+
+        let p_zero_files = profile(10_000, 0, 0, 0);
+        let plan_zero = choose(&p_zero_files, &budget(), DEFAULT_LARGE_THRESHOLD, 128);
+        assert_eq!(plan_zero.strategy, Strategy::SmallParallel);
+        assert!(plan_zero.small_workers >= 1);
+        assert!(plan_zero.buffer_bytes > 0);
+    }
+
+    #[test]
+    fn strategy_choose_latency_budget_for_50k_plans() {
+        let b = budget();
+        let net_mixed = JobProfile {
+            file_count: 10_000,
+            total_bytes: 2 * GB,
+            large_bytes: GB,
+            large_count: 10,
+            same_volume: false,
+            is_move: false,
+            src: Media::Ssd,
+            dst: Media::Network,
+        };
+        crate::test_strict::strict_budget_ms("strategy.choose_50k", 50, || {
+            for i in 0..50_000u64 {
+                let mut p = net_mixed.clone();
+                p.file_count = 1 + (i % 10_000);
+                let pl = choose(&p, &b, DEFAULT_LARGE_THRESHOLD, (i % 8) as usize);
+                assert!(pl.small_workers >= 1 && pl.large_workers >= 1);
+            }
+        });
     }
 }

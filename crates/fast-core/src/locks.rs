@@ -315,4 +315,28 @@ mod tests {
         assert!(again.blocking("/p", None).is_some(), "a fresh start is locked");
         assert!(again.unlock("/p", "hunter22"));
     }
+
+    #[test]
+    fn corrupt_lock_file_never_panics_and_many_locks_resolve_within_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bad-locks.json");
+        std::fs::write(&file, b"{broken lock json\xff").unwrap();
+        let loaded = crate::test_strict::strict_no_panic("locks.corrupt", || Locks::load(&file));
+        assert!(loaded.is_empty());
+
+        let mut l = Locks::default();
+        for i in 0..16 {
+            crate::test_strict::strict_ok("locks.add", l.add(&format!("/vault/area_{i:03}"), "pass1234"));
+        }
+        l.relock_all();
+        crate::test_strict::strict_budget_ms("locks.blocking_lookup", 25, || {
+            for round in 0..500 {
+                let idx = round % 16;
+                assert!(l.blocking(&format!("/vault/area_{idx:03}/sub/secret.txt"), None).is_some());
+            }
+        });
+        assert!(l.unlock("/vault/area_005/sub", "pass1234"));
+        assert!(l.blocking("/vault/area_005/sub/secret.txt", None).is_none());
+        assert!(l.blocking("/vault/area_006/sub/secret.txt", None).is_some());
+    }
 }

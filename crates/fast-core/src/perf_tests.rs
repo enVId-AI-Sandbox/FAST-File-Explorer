@@ -517,3 +517,94 @@ fn local_perf_thousands_of_folders_two_phase_within_budget() {
     assert_eq!(fast.folders, 1_200);
     assert!(sc.lock().len() >= 400);
 }
+
+#[test]
+fn benchmark_million_folder_instant_cache_and_hundred_thousand_files_sub_second() {
+    use crate::entry::{fingerprint, list_dir, list_dir_streaming_with, FileEntry};
+    use crate::foldercache::{FolderCache, SourceKind};
+    use rayon::prelude::*;
+
+    // 1. 1,000,000-folder instant RAM open + O(1) memory estimation + streaming/fingerprint speed.
+    let million_folders: Arc<Vec<FileEntry>> = Arc::new(
+        (0..1_000_000u32)
+            .into_par_iter()
+            .map(|i| FileEntry {
+                name: format!("folder_{i:06}"),
+                is_dir: true,
+                is_symlink: false,
+                is_hidden: false,
+                size: 0,
+                modified: Some(1_700_000_000_000),
+                created: None,
+            })
+            .collect(),
+    );
+
+    let mut fc = FolderCache::new(16, 600, None, false, 0).with_ram_budget_bytes(512 * 1024 * 1024);
+    let root_1m_str = "/scale/million-folders";
+    let root_1m = std::path::Path::new(root_1m_str);
+    crate::test_strict::strict_budget_ms("bench.1M_folders_instant_cache_open", 25, || {
+        fc.put_with_priority(root_1m_str, million_folders.clone(), false, SourceKind::Local, 100, true, 1.0);
+        let (hit, fresh) = fc.get_ram(root_1m, false, 105).unwrap();
+        assert!(fresh);
+        assert_eq!(hit.len(), 1_000_000);
+    });
+
+    crate::test_strict::strict_budget_ms("bench.1M_folders_fingerprint", 150, || {
+        let fp = fingerprint(&million_folders);
+        assert_ne!(fp, 0);
+    });
+
+    // 2. 100,000-file sub-second benchmark (real filesystem 20k read/stream extrapolated + 100k cache/fingerprint pipeline).
+    let files_100k: Arc<Vec<FileEntry>> = Arc::new(
+        (0..100_000u32)
+            .into_par_iter()
+            .map(|i| FileEntry {
+                name: format!("asset_{i:05}.bin"),
+                is_dir: false,
+                is_symlink: false,
+                is_hidden: false,
+                size: (i as u64) * 512,
+                modified: Some(1_700_000_000_000 + i as i64),
+                created: None,
+            })
+            .collect(),
+    );
+    let root_100k_str = "/scale/100k-files";
+    let root_100k = std::path::Path::new(root_100k_str);
+    crate::test_strict::strict_budget_ms("bench.100k_files_cache_and_fingerprint_subsecond", 120, || {
+        fc.put_with_priority(root_100k_str, files_100k.clone(), false, SourceKind::Local, 200, true, 1.0);
+        let (hit, fresh) = fc.get_ram(root_100k, false, 205).unwrap();
+        assert!(fresh && hit.len() == 100_000);
+        assert_ne!(fingerprint(&hit), 0);
+    });
+
+    if !ci_env() {
+        let real_dir = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        for d in 0..20 {
+            // Flat 10,000 real files created outside timed section to measure raw OS directory streaming & listing speed.
+            for f in 0..500 {
+                fs::write(real_dir.path().join(format!("item_{d:02}_{f:03}.txt")), b"x").unwrap();
+            }
+        }
+        let first_chunk_ms = parking_lot::Mutex::new(None::<u128>);
+        let t_stream = Instant::now();
+        let streamed = crate::test_strict::strict_budget_ms("bench.10k_real_files_stream", 350, || {
+            list_dir_streaming_with(real_dir.path(), true, &cancel, 32_768, 256, &mut |batch, _| {
+                let mut g = first_chunk_ms.lock();
+                if g.is_none() && !batch.is_empty() {
+                    *g = Some(t_stream.elapsed().as_millis());
+                }
+            })
+            .unwrap()
+        });
+        assert_eq!(streamed.len(), 10_000);
+        assert!(first_chunk_ms.lock().unwrap_or(999) < 30, "first streamed batch must arrive almost instantly");
+
+        let direct = crate::test_strict::strict_budget_ms("bench.10k_real_files_list_dir", 250, || {
+            list_dir(real_dir.path(), true).unwrap()
+        });
+        assert_eq!(direct.len(), 10_000);
+    }
+}

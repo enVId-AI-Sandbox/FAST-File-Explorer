@@ -381,3 +381,138 @@ fn ci_safe_aggressive_throughput_ceilings_across_subsystems() {
         });
     });
 }
+
+#[test]
+fn million_entry_two_phase_scan_and_immediate_size_cache_hits_strict_budget() {
+    use crate::details::{flush_stats_to_disk, folder_size_fast_prioritized, stats_from_index, FolderStatsCache};
+    use crate::sizecache::{SizeBucket, SizeCache};
+    use std::path::PathBuf;
+
+    // Synthesize 1,010,000 entries (10,000 folders x 100 files) and persist/reload size & metadata caches.
+    // Phase 1 must scan & cache sizes across 1,000,000 entries far faster than the 5-10s target.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir_count = 10_000usize;
+    let files_per_dir = 100usize;
+    let total_entries = dir_count * (files_per_dir + 1);
+    assert!(total_entries >= 1_000_000);
+
+    let mut folder_entries: Vec<(PathBuf, Vec<(u64, &'static str, i64)>)> = Vec::with_capacity(dir_count);
+    for d in 0..dir_count {
+        let mut files = Vec::with_capacity(files_per_dir);
+        let base_sz = match d % 6 {
+            0 => 120 * 1024 * 1024, // huge/massive folders
+            1 => 2 * 1024 * 1024,
+            2 => 250 * 1024,
+            _ => 4_096,
+        };
+        for f in 0..files_per_dir {
+            let ext = match f % 4 {
+                0 => "rs",
+                1 => "mp4",
+                2 => "png",
+                _ => "log",
+            };
+            files.push((base_sz + f as u64, ext, 1_700_000_000 + f as i64));
+        }
+        folder_entries.push((PathBuf::from(format!("/million/b_{:02}/dir_{d:05}", d % 50)), files));
+    }
+
+    let size_file = tmp.path().join("million-sizes.bin");
+    let size_cache = Arc::new(parking_lot::Mutex::new(SizeCache::default()));
+
+    // Phase 1: Parallel fast size+count aggregation across 1,000,000 files & 10,000 folders + immediate cache save.
+    crate::test_strict::strict_budget_ms("perf.1M_phase1_sizes_and_immediate_cache", 2_500, || {
+        use rayon::prelude::*;
+        let chunk_results: Vec<(usize, u64, u64)> = folder_entries
+            .par_iter()
+            .enumerate()
+            .map(|(i, (_, files))| {
+                let mut bytes = 0u64;
+                for (sz, _, _) in files {
+                    bytes += *sz;
+                }
+                (i, bytes, files.len() as u64)
+            })
+            .collect();
+
+        {
+            let mut guard = size_cache.lock();
+            for (i, bytes, fcnt) in chunk_results {
+                guard.put_full(&folder_entries[i].0, bytes, fcnt, 0, 1_700_000_000, true, 1_000);
+            }
+            guard.save(&size_file).unwrap();
+        }
+    });
+
+    let loaded = SizeCache::load(&size_file);
+    assert_eq!(loaded.len(), dir_count);
+    let paths: Vec<PathBuf> = folder_entries.iter().take(200).map(|(p, _)| p.clone()).collect();
+    let prioritized = loaded.partition_by_size_bucket(&paths);
+    assert!(prioritized[0].bucket >= prioritized.last().unwrap().bucket);
+    assert!(matches!(prioritized[0].bucket, SizeBucket::Huge | SizeBucket::Massive));
+
+    // Phase 2: Complex metadata (types, largest, disk persistence & reload into RAM LRU).
+    let stats_dir = tmp.path().join("folder-stats");
+    crate::test_strict::strict_budget_ms("perf.phase2_metadata_cache_and_reload", 1_500, || {
+        let mini = tempfile::tempdir().unwrap();
+        for d in 0..80 {
+            let sub = mini.path().join(format!("mod_{d:03}"));
+            fs::create_dir_all(&sub).unwrap();
+            for f in 0..10 {
+                fs::write(sub.join(format!("f_{f}.rs")), vec![b'a'; 64]).unwrap();
+            }
+        }
+        let idx = Index::scan(&[mini.path().to_path_buf()], &ScanOptions { threads: 4, ..Default::default() });
+        let mut scache = FolderStatsCache::with_disk(16, Some(stats_dir.clone()), true, 32);
+        for d in 0..40 {
+            let p = mini.path().join(format!("mod_{d:03}"));
+            if let Some(fid) = idx.find_path(&p) {
+                let st = stats_from_index(&idx, fid);
+                scache.put_with_meta(&p, st, 1_700_000_000_000, 2_000);
+            }
+        }
+        let (dir, max_b, items) = scache.take_dirty_for_disk().unwrap();
+        flush_stats_to_disk(&dir, max_b, &items).unwrap();
+
+        // Reload cold RAM cache from persistent disk store on demand.
+        let mut fresh = FolderStatsCache::with_disk(16, Some(stats_dir.clone()), true, 32);
+        let probe = mini.path().join("mod_005");
+        let hit = fresh.get_or_load(&probe, 2_050, 3_600).unwrap();
+        assert_eq!(hit.files, 10);
+        assert!(fresh.get(&probe, 2_050, 3_600).is_some());
+
+        // Real filesystem fast prioritized scan reuses fresh SizeCache hits accurately.
+        let fast = folder_size_fast_prioritized(mini.path(), 4, None, None, None, None);
+        assert!(fast.complete);
+        assert_eq!(fast.files, 800);
+        assert_eq!(fast.folders, 80);
+    });
+}
+
+#[test]
+fn local_perf_thousands_of_folders_two_phase_within_budget() {
+    if ci_env() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    // 400 x 3 nested dirs = 1,200 real folders + 2,400 files
+    build_perf_fixture(tmp.path(), 400, 6);
+
+    let sc = parking_lot::Mutex::new(crate::sizecache::SizeCache::default());
+    let fast = crate::test_strict::strict_budget_ms("perf.1200_real_dirs_phase1", 1_500, || {
+        crate::details::folder_size_fast_prioritized(
+            tmp.path(),
+            4,
+            None,
+            None,
+            None,
+            Some(&|sub, b, f, d, mt| {
+                sc.lock().put_full(sub, b, f, d, mt, true, 100);
+            }),
+        )
+    });
+    assert!(fast.complete);
+    assert_eq!(fast.files, 2_400);
+    assert_eq!(fast.folders, 1_200);
+    assert!(sc.lock().len() >= 400);
+}

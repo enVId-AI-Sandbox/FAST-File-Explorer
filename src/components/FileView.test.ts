@@ -4,7 +4,7 @@ import type { FileEntry, Listing } from "../api";
 import { useStore } from "../store";
 import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../test/uiTestHarness";
 import { putInstantListing, trimInstantListingCache } from "../util/instantListingCache";
-import { FileView, mobileRowMetrics } from "./FileView";
+import { capFolderSizeRequestNames, createStreamAccumulator, FileView, mobileRowMetrics, pushStreamEntries } from "./FileView";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -147,5 +147,39 @@ describe("FileView UI Elements, Columns, Filters, View Levels & Virtualization",
       expect(html).toContain(`data-level="${expectedLevels[lvl]}"`);
       expect(html).toContain(lvl === 0 ? "data-view=\"details\"" : "data-view=\"grid\"");
     }
+  });
+
+  it("accumulates large streamed batches in O(batch) without stack overflow and caps folder-size IPC names", () => {
+    const mk = (i: number, isDir: boolean): FileEntry => ({
+      name: `${isDir ? "dir" : "file"}_${i}`,
+      isDir,
+      isSymlink: false,
+      isHidden: false,
+      size: 0,
+      modified: 1_700_000_000_000,
+      created: 1_700_000_000_000,
+    });
+    const acc = createStreamAccumulator();
+    const bigBatch = Array.from({ length: 70_000 }, (_, i) => mk(i, i % 2 === 0));
+    pushStreamEntries(acc, bigBatch, true);
+    expect(acc.entries.length).toBe(70_000);
+    expect(acc.foldersDone).toBe(35_000);
+    expect(acc.filesDone).toBe(35_000);
+
+    // Incremental batch appends without rescanning existing entries; restart resets cleanly.
+    pushStreamEntries(acc, [mk(70_001, true), mk(70_002, false)], false);
+    expect(acc.entries.length).toBe(70_002);
+    expect(acc.foldersDone).toBe(35_001);
+    expect(acc.filesDone).toBe(35_001);
+
+    pushStreamEntries(acc, [mk(0, false)], true);
+    expect(acc.entries.length).toBe(1);
+    expect(acc.foldersDone).toBe(0);
+    expect(acc.filesDone).toBe(1);
+
+    const capped = capFolderSizeRequestNames(bigBatch);
+    expect(capped.length).toBe(4_000);
+    expect(capped[0]).toBe("dir_0");
+    expect(capped.every((n) => n.startsWith("dir_"))).toBe(true);
   });
 });

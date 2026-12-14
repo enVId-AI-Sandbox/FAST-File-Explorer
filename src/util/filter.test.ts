@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FileEntry } from "../api";
 import { NO_FILTER } from "../store";
-import { applyFilter, configureSort, facets, isFiltering, sortEntries, toSearchQuery } from "./filter";
+import { applyFilter, compareEntryNames, configureSort, facets, isFiltering, sortEntries, toSearchQuery } from "./filter";
 import { assertMemoryCeiling, assertPerformanceTarget } from "../test/strictHarness";
 
 const e = (name: string, isDir = false, size = 10, modified = Date.now()): FileEntry => ({ name, isDir, size, modified } as FileEntry);
@@ -71,5 +71,24 @@ describe("filter and natural sort behavior and performance budgets", () => {
         expect(summary.kinds.length).toBeGreaterThan(0);
       }),
     );
+  });
+
+  it("compareEntryNames preserves natural numeric ordering, case parity, and Unicode fallback", () => {
+    configureSort({ natural: true, caseSensitive: false });
+    expect(compareEntryNames("file2.txt", "file10.txt")).toBeLessThan(0);
+    expect(compareEntryNames("file01.txt", "file1.txt")).toBeGreaterThan(0);
+    expect(compareEntryNames("Alpha", "beta")).toBeLessThan(0);
+    expect(compareEntryNames("same", "same")).toBe(0);
+    // Unicode fallback delegates cleanly to Intl.Collator (base sensitivity equates accents; distinct words stay antisymmetric).
+    expect(compareEntryNames("café", "cafe")).toBe(0);
+    const ab = compareEntryNames("über", "zebra");
+    const ba = compareEntryNames("zebra", "über");
+    expect(Math.sign(ab)).toBe(-Math.sign(ba));
+    expect(ab).not.toBe(0);
+    // Case-first flag flips case preference and accent sensitivity cleanly.
+    configureSort({ natural: true, caseSensitive: true });
+    expect(compareEntryNames("Alpha", "alpha")).toBeLessThan(0);
+    expect(compareEntryNames("café", "cafe")).not.toBe(0);
+    configureSort({ natural: true, caseSensitive: false });
   });
 });

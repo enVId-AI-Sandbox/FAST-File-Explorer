@@ -1621,6 +1621,9 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             None
         };
 
+        let phase1_floor = fast_phase
+            .filter(|f| f.complete)
+            .map(|f| (f.bytes, f.files, f.folders));
         let stats = {
             let app_prog = app.clone();
             let path_prog = path.clone();
@@ -1646,7 +1649,12 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                     if cur != last {
                         last = cur;
                         beat.beat();
-                        let partial = counters_prog.snapshot_partial();
+                        let mut partial = counters_prog.snapshot_partial();
+                        if let Some((b, f, d)) = phase1_floor {
+                            partial.total_bytes = partial.total_bytes.max(b);
+                            partial.files = partial.files.max(f);
+                            partial.folders = partial.folders.max(d);
+                        }
                         let _ = app_prog.emit("folder-stats-progress", FolderStatsProgressEvent {
                             path: path_prog.clone(),
                             stats: partial,

@@ -185,9 +185,15 @@ pub fn run() {
                 size_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 stats_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 multi_stats_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
-                // Read in the background (a long-used cache is tens of MB of JSON): sizes show as they are found until it is in.
+                bg_folder_queued: Mutex::new(Default::default()),
+                // Read in the background (FASTSZ2 binary loads in milliseconds): sizes show as they are found until ready.
                 folder_sizes: Mutex::new(fast_core::sizecache::SizeCache::loading()),
-                folder_stats_cache: Mutex::new(fast_core::details::FolderStatsCache::with_capacity(96)),
+                folder_stats_cache: Mutex::new(fast_core::details::FolderStatsCache::with_disk(
+                    256,
+                    Some(paths.folder_stats_cache.clone()),
+                    true,
+                    128,
+                )),
                 thumb_cache: Mutex::new(fast_core::thumbs::ThumbMemoryCache::default()),
                 locks: RwLock::new(fast_core::locks::Locks::load(&paths.locks)),
                 monitor: Mutex::new(sysinfo::System::new()),
@@ -203,7 +209,7 @@ pub fn run() {
                     && state.budget.read().cache_mb > 16;
                 if load_sizes {
                     let _ = std::thread::Builder::new().name("size-cache".into()).spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        std::thread::sleep(std::time::Duration::from_millis(50));
                         if st.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                             return;
                         }
@@ -311,9 +317,17 @@ pub fn run() {
                 let st = window.state::<state::Shared>().inner().clone();
                 let pred_bytes = st.predictor.lock().save_bytes().ok();
                 let sess = st.session.lock().clone();
+                let size_bytes = st.folder_sizes.lock().take_save_bytes().ok().flatten();
+                let stats_flush = st.folder_stats_cache.lock().take_dirty_for_disk();
                 st.pools.background_io().spawn(move || {
                     if let Some(bytes) = pred_bytes {
                         let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
+                    }
+                    if let Some(bytes) = size_bytes {
+                        let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
+                    }
+                    if let Some((dir, max_b, items)) = stats_flush {
+                        let _ = fast_core::details::flush_stats_to_disk(&dir, max_b, &items);
                     }
                     let _ = sess.save(&st.paths.session);
                     fast_core::thumbs::flush_manifest_notes();

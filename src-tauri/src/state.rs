@@ -42,6 +42,8 @@ pub struct Paths {
     pub scratch: PathBuf,
     pub index: PathBuf,
     pub thumbs: PathBuf,
+    /// Persistent long-term Tier 2 folder metadata/stats cache (`cache/folder-stats/`).
+    pub folder_stats_cache: PathBuf,
     /// Persistent Tier 2 folder listing cache.
     pub folder_cache: PathBuf,
     /// Fingerprints of SFTP servers the person trusted.
@@ -85,6 +87,7 @@ impl Paths {
             scratch: cache.join("elevated"),
             index: cache.join("index"),
             thumbs: cache.join("thumbnails"),
+            folder_stats_cache: cache.join("folder-stats"),
             folder_cache: cache.join("listings"),
             known_hosts: config.join("known_hosts"),
             servers: config.join("servers.json"),
@@ -142,6 +145,8 @@ pub struct AppState {
     pub stats_cancel: Mutex<Arc<AtomicBool>>,
     /// Stops superseded multi-selection stat walks when marquee/keyboard selection changes rapidly.
     pub multi_stats_cancel: Mutex<Arc<AtomicBool>>,
+    /// Deduplicates queued background folder scan/refresh keys.
+    pub bg_folder_queued: Mutex<std::collections::HashSet<String>>,
     /// Folder sizes measured recently: path to (bytes, files, when).
     pub folder_sizes: Mutex<fast_core::sizecache::SizeCache>,
     /// Bounded RAM cache of full `FolderStats` so Details pane re-selections return immediately.
@@ -277,7 +282,7 @@ mod tests {
         let all = vec![
             &p.settings, &p.session, &p.predictor, &p.open_defaults, &p.history,
             &p.sizes, &p.hardware, &p.locks, &p.usage, &p.scratch, &p.index,
-            &p.thumbs, &p.folder_cache, &p.known_hosts, &p.servers, &p.ssh_logins,
+            &p.thumbs, &p.folder_stats_cache, &p.folder_cache, &p.known_hosts, &p.servers, &p.ssh_logins,
             &p.remote_tmp, &p.tasks, &p.task_history, &p.task_state, &p.update_dir,
             &p.update_state, &p.terminal, &p.crash, &p.activity, &p.icon_packs,
         ];

@@ -1103,4 +1103,27 @@ mod tests {
         assert_eq!(cleared.total_folder_visits, 0);
         assert_eq!(cleared.total_file_opens, 0);
     }
+
+    #[test]
+    fn corrupt_predictor_loads_empty_and_1k_visits_meet_latency_and_cap_budgets() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bad-pred.json");
+        std::fs::write(&file, b"{broken\xff\xfejson").unwrap();
+        let recovered = crate::test_strict::strict_no_panic("predict.load_corrupt", || Predictor::load(&file));
+        assert_eq!(recovered.item_count(), 0);
+
+        let mut p = Predictor::default();
+        let now = 1_700_000_000i64;
+        crate::test_strict::strict_budget_ms("predict.1k_visits_and_queries", 120, || {
+            for i in 0..1_000i64 {
+                let from = format!("/home/proj_{}", i % 25);
+                let to = format!("/home/proj_{}", (i + 1) % 25);
+                p.record(Some(&from), &to, now + i);
+                p.record_file_open(&format!("{to}/file_{}.rs", i % 10), Some(&to), now + i);
+            }
+            let freq = p.frequent_list(10, &FrequentPolicy::default());
+            assert!(!freq.is_empty() && freq.len() <= 10);
+            assert!(p.folder_priority("/home/proj_1", Some("/home/proj_0"), now + 1001) > 0.0);
+        });
+    }
 }

@@ -4,7 +4,13 @@ import type { FileEntry, Listing } from "../api";
 import { useStore } from "../store";
 import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../test/uiTestHarness";
 import { putInstantListing, trimInstantListingCache } from "../util/instantListingCache";
-import { DetailsPane, formatReadingFolderPill, seedFolderStatsFromListing, seedMultiSummary } from "./DetailsPane";
+import {
+  DetailsPane,
+  formatReadingFolderPill,
+  mergeFolderProgressStats,
+  seedFolderStatsFromListing,
+  seedMultiSummary,
+} from "./DetailsPane";
 import { InspectorPeek } from "./InspectorPeek";
 
 vi.mock("react", async (importOriginal) => {
@@ -131,5 +137,46 @@ describe("DetailsPane & InspectorPeek UI Elements, Categories, Reading Pill & Su
       () => createElement(InspectorPeek, { path: `${FOLDER_PATH}\\spec.pdf`, name: "spec.pdf", isDir: false, size: 85_000, compact: false }),
       { mustContain: ["Content peek", "Viewer", "PDF"] },
     );
+  });
+
+  it("preserves Phase 1 sizes/counts across Phase 2 metadata updates without regressing", () => {
+    const phase1 = {
+      files: 85_627,
+      folders: 5_580,
+      totalBytes: 294 * 1024 ** 3,
+      maxDepth: 0,
+      largest: [],
+      byType: [],
+      newest: null,
+      oldest: null,
+      emptyFolders: 0,
+      complete: false,
+    };
+    const earlyPhase2 = {
+      files: 120,
+      folders: 10,
+      totalBytes: 4096,
+      maxDepth: 4,
+      largest: [{ path: `${FOLDER_PATH}\\hero.mp4`, value: 2_048 }],
+      byType: [{ extension: "mp4", count: 12, bytes: 2_048 }],
+      newest: { path: `${FOLDER_PATH}\\hero.mp4`, value: 1_700_000_000_000 },
+      oldest: null,
+      emptyFolders: 2,
+      complete: false,
+    };
+    const merged = mergeFolderProgressStats(phase1, earlyPhase2);
+    expect(merged.totalBytes).toBe(phase1.totalBytes);
+    expect(merged.files).toBe(85_627);
+    expect(merged.folders).toBe(5_580);
+    expect(merged.byType).toHaveLength(1);
+    expect(merged.largest).toHaveLength(1);
+    expect(merged.maxDepth).toBe(4);
+    expect(merged.emptyFolders).toBe(2);
+
+    const finalComplete = { ...earlyPhase2, totalBytes: phase1.totalBytes + 512, files: 85_628, complete: true };
+    const doneMerged = mergeFolderProgressStats(merged, finalComplete);
+    expect(doneMerged.complete).toBe(true);
+    expect(doneMerged.totalBytes).toBe(phase1.totalBytes + 512);
+    expect(doneMerged.files).toBe(85_628);
   });
 });

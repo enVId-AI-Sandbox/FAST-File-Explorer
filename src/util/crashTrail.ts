@@ -7,7 +7,29 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let enabled = true;
 
 /** Commands that run constantly; leaving them out keeps the trail about what matters. */
-const NOISY = new Set(["stat_many", "thumbnail", "folder_fill", "thumbs_prewarm", "crash_note", "crash_heartbeat", "crash_context", "crash_logs", "crash_report", "progress_poll", "hardware_snapshot"]);
+export const NOISY_COMMANDS = new Set([
+  "stat_many",
+  "thumbnail",
+  "folder_fill",
+  "thumbs_prewarm",
+  "crash_note",
+  "crash_heartbeat",
+  "crash_context",
+  "crash_logs",
+  "crash_report",
+  "progress_poll",
+  "hardware_snapshot",
+  "network_hint_set",
+  "network_link",
+  "network_status",
+  "activity_log",
+  "resource_usage",
+  "get_data_limits_status",
+  "share_list",
+  "index_status",
+  "prefetch",
+  "window_set_background",
+]);
 
 function send() {
   timer = undefined;
@@ -32,7 +54,7 @@ export function crumb(text: string) {
 
 /** `invoke`, with a line in the trail when a command starts and when it ends. */
 export async function tracedInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (NOISY.has(cmd)) return rawInvoke<T>(cmd, args);
+  if (NOISY_COMMANDS.has(cmd)) return rawInvoke<T>(cmd, args);
   const t0 = performance.now();
   crumb(`-> ${cmd}`);
   try {
@@ -86,9 +108,20 @@ export function installTrail(state: () => string, report: (kind: string, message
   window.addEventListener("dragend", drag, true);
   window.addEventListener("error", err);
   window.addEventListener("unhandledrejection", rej);
-  window.addEventListener("focus", () => crumb("window focused"));
-  window.addEventListener("blur", () => crumb("window lost focus"));
-  document.addEventListener("visibilitychange", () => crumb(`page ${document.visibilityState}`));
+  const onFocus = () => crumb("window focused");
+  const onBlur = () => crumb("window lost focus");
+  const onVis = () => {
+    crumb(`page ${document.visibilityState}`);
+    if (document.visibilityState === "hidden") flushTrail();
+  };
+  const onPageHide = () => {
+    crumb("page hidden (unload)");
+    flushTrail();
+  };
+  window.addEventListener("focus", onFocus);
+  window.addEventListener("blur", onBlur);
+  document.addEventListener("visibilitychange", onVis);
+  window.addEventListener("pagehide", onPageHide);
   // Once a second the page says it is still alive; when that stops the backend saves a report and closes.
   const beat = setInterval(() => void rawInvoke("crash_heartbeat", { visible: document.visibilityState === "visible" }).catch(() => {}), 1000);
   let last = "";
@@ -101,6 +134,17 @@ export function installTrail(state: () => string, report: (kind: string, message
     }
   }, 3000);
   return () => {
+    window.removeEventListener("click", click, true);
+    window.removeEventListener("keydown", key, true);
+    window.removeEventListener("dragstart", drag, true);
+    window.removeEventListener("drop", drag, true);
+    window.removeEventListener("dragend", drag, true);
+    window.removeEventListener("error", err);
+    window.removeEventListener("unhandledrejection", rej);
+    window.removeEventListener("focus", onFocus);
+    window.removeEventListener("blur", onBlur);
+    document.removeEventListener("visibilitychange", onVis);
+    window.removeEventListener("pagehide", onPageHide);
     clearInterval(poll);
     clearInterval(beat);
   };

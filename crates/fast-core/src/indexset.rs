@@ -206,4 +206,32 @@ mod tests {
         assert!(set.has_root_for(&a.path().join("missing")));
         assert!(set.retain_roots(&[]).is_empty());
     }
+
+    #[test]
+    fn concurrent_rwlock_swaps_and_parallel_searches_meet_latency_budget() {
+        let (a, b) = (sample_tree(), sample_tree());
+        let lock = Arc::new(parking_lot::RwLock::new(Arc::new(
+            IndexSet::default().with_part(part(&a)).with_part(part(&b)),
+        )));
+        let q = Query::parse("report");
+
+        crate::test_strict::strict_budget_ms("indexset.concurrent_search_and_swap", 350, || {
+            let l2 = lock.clone();
+            let q2 = q.clone();
+            let pa = a.path().to_path_buf();
+            crate::test_strict::strict_concurrent("indexset.workers", 6, move |tid| {
+                for step in 0..20 {
+                    if tid == 0 && step % 5 == 0 {
+                        let next = Arc::new((*l2.read()).with_part(Arc::new(Index::scan(&[pa.clone()], &ScanOptions::default()))));
+                        *l2.write() = next;
+                    } else {
+                        let snap = l2.read().clone();
+                        let hits = snap.search(&q2, None, true, 50);
+                        assert_eq!(hits.len(), 6);
+                        assert!(snap.folder_stats(&pa).is_some());
+                    }
+                }
+            });
+        });
+    }
 }

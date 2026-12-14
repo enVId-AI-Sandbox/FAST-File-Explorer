@@ -343,3 +343,41 @@ fn local_perf_sniff_and_media_headers_throughput_budget() {
         }
     });
 }
+
+#[test]
+fn ci_safe_aggressive_throughput_ceilings_across_subsystems() {
+    crate::test_strict::strict_budget_ms("perf.10k_remote_url_parses", 80, || {
+        for i in 0..10_000 {
+            let url = format!("sftp://user{i}@files.example.com:22/home/user/dir_{i}/item.tar.gz");
+            let loc = crate::test_strict::strict_ok("perf.parse_url", crate::remote::Location::parse(&url));
+            assert_eq!(loc.protocol, crate::remote::Protocol::Sftp);
+        }
+    });
+
+    crate::test_strict::strict_budget_ms("perf.10k_cache_policy_evals", 80, || {
+        let mut settings = crate::settings::Settings::default();
+        settings.advanced.insert(
+            crate::cachepolicy::KEY.into(),
+            serde_json::json!(["/mnt/nas", "/tmp/scratch"]),
+        );
+        let rules = crate::cachepolicy::rules(&settings);
+        let p = std::path::Path::new("/mnt/nas/projects/sub/file.bin");
+        for _ in 0..10_000 {
+            assert!(crate::cachepolicy::excluded(&rules, p));
+        }
+    });
+
+    crate::test_strict::strict_budget_ms("perf.6_thread_query_and_sizecache_contention", 250, || {
+        let size_cache = Arc::new(parking_lot::Mutex::new(crate::sizecache::SizeCache::default()));
+        crate::test_strict::strict_concurrent("perf.concurrent_ops", 6, move |tid| {
+            for i in 0..500u64 {
+                let q = crate::search::Query::parse(&format!("asset_{tid}_{i} ext:png"));
+                assert!(!q.is_empty());
+                let dir = std::path::PathBuf::from(format!("/work/t{tid}/d{i}"));
+                let mut guard = size_cache.lock();
+                guard.put(&dir, i * 1024, i, 100 + i);
+                assert!(guard.get(&dir).is_some());
+            }
+        });
+    });
+}

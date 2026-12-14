@@ -2651,7 +2651,8 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                     if state.shutdown.load(Ordering::Relaxed) {
                         return;
                     }
-                    let enabled = {
+                    let in_tray = state.in_tray.load(Ordering::Relaxed);
+                    let enabled = !in_tray && {
                         let b = state.budget.read().clone();
                         let bg_full = advanced_bool(&state, "perf.bgFullPower", false);
                         b.thumbnails
@@ -2661,9 +2662,13 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                             && advanced_bool(&state, "thumbs.bgCacheEnabled", false)
                     };
                     if !enabled {
-                        tokio::select! {
-                            _ = wake.notified() => {}
-                            _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                        if in_tray {
+                            wake.notified().await;
+                        } else {
+                            tokio::select! {
+                                _ = wake.notified() => {}
+                                _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                            }
                         }
                         continue;
                     }
@@ -2698,6 +2703,7 @@ pub fn start_thumb_bg_scrape(state: Shared) {
 
                     while let Some(dir) = queue.pop_front() {
                         if state.shutdown.load(Ordering::Relaxed)
+                            || state.in_tray.load(Ordering::Relaxed)
                             || state.thumb_bg_gen.load(Ordering::Relaxed) != run_gen
                             || !advanced_bool(&state, "thumbs.bgCacheEnabled", false)
                             || generated >= max_items
@@ -3270,7 +3276,7 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
             scope.spawn(|| {
                 fast_core::proc::lower_thread_priority();
                 loop {
-                    if st.shutdown.load(Ordering::Relaxed) {
+                    if st.shutdown.load(Ordering::Relaxed) || st.in_tray.load(Ordering::Relaxed) {
                         break;
                     }
                     let i = next.fetch_add(1, Ordering::SeqCst);
@@ -3350,12 +3356,16 @@ fn run_index_updates(app: AppHandle, st: Shared) {
         }
         let dirs: Vec<PathBuf> = {
             let mut pending = st.index_pending.lock();
-            while pending.0.is_empty() && !st.shutdown.load(Ordering::Relaxed) {
-                if !unsaved.is_empty() && last_save.elapsed() >= INDEX_SAVE_EVERY {
+            while (pending.0.is_empty() || st.in_tray.load(Ordering::Relaxed)) && !st.shutdown.load(Ordering::Relaxed) {
+                if !st.in_tray.load(Ordering::Relaxed) && !unsaved.is_empty() && last_save.elapsed() >= INDEX_SAVE_EVERY {
                     break;
                 }
-                // Wake for changes, or when saved changes are due to be written.
-                let timeout = if unsaved.is_empty() { std::time::Duration::from_secs(3600) } else { INDEX_SAVE_EVERY.saturating_sub(last_save.elapsed()).max(std::time::Duration::from_secs(1)) };
+                // Wake for changes/exit_tray, or sleep indefinitely while dormant in tray.
+                let timeout = if st.in_tray.load(Ordering::Relaxed) || unsaved.is_empty() {
+                    std::time::Duration::from_secs(3600)
+                } else {
+                    INDEX_SAVE_EVERY.saturating_sub(last_save.elapsed()).max(std::time::Duration::from_secs(1))
+                };
                 st.index_wake.wait_for(&mut pending, timeout);
             }
             if st.shutdown.load(Ordering::Relaxed) {
@@ -3528,7 +3538,7 @@ pub fn start_indexing(app: AppHandle, st: Shared) {
                 if st.shutdown.load(Ordering::Relaxed) {
                     return;
                 }
-                if st.budget.read().background_indexing {
+                if !st.in_tray.load(Ordering::Relaxed) && st.budget.read().background_indexing {
                     rebuild_index(&app, &st);
                 }
                 for _ in 0..REFRESH_SECS {
@@ -4475,7 +4485,9 @@ pub async fn watch_dirs(state: State<'_, Shared>, window: tauri::WebviewWindow, 
             all.dedup();
             all
         };
-        st.watcher.set_dirs(all);
+        if !st.in_tray.load(Ordering::Relaxed) {
+            st.watcher.set_dirs(all);
+        }
         Ok(())
     })
     .await
@@ -5397,12 +5409,16 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
             if st.shutdown.load(Ordering::Relaxed) {
                 return;
             }
+            if st.in_tray.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                continue;
+            }
             let (on, poll, refresh) = drive_watch_settings(&st);
             std::thread::sleep(std::time::Duration::from_millis(if on { poll } else { 1000 }));
             if st.shutdown.load(Ordering::Relaxed) {
                 return;
             }
-            if !on {
+            if !on || st.in_tray.load(Ordering::Relaxed) {
                 continue;
             }
             let (show_dev, show_other) = device_settings(&st);
@@ -5476,6 +5492,9 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
 }
 
 pub fn apply_budget(app: &AppHandle, st: &Shared) {
+    if st.in_tray.load(Ordering::Relaxed) {
+        return;
+    }
     let perf = st.settings.read().performance.clone();
     let base = resources::compute(&perf, &resources::snapshot());
     let ramped = resources::startup_ramp(&base, st.started.elapsed().as_secs());
@@ -5603,12 +5622,15 @@ pub fn attention_changed_debounced(app: &AppHandle) {
     use tauri::Manager;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let app2 = app.clone();
+    let st = app.state::<Shared>().inner().clone();
+    if st.in_tray.load(Ordering::Relaxed) {
+        return;
+    }
     SEQ.fetch_add(1, Ordering::Relaxed);
     if ARMED.swap(true, Ordering::AcqRel) {
         return;
     }
-    let app2 = app.clone();
-    let st = app.state::<Shared>().inner().clone();
     st.pools.background_io().spawn(move || {
         loop {
             let start_seq = SEQ.load(Ordering::Relaxed);
@@ -5638,6 +5660,9 @@ pub fn attention_changed(app: &AppHandle) {
     let away = win.is_minimized().unwrap_or(false) || !win.is_visible().unwrap_or(true);
     let focused = win.is_focused().unwrap_or(true);
     let st = app.state::<Shared>().inner().clone();
+    if st.in_tray.load(Ordering::Relaxed) {
+        return;
+    }
     let level = if away { 2 } else if focused { 0 } else { 1 };
     if level == 1 {
         if BEHIND_ARMED.swap(true, Ordering::AcqRel) {

@@ -791,6 +791,12 @@ pub fn start(app: &AppHandle, st: Shared) {
         }
         loop {
             std::thread::sleep(Duration::from_secs(60));
+            if st.shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            if st.in_tray.load(Ordering::Relaxed) {
+                continue;
+            }
             let (on, hours) = {
                 let u = &st.settings.read().updates;
                 (u.enabled && u.background, u.check_hours.max(1))

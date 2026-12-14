@@ -141,6 +141,7 @@ pub fn run() {
                 started: std::time::Instant::now(),
                 cache_activity: Default::default(),
                 shutdown: AtomicBool::new(false),
+                in_tray: AtomicBool::new(false),
                 #[cfg(desktop)]
                 explicit_quit: AtomicBool::new(false),
                 #[cfg(desktop)]
@@ -252,7 +253,13 @@ pub fn run() {
             std::thread::Builder::new().name("governor".into()).spawn(move || {
                 let mut tick: u64 = 0;
                 loop {
-                    let secs = if tick < 12 { 5 } else { 30 };
+                    let secs = if state.in_tray.load(std::sync::atomic::Ordering::Relaxed) {
+                        15
+                    } else if tick < 12 {
+                        5
+                    } else {
+                        30
+                    };
                     for _ in 0..secs {
                         if state.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                             return;
@@ -261,6 +268,9 @@ pub fn run() {
                     }
                     if state.shutdown.load(std::sync::atomic::Ordering::Relaxed) {
                         return;
+                    }
+                    if state.in_tray.load(std::sync::atomic::Ordering::Relaxed) {
+                        continue;
                     }
                     commands::apply_budget(&handle, &state);
                     // Every ten minutes, keep the thumbnail cache inside its size limit.
@@ -303,9 +313,14 @@ pub fn run() {
             }
             #[cfg(desktop)]
             if window.label() == "main" {
+                let in_tray = window.state::<state::Shared>().in_tray.load(std::sync::atomic::Ordering::Relaxed);
                 if matches!(event, tauri::WindowEvent::Focused(true)) {
-                    webview_perf::set_window_suspended(window.app_handle(), "main", false);
-                } else if matches!(event, tauri::WindowEvent::Resized(_)) && !window.is_minimized().unwrap_or(false) {
+                    if in_tray {
+                        tray::exit_tray(window.app_handle());
+                    } else {
+                        webview_perf::set_window_suspended(window.app_handle(), "main", false);
+                    }
+                } else if matches!(event, tauri::WindowEvent::Resized(_)) && !in_tray && !window.is_minimized().unwrap_or(false) {
                     webview_perf::wake_if_unloaded(window.app_handle(), "main");
                 }
             }
@@ -314,6 +329,17 @@ pub fn run() {
                 commands::attention_changed_debounced(window.app_handle());
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                #[cfg(desktop)]
+                {
+                    let st = window.state::<state::Shared>().inner().clone();
+                    let keep_bg = st.settings.read().performance.keep_running_in_background
+                        && !st.explicit_quit.load(std::sync::atomic::Ordering::Relaxed);
+                    if window.label() == "main" && keep_bg {
+                        api.prevent_close();
+                        tray::enter_tray(window.app_handle());
+                        return;
+                    }
+                }
                 let st = window.state::<state::Shared>().inner().clone();
                 let pred_bytes = st.predictor.lock().save_bytes().ok();
                 let sess = st.session.lock().clone();
@@ -332,23 +358,6 @@ pub fn run() {
                     let _ = sess.save(&st.paths.session);
                     fast_core::thumbs::flush_manifest_notes();
                 });
-                #[cfg(desktop)]
-                {
-                    let st = window.state::<state::Shared>().inner().clone();
-                    let keep_bg = st.settings.read().performance.keep_running_in_background
-                        && !st.explicit_quit.load(std::sync::atomic::Ordering::Relaxed);
-                    if window.label() == "main" && keep_bg {
-                        api.prevent_close();
-                        tray::sync_tray(window.app_handle(), true);
-                        let _ = window.hide();
-                        for label in ["settings", "transfers", "metrics"] {
-                            if let Some(w) = window.app_handle().get_webview_window(label) {
-                                let _ = w.destroy();
-                            }
-                        }
-                        commands::attention_changed_debounced(window.app_handle());
-                    }
-                }
                 #[cfg(not(desktop))]
                 let _ = api;
             }

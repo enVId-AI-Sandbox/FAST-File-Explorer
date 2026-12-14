@@ -561,8 +561,10 @@ pub fn start(app: &AppHandle, st: Shared) {
             }
             let mut n = 0u64;
             while !h.shutting_down.load(Ordering::Relaxed) {
-                h.tick(n);
-                n += 1;
+                if !h.st.in_tray.load(Ordering::Relaxed) {
+                    h.tick(n);
+                    n += 1;
+                }
                 std::thread::sleep(TICK);
             }
         });

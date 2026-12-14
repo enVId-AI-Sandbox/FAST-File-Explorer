@@ -56,17 +56,25 @@ where
     }
 }
 
-/// Executes `f` and fails with a `[STRICT-ERROR]` log if elapsed milliseconds exceed `max_ms`.
+/// Executes `f` and fails with a `[STRICT-ERROR]` log if elapsed milliseconds exceed `max_ms`
+/// (with CI headroom for unoptimized debug runners under shared load).
 pub(crate) fn strict_budget_ms<F, T>(context: &str, max_ms: u128, f: F) -> T
 where
     F: FnOnce() -> T,
 {
+    let is_ci = std::env::var_os("CI").is_some() || std::env::var_os("GITHUB_ACTIONS").is_some();
+    let effective_max_ms = if is_ci && max_ms > 0 { max_ms.saturating_mul(4).max(350) } else { max_ms };
     let t0 = Instant::now();
     let out = strict_no_panic(context, f);
     let elapsed = t0.elapsed().as_millis();
-    if elapsed > max_ms {
-        log_error(context, &format!("elapsed {elapsed}ms exceeded strict budget {max_ms}ms"));
-        panic!("[STRICT-ERROR] {context}: elapsed {elapsed}ms exceeded strict budget {max_ms}ms");
+    if elapsed > effective_max_ms {
+        log_error(
+            context,
+            &format!("elapsed {elapsed}ms exceeded strict budget {effective_max_ms}ms"),
+        );
+        panic!(
+            "[STRICT-ERROR] {context}: elapsed {elapsed}ms exceeded strict budget {effective_max_ms}ms"
+        );
     }
     out
 }

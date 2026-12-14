@@ -635,9 +635,13 @@ pub fn run() {
                             }
                         }
                         tasks::shutdown(app);
+                        fast_core::crashlog::note("app closing");
+                        fast_core::crashlog::clean_exit();
                     }
                 } else {
                     tasks::shutdown(app);
+                    fast_core::crashlog::note("app closing");
+                    fast_core::crashlog::clean_exit();
                 }
             }
             if let tauri::RunEvent::Exit = event {

@@ -1,4 +1,4 @@
-use crate::details::{folder_stats, stats_from_disk_index, FolderStatsCache};
+use crate::details::{folder_size_fast, folder_stats, stats_from_disk_index, FolderStatsCache, FolderStatsCounters};
 use crate::entry::list_dir;
 use crate::index::{Index, ScanOptions};
 use crate::pools::WorkerPools;
@@ -71,10 +71,32 @@ fn local_perf_index_scan_disk_stats_and_listing_budgets() {
 
     // 5. FolderStatsCache O(1) lookup stays sub-millisecond.
     let mut cache = FolderStatsCache::default();
-    cache.put(tmp.path(), live, 100);
+    cache.put(tmp.path(), live.clone(), 100);
     let t_cache = Instant::now();
     assert!(cache.get(tmp.path(), 105, 1800).is_some());
     assert!(t_cache.elapsed().as_millis() < 5);
+
+    // 6. Fast size-only scan matches folder_stats totals accurately within tight time budget.
+    let t_fast = Instant::now();
+    let (fast_bytes, fast_files, fast_ok) = folder_size_fast(tmp.path(), 4, None, None, None);
+    assert!(fast_ok);
+    assert_eq!(fast_bytes, live.total_bytes);
+    assert_eq!(fast_files, live.files);
+    assert!(t_fast.elapsed().as_millis() < 500, "folder_size_fast took {}ms", t_fast.elapsed().as_millis());
+}
+
+#[test]
+fn flat_directory_streams_incremental_batch_counters() {
+    let tmp = tempfile::tempdir().unwrap();
+    for i in 0..600 {
+        fs::write(tmp.path().join(format!("f_{i:04}.dat")), b"12345678").unwrap();
+    }
+    let counters = FolderStatsCounters::default();
+    let stats = crate::details::folder_stats_live(tmp.path(), 2, None, Some(&counters), None, None);
+    assert!(stats.complete);
+    assert_eq!(stats.files, 600);
+    assert_eq!(counters.files.load(Ordering::Relaxed), 600);
+    assert_eq!(counters.total_bytes.load(Ordering::Relaxed), 600 * 8);
 }
 
 #[test]

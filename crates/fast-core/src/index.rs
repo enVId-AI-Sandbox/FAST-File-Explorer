@@ -674,8 +674,8 @@ impl Index {
             let mut roots = Vec::with_capacity(hdr.roots_len);
             let mut root_buf = vec![0u8; hdr.roots_len * 4];
             f.read_exact(&mut root_buf).map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
-            for c in root_buf.chunks_exact(4) {
-                roots.push(u32::from_le_bytes(c.try_into().unwrap()));
+            for &c in root_buf.as_chunks::<4>().0 {
+                roots.push(u32::from_le_bytes(c));
             }
             let mut lower = vec![0u8; hdr.lower_len as usize];
             f.read_exact(&mut lower).map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
@@ -686,7 +686,7 @@ impl Index {
             let mut raw_nodes = vec![0u8; (hdr.nodes_len as usize) * DISK_NODE_BYTES];
             f.read_exact(&mut raw_nodes).map_err(|e| CoreError::Invalid(format!("index load failed: {e}")))?;
             let mut nodes = Vec::with_capacity(hdr.nodes_len as usize);
-            for rec in raw_nodes.chunks_exact(DISK_NODE_BYTES) {
+            for rec in raw_nodes.as_chunks::<DISK_NODE_BYTES>().0 {
                 nodes.push(decode_disk_node(rec));
             }
             return Ok(Index {
@@ -805,8 +805,10 @@ impl DiskIndexReader {
         f.read_exact(&mut root_buf)
             .map_err(|e| CoreError::Invalid(format!("index roots read failed: {e}")))?;
         let roots = root_buf
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
             .collect();
         Ok(Some(DiskIndexReader {
             file: f,
@@ -1160,7 +1162,7 @@ pub(crate) mod tests {
                     }
                 }
                 3 => {
-                    if let Some(e) = fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_file()).nth(0) {
+                    if let Some(e) = fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.path().is_file()) {
                         let _ = fs::remove_file(e.path());
                     }
                 }

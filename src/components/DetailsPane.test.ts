@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FileEntry } from "../api";
-import { seedFolderStatsFromListing, seedMultiSummary } from "./DetailsPane";
+import { formatReadingFolderPill, seedFolderStatsFromListing, seedMultiSummary } from "./DetailsPane";
 import detailsPaneSrc from "./DetailsPane.tsx?raw";
 import { clearInstantListingCache, putInstantListing } from "../util/instantListingCache";
 import { joinPath } from "../util/path";
@@ -149,5 +149,41 @@ describe("DetailsPane live partial stats & synchronous multi-selection seeding",
     const attrPos = detailsPaneSrc.indexOf("<strong>Attributes</strong>");
     expect(catPos).toBeGreaterThan(0);
     expect(attrPos).toBeGreaterThan(catPos);
+  });
+
+  it("formats live indexed counts and bytes into the pulsing reading status pill and matches paths case-insensitively", () => {
+    expect(formatReadingFolderPill(null)).toBe("Still reading folder…");
+    expect(
+      formatReadingFolderPill({
+        totalBytes: 0,
+        files: 0,
+        folders: 0,
+        emptyFolders: 0,
+        maxDepth: 0,
+        largest: [],
+        byType: [],
+        newest: null,
+        oldest: null,
+        complete: false,
+      }),
+    ).toBe("Still reading folder…");
+
+    const pill = formatReadingFolderPill({
+      totalBytes: 2_097_152,
+      files: 12,
+      folders: 1,
+      emptyFolders: 0,
+      maxDepth: 2,
+      largest: [],
+      byType: [],
+      newest: null,
+      oldest: null,
+      complete: false,
+    });
+    expect(pill).toContain("Still reading folder…");
+    expect(pill).toContain("12 files");
+    expect(pill).toContain("1 folder");
+    expect(detailsPaneSrc).toContain("dirKey(p.path) === targetKey");
+    expect(detailsPaneSrc).toContain("const statsLoading = stats === \"loading\" || manualRefreshing;");
   });
 });

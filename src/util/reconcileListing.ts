@@ -1,4 +1,5 @@
 import type { FileEntry, Listing } from "../api";
+import { dirKey } from "./path";
 
 export interface ReconcileResult {
   listing: Listing;
@@ -23,7 +24,7 @@ function sameEntry(a: FileEntry, b: FileEntry): boolean {
  * unchanged entries, resetting loaded columns, or tearing down row identity.
  */
 export function reconcileListing(prev: Listing | null, next: Listing): ReconcileResult {
-  if (!prev || prev.path !== next.path) {
+  if (!prev || dirKey(prev.path) !== dirKey(next.path)) {
     return { listing: next, changedNames: new Set(), structural: true };
   }
 

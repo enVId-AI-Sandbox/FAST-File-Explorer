@@ -201,6 +201,7 @@ mod engine {
     }
 
     impl Mtp {
+        #[allow(clippy::new_ret_no_self)]
         fn new(rt: tokio::runtime::Runtime, device: MtpDevice) -> Result<Box<dyn Session>> {
             let storages = rt.block_on(device.storages()).map_err(|e| explain_at("reading the list of storages", e))?;
             if storages.is_empty() {

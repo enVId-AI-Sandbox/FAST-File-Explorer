@@ -32,7 +32,7 @@ struct OnDisk {
 }
 
 fn key(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    crate::foldercache::norm_key(&path.to_string_lossy())
 }
 
 impl SizeCache {
@@ -120,7 +120,7 @@ impl SizeCache {
             return;
         }
         let mut by_age: Vec<(u64, String)> = self.map.iter().map(|(k, v)| (v.at, k.clone())).collect();
-        by_age.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        by_age.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         for (_, k) in by_age.into_iter().skip(max) {
             self.map.remove(&k);
         }
@@ -185,6 +185,15 @@ impl SizeCache {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn windows_case_and_slash_normalization_hits_cache() {
+        let mut c = SizeCache::default();
+        c.put(Path::new("C:/Users/Test/Docs/"), 4096, 12, 999);
+        let hit = c.get(Path::new("c:\\users\\test\\docs"));
+        assert_eq!(hit, Some(SizeEntry { bytes: 4096, files: 12, at: 999 }));
+    }
+
     #[test]
     fn forgets_one_location_only() {
         let mut c = super::SizeCache::default();

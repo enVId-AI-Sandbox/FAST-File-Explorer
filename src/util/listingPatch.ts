@@ -1,6 +1,14 @@
 import type { FileEntry, Listing } from "../api";
 import { baseName, dirKey, parentPath } from "./path";
 
+function isCaseInsensitivePath(p: string): boolean {
+  return /^[a-zA-Z]:/.test(p) || p.startsWith("\\\\");
+}
+
+function entryKey(name: string, listPath: string): string {
+  return isCaseInsensitivePath(listPath) ? name.toLowerCase() : name;
+}
+
 /** Optimistically update a cached `Listing` when an item in that folder is renamed. */
 export function patchListingRename(listing: Listing, fromPath: string, toPath: string): Listing {
   const parent = parentPath(toPath) ?? parentPath(fromPath);
@@ -8,9 +16,10 @@ export function patchListingRename(listing: Listing, fromPath: string, toPath: s
   const oldName = baseName(fromPath);
   const newName = baseName(toPath);
   if (!oldName || !newName) return listing;
+  const oldKey = entryKey(oldName, listing.path);
   let changed = false;
   const entries = listing.entries.map((entry) => {
-    if (entry.name !== oldName) return entry;
+    if (entryKey(entry.name, listing.path) !== oldKey) return entry;
     changed = true;
     return { ...entry, name: newName };
   });
@@ -25,11 +34,11 @@ export function patchListingRemove(listing: Listing, removedPaths: string[]): Li
     const parent = parentPath(p);
     if (parent && dirKey(parent) === listKey) {
       const name = baseName(p);
-      if (name) gone.add(name);
+      if (name) gone.add(entryKey(name, listing.path));
     }
   }
   if (!gone.size) return listing;
-  const entries = listing.entries.filter((e) => !gone.has(e.name));
+  const entries = listing.entries.filter((e) => !gone.has(entryKey(e.name, listing.path)));
   return entries.length === listing.entries.length ? listing : { ...listing, entries };
 }
 
@@ -38,7 +47,9 @@ export function patchListingAdd(listing: Listing, itemPath: string, isDir: boole
   const parent = parentPath(itemPath);
   if (!parent || dirKey(listing.path) !== dirKey(parent)) return listing;
   const name = baseName(itemPath);
-  if (!name || listing.entries.some((e) => e.name === name)) return listing;
+  if (!name) return listing;
+  const targetKey = entryKey(name, listing.path);
+  if (listing.entries.some((e) => entryKey(e.name, listing.path) === targetKey)) return listing;
   const now = Date.now();
   const created: FileEntry = {
     name,

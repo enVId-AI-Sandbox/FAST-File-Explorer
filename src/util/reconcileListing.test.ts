@@ -50,4 +50,16 @@ describe("reconcileListing", () => {
     expect(res.changedNames.has("a.mp4")).toBe(false);
     expect(res.listing.entries[0]).toBe(a);
   });
+
+  it("reconciles deleted folders across Windows drive/slash casing differences", () => {
+    const folder = { ...entry("OldFolder", 0, 1000, true) };
+    const keep = entry("keep.txt", 100, 1000);
+    const prev = list("A:\\Work", [folder, keep]);
+    const next = list("a:/work/", [{ ...keep }]);
+
+    const res = reconcileListing(prev, next);
+    expect(res.structural).toBe(true);
+    expect(res.changedNames.has("OldFolder")).toBe(true);
+    expect(res.listing.entries).toEqual([keep]);
+  });
 });

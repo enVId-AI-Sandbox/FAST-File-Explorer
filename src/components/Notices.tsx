@@ -4,12 +4,29 @@
 
 import { useEffect, useRef, useState } from "react";
 import { adv } from "../settings/advanced";
+import { setSetting } from "../settings/schema";
 import { useStore } from "../store";
 import { bulkChoices } from "../util/bulkJobs";
 import type { Notice, NoticeKind } from "../util/notices";
 import { Icon } from "./Icons";
 
 const ICON: Record<NoticeKind, string> = { copy: "copy", cut: "cut", move: "forward", delete: "trash", rename: "rename", create: "plus", undo: "undo", info: "info", error: "close" };
+
+export function computeNoticeBellState(opts: {
+  enabled: boolean;
+  bellMode: boolean;
+  showBadge: boolean;
+  unread: number;
+  noticeCount: number;
+  finishedCount: number;
+  hiddenJobs: number;
+}): { showBell: boolean; unreadBadge: string | null; runningBadge: string | null } {
+  const anyVisible = opts.enabled || opts.noticeCount > 0 || opts.finishedCount > 0 || opts.hiddenJobs > 0;
+  const showBell = anyVisible && (opts.bellMode || opts.enabled || opts.noticeCount > 0 || opts.finishedCount > 0 || opts.hiddenJobs > 0);
+  const unreadBadge = opts.showBadge && opts.unread > 0 ? (opts.unread > 9 ? "9+" : String(opts.unread)) : null;
+  const runningBadge = !unreadBadge && opts.hiddenJobs > 0 ? (opts.hiddenJobs > 9 ? "9+" : String(opts.hiddenJobs)) : null;
+  return { showBell, unreadBadge, runningBadge };
+}
 
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
@@ -61,12 +78,6 @@ function NoticeRow({ n, popup }: { n: Notice; popup?: boolean }) {
       )}
       {open && detailed && (
         <div className="transfer-detail notice-detail">
-          <div className="percent">
-            <strong>{n.kind === "cut" || n.kind === "copy" ? (n.facts!.find(([k]) => k === "Status")?.[1] ?? "Done") : n.kind === "error" ? "Failed" : "100% complete"}</strong>
-          </div>
-          <div className="meter" role="progressbar" aria-valuenow={n.kind === "cut" || n.kind === "copy" ? 0 : 100} aria-valuemin={0} aria-valuemax={100}>
-            <div className="meter-fill" style={{ width: n.kind === "cut" || n.kind === "copy" ? "0%" : "100%" }} />
-          </div>
           <dl className="details-list transfer-facts">
             {n.facts!.map(([k, v]) => (
               <span key={k} style={{ display: "contents" }}>
@@ -121,8 +132,32 @@ export function Notices() {
   const enabled = adv<boolean>(settings, "notify.enabled");
   const position = adv<string>(settings, "notify.position");
   const bell = adv<string>(settings, "notify.mode") === "bell";
+  const maxPopups = Math.max(1, adv<number>(settings, "notify.maxPopups"));
+  const showBadge = adv<boolean>(settings, "notify.showBadge");
   // In the bell mode ordinary notices are never pop-ups; an important one (a crash report) still is.
-  const popups = notices.filter((n) => n.popup).slice(-4);
+  const popups = notices.filter((n) => n.popup).slice(-maxPopups);
+  const toggleBadge = () =>
+    useStore.getState().updateSettings((s) => setSetting(s, "advanced.notify.showBadge", !showBadge));
+  const hasJobStrip = hiddenJobs > 0 || canPause > 0 || canResume > 0 || canStop > 0 || finishedCount > 0;
+
+  // Close the notifications popover on Escape or outside click.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") useStore.setState({ noticesOpen: false });
+    };
+    const onDown = (ev: MouseEvent) => {
+      if (box.current && !box.current.contains(ev.target as Node)) {
+        useStore.setState({ noticesOpen: false });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, [open]);
 
   // Keep the transfer cards clear of notices sharing their corner.
   useEffect(() => {
@@ -138,14 +173,30 @@ export function Notices() {
   }, [position, enabled, popups.length, open]);
 
   if (!enabled && !notices.length && !finishedCount && !hiddenJobs) return null;
-  const showBell = bell || notices.length > 0 || finishedCount > 0 || hiddenJobs > 0;
+  const { showBell, unreadBadge, runningBadge } = computeNoticeBellState({
+    enabled,
+    bellMode: bell,
+    showBadge,
+    unread,
+    noticeCount: notices.length,
+    finishedCount,
+    hiddenJobs,
+  });
 
   return (
     <div className="notices" data-position={position} data-size={adv<string>(settings, "notify.size")} ref={box} aria-live="polite">
       {open && (
-        <div className="notice-list" role="dialog" aria-label="Recent actions">
+        <div className="notice-list" role="dialog" aria-label="Notifications">
           <div className="notice-list-head">
-            <strong className="grow">Recent actions</strong>
+            <strong className="grow">Notifications</strong>
+            <button
+              className="link-button notice-badge-toggle"
+              aria-pressed={showBadge}
+              title={showBadge ? "Hide unread count badge on bell" : "Show unread count badge on bell"}
+              onClick={toggleBadge}
+            >
+              {showBadge ? "Hide badge" : "Show badge"}
+            </button>
             <button className="link-button" disabled={!notices.length} onClick={clearNotices}>
               Clear
             </button>
@@ -153,45 +204,46 @@ export function Notices() {
               <Icon name="close" size={12} />
             </button>
           </div>
-          {hiddenJobs > 0 && (
-            <button className="notice-finished" onClick={() => useStore.setState({ transfersHidden: false, noticesOpen: false })} title="Bring the running copies, moves and deletes back onto the screen">
-              <Icon name="expand" size={12} /> Show running jobs ({hiddenJobs}) · {Math.round(running.done * 100)}%
-            </button>
-          )}
-          {(canPause > 0 || canResume > 0 || canStop > 0) && (
-            <div className="notice-jobs" role="group" aria-label="All running jobs">
-              <span className="muted grow">All running jobs</span>
+          {hasJobStrip && (
+            <div className="notice-job-strip" role="group" aria-label="Transfer jobs">
+              {hiddenJobs > 0 && (
+                <button className="secondary" onClick={() => useStore.setState({ transfersHidden: false, noticesOpen: false })} title="Show running transfers">
+                  <Icon name="expand" size={11} /> Show ({hiddenJobs} · {Math.round(running.done * 100)}%)
+                </button>
+              )}
               {canPause > 0 && (
-                <button className="secondary" onClick={() => useStore.getState().pauseAllJobs(true)} title="Pause every running copy and move">
-                  <Icon name="pause" size={12} /> Pause all ({canPause})
+                <button className="secondary" onClick={() => useStore.getState().pauseAllJobs(true)} title="Pause all transfers">
+                  <Icon name="pause" size={11} /> Pause ({canPause})
                 </button>
               )}
               {canResume > 0 && (
-                <button className="secondary" onClick={() => useStore.getState().pauseAllJobs(false)} title="Carry on with every paused copy and move">
-                  <Icon name="play" size={12} /> Resume all ({canResume})
+                <button className="secondary" onClick={() => useStore.getState().pauseAllJobs(false)} title="Resume all transfers">
+                  <Icon name="play" size={11} /> Resume ({canResume})
                 </button>
               )}
               {canStop > 0 && (
-                <button className="secondary" onClick={() => useStore.getState().stopAllJobs()} title="Stop every running job and drop the ones waiting in line. Anything already copied stays.">
-                  <Icon name="close" size={12} /> Stop all ({canStop})
+                <button className="secondary" onClick={() => useStore.getState().stopAllJobs()} title="Stop all transfers">
+                  <Icon name="close" size={11} /> Stop ({canStop})
+                </button>
+              )}
+              {finishedCount > 0 && (
+                <button className="secondary" onClick={() => useStore.setState({ finishedOpen: true, transfersOpen: false, noticesOpen: false })} title="View finished job graphs">
+                  <Icon name="clock" size={11} /> Graphs ({finishedCount})
+                </button>
+              )}
+              {finishedCount > 0 && (
+                <button className="icon-button" onClick={() => useStore.getState().forgetFinished()} aria-label="Dismiss finished graphs" title="Dismiss finished graphs">
+                  <Icon name="trash" size={11} />
                 </button>
               )}
             </div>
           )}
-          {finishedCount > 0 && (
-            <div className="notice-finished-row">
-              <button className="notice-finished" onClick={() => useStore.setState({ finishedOpen: true, transfersOpen: false, noticesOpen: false })} title="The final graph and every detail of the copies, moves and deletes that finished">
-                <Icon name="clock" size={12} /> Graphs and details of finished jobs ({finishedCount})
-              </button>
-              <button className="secondary" onClick={() => useStore.getState().forgetFinished()} title="Close every graph and forget what these jobs did, until the app is closed anyway">
-                <Icon name="close" size={12} /> Close all graphs
-              </button>
-            </div>
-          )}
-          {notices.length === 0 && <p className="muted">Nothing yet. Copy, move, delete and rename show up here.</p>}
-          {[...notices].reverse().map((n) => (
-            <NoticeRow key={n.id} n={n} />
-          ))}
+          <div className="notice-feed">
+            {notices.length === 0 && <p className="muted">No notifications yet.</p>}
+            {[...notices].reverse().map((n) => (
+              <NoticeRow key={n.id} n={n} />
+            ))}
+          </div>
         </div>
       )}
       {!open && popups.map((n) => <NoticeRow key={n.id} n={n} popup />)}
@@ -200,12 +252,12 @@ export function Notices() {
           className="notice-bell"
           data-busy={hiddenJobs > 0 || undefined}
           style={hiddenJobs > 0 ? ({ "--ring": `${Math.round(running.done * 100)}%` } as React.CSSProperties) : undefined}
-          aria-label={`Recent actions${unread ? `, ${unread} new` : ""}${hiddenJobs ? `, ${hiddenJobs} running, ${Math.round(running.done * 100)}% done` : ""}`}
-          title={hiddenJobs ? `${hiddenJobs} running (${Math.round(running.done * 100)}%): click for the list` : "Recent actions"}
+          aria-label={`Notifications${unreadBadge ? `, ${unread} unread` : ""}${hiddenJobs ? `, ${hiddenJobs} running, ${Math.round(running.done * 100)}% done` : ""}`}
+          title={hiddenJobs ? `${hiddenJobs} running (${Math.round(running.done * 100)}%): click for notifications` : "Notifications"}
           onClick={() => useStore.setState({ noticesOpen: !open, unreadNotices: 0 })}
         >
           <Icon name="info" size={15} />
-          {unread > 0 ? <span className="notice-badge">{unread > 9 ? "9+" : unread}</span> : hiddenJobs > 0 ? <span className="notice-badge" data-running>{hiddenJobs > 9 ? "9+" : hiddenJobs}</span> : null}
+          {unreadBadge ? <span className="notice-badge">{unreadBadge}</span> : runningBadge ? <span className="notice-badge" data-running>{runningBadge}</span> : null}
         </button>
       )}
     </div>

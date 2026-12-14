@@ -245,6 +245,11 @@
 .transfer-row { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 8px; border-radius: var(--radius-small); }
 .transfer-row:hover { background: var(--surface-hover); }
 .transfer-detail { padding: 6px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+.split-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.split-bar { display: flex; width: 110px; height: 7px; border-radius: 999px; overflow: hidden; background: var(--surface-active); flex-shrink: 0; }
+.split-seg-data { display: block; height: 100%; background: var(--accent); }
+.split-seg-meta { display: block; height: 100%; background: var(--warn, #e5a93c); }
+.split-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--warn, #e5a93c) 20%, transparent); color: var(--text); }
 .transfer-facts { grid-template-columns: 130px 1fr; }
 .speed-graph { width: 100%; height: auto; max-height: 240px; background: var(--bg); border-radius: var(--radius-small); }
 .graph-grid { stroke: var(--border); stroke-width: 1; }
@@ -351,7 +356,11 @@
 .notice-names { margin: 0; padding-left: 16px; font-size: var(--font-size-small); display: flex; flex-direction: column; gap: 2px; }
 .notice-popup { animation: notice-in var(--anim-fast, 0.14s) var(--anim-spring, ease-out); }
 @keyframes notice-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.notice-list { width: 100%; max-height: calc(0.5 * var(--vh, 100vh)); overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+.notice-list { width: 100%; max-height: calc(0.5 * var(--vh, 100vh)); overflow: hidden; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); }
+.notice-feed { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0; }
+.notice-job-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 5px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-small); font-size: var(--font-size-small); }
+.notice-job-strip .secondary { height: 24px; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px; font-size: var(--font-size-small); }
+.notice-badge-toggle { font-size: var(--font-size-small); }
 .notice-list .notice { box-shadow: none; background: var(--surface); }
 .notice-list-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 4px; }
 .notice-bell { position: relative; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-raised); border: 1px solid var(--border-strong); box-shadow: var(--shadow); }
@@ -497,21 +506,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .storage-table th, .storage-table td:not(:first-child) { white-space: nowrap; }
 .storage-table button { white-space: nowrap; }
 
-/* One checkbox look everywhere instead of the system's white square. */
-input[type="checkbox"] {
-  appearance: none; -webkit-appearance: none; flex: none;
-  width: 16px; height: 16px; margin: 0; display: inline-grid; place-content: center;
-  border: 1px solid var(--border-strong); border-radius: 4px; background: var(--bg); cursor: pointer;
-}
-input[type="checkbox"]::before {
-  content: ""; width: 9px; height: 5px; margin-top: -2px;
-  border-left: 2px solid var(--accent-text); border-bottom: 2px solid var(--accent-text);
-  transform: rotate(-45deg) scale(0); transition: transform 0.08s ease-out;
-}
-input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
-input[type="checkbox"]:checked::before { transform: rotate(-45deg) scale(1); }
-input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
-input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Global checkbox styling lives cleanly in app.css (single ::after tick). */
 /* The clear/actions column keeps a snug padding so buttons stay inside. */
 .storage-table td:last-child, .storage-table tfoot th:last-child { padding-left: 6px; }
 
@@ -759,6 +754,10 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .os-rec[data-show] { visibility: visible; }
 .os-rec[data-show]::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px; background: var(--accent); transform: translateX(-50%) rotate(45deg); }
 .os-col > button { flex: 1; }
+.setup-simple-row { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.setup-simple-sep { font-size: 13px; text-align: center; }
+.os-card-simple { padding: 14px 18px; border-radius: 16px; }
+.os-card-simple strong { font-size: 18px; }
 
 /* Interface style: three big cards with a simple wireframe. */
 .os-card, .setup-mode { position: relative; display: flex; flex-direction: column; gap: 10px; align-items: stretch; padding: 18px; text-align: left; border-radius: 20px; border: 2px solid var(--border); background: color-mix(in srgb, var(--surface-raised) 88%, transparent); transition: transform 0.12s, box-shadow 0.12s, border-color 0.12s; }
@@ -896,34 +895,34 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .toolbar .header-actions { display: flex; align-items: center; flex: none; }
 .toolbar .header-actions .command-bar { width: auto; min-height: 0; padding: 0; gap: 2px; flex-wrap: nowrap; background: none; border: 0; box-shadow: none; }
 .toolbar .header-actions .cmd { height: 30px; min-width: 32px; padding: 0 7px; justify-content: center; }
-:root[data-chrome="macos"] .side-toggle, :root[data-chrome="linux"] .side-toggle { display: none; }
-:root[data-chrome="macos"] .nav-buttons [data-nav], :root[data-chrome="linux"] .nav-buttons [data-nav] { display: none; }
+:root[data-chrome="macos"] .side-toggle, :root[data-chrome="mac-glass"] .side-toggle, :root[data-chrome="linux"] .side-toggle { display: none; }
+:root[data-chrome="macos"] .nav-buttons [data-nav], :root[data-chrome="mac-glass"] .nav-buttons [data-nav], :root[data-chrome="linux"] .nav-buttons [data-nav] { display: none; }
 
-/* ---- macOS: Finder ---- */
-:root[data-chrome="macos"] .toolbar:not([data-parts="address"]) { min-height: 52px; padding: 0 12px 0 0; gap: 8px; background: color-mix(in srgb, var(--surface) 70%, transparent); backdrop-filter: blur(22px); border-bottom: 1px solid var(--border); }
-:root[data-chrome="macos"] .toolbar .window-controls[data-side="left"] { padding-left: 14px; margin-right: 10px; }
-:root[data-chrome="macos"] .toolbar .traffic-light-space { width: 78px; align-self: stretch; flex: none; }
-:root[data-chrome="macos"] .toolbar .nav-buttons { gap: 0; }
-:root[data-chrome="macos"] .toolbar .nav-buttons button { height: 30px; min-width: 30px; }
-:root[data-chrome="macos"] .toolbar .header-title { font-size: 15px; margin-left: 6px; }
-:root[data-chrome="macos"] .toolbar .header-actions { padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); }
-:root[data-chrome="macos"] .toolbar .header-actions .cmd { height: 26px; min-width: 30px; border-radius: 6px; }
-:root[data-chrome="macos"] .toolbar:not([data-parts="address"]) .search-box { width: 190px; height: 28px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); border-color: transparent; transition: width 0.15s; }
-:root[data-chrome="macos"] .toolbar:not([data-parts="address"]) .search-box:focus-within { width: 280px; border-color: var(--accent); }
+/* ---- macOS: Finder & Liquid Glass ---- */
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) { min-height: 52px; padding: 0 12px 0 0; gap: 8px; background: color-mix(in srgb, var(--surface) 70%, transparent); backdrop-filter: blur(22px); border-bottom: 1px solid var(--border); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .window-controls[data-side="left"] { padding-left: 14px; margin-right: 10px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .traffic-light-space { width: 78px; align-self: stretch; flex: none; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .nav-buttons { gap: 0; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .nav-buttons button { height: 30px; min-width: 30px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-title { font-size: 15px; margin-left: 6px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-actions { padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-actions .cmd { height: 26px; min-width: 30px; border-radius: 6px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) .search-box { width: 190px; height: 28px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); border-color: transparent; transition: width 0.15s; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) .search-box:focus-within { width: 280px; border-color: var(--accent); }
 /* The path along the bottom */
-:root[data-chrome="macos"] .toolbar[data-parts="address"] { min-height: 28px; padding: 0 12px; border-top: 1px solid var(--border); background: var(--surface); }
-:root[data-chrome="macos"] .toolbar[data-parts="address"] .address-bar { height: 24px; background: transparent; border-color: transparent; padding: 0; }
-:root[data-chrome="macos"] .toolbar[data-parts="address"] .address-bar:focus-within { border-color: var(--accent); background: var(--bg); padding: 0 6px; }
-:root[data-chrome="macos"] .toolbar[data-parts="address"] .crumb { font-size: 12px; color: var(--text-muted); height: 22px; }
-:root[data-chrome="macos"] .toolbar[data-parts="address"] .crumb:hover { color: var(--text); }
-:root[data-chrome="macos"] .status-bar { justify-content: center; border-top: 0; height: 22px; font-size: 12px; }
-:root[data-chrome="macos"] .status-bar .status-clipboard { margin-left: 0; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar[data-parts="address"] { min-height: 28px; padding: 0 12px; border-top: 1px solid var(--border); background: var(--surface); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar[data-parts="address"] .address-bar { height: 24px; background: transparent; border-color: transparent; padding: 0; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar[data-parts="address"] .address-bar:focus-within { border-color: var(--accent); background: var(--bg); padding: 0 6px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar[data-parts="address"] .crumb { font-size: 12px; color: var(--text-muted); height: 22px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar[data-parts="address"] .crumb:hover { color: var(--text); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .status-bar { justify-content: center; border-top: 0; height: 22px; font-size: 12px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .status-bar .status-clipboard { margin-left: 0; }
 /* Sidebar: translucent, small gray headings */
-:root[data-chrome="macos"] .sidebar-wrap { background: color-mix(in srgb, var(--surface) 55%, transparent); backdrop-filter: blur(26px); }
-:root[data-chrome="macos"] .side-heading { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; color: var(--text-muted); padding: 12px 10px 3px; }
-:root[data-chrome="macos"] .sidebar .side-item { height: 28px; border-radius: 6px; font-size: 13px; }
-:root[data-chrome="macos"] .title-bar:not(.caption-strip) { justify-content: center; }
-:root[data-chrome="macos"] .title-bar .tab-bar { flex: 1 1 auto; justify-content: center; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .sidebar-wrap { background: color-mix(in srgb, var(--surface) 55%, transparent); backdrop-filter: blur(26px); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .side-heading { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; color: var(--text-muted); padding: 12px 10px 3px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .sidebar .side-item { height: 28px; border-radius: 6px; font-size: 13px; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .title-bar:not(.caption-strip) { justify-content: center; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .title-bar .tab-bar { flex: 1 1 auto; justify-content: center; }
 
 /* ---- Windows 10: File Explorer Ribbon, Quick Access Toolbar & sharp geometry ---- */
 :root[data-chrome="windows10"] .content { border-radius: 0; }
@@ -974,36 +973,188 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .win10-qat .qat-btn:hover:not(:disabled) { background: var(--surface-hover); }
 .win10-qat-sep { width: 1px; height: 15px; margin: 0 4px; background: var(--border-strong); }
 
+/* ---- Windows 7 Aero Glass ---- */
+:root[data-chrome="win7"] .title-bar,
+:root[data-chrome="win7"] .caption-strip {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 22%, var(--surface-raised)) 0%, color-mix(in srgb, var(--bg) 78%, transparent) 100%);
+  backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  border-bottom: 1px solid var(--border);
+}
+:root[data-chrome="win7"] .toolbar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 88%, white) 0%, color-mix(in srgb, var(--bg) 74%, transparent) 100%);
+  backdrop-filter: blur(20px) saturate(1.45);
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  padding: 4px 8px;
+  gap: 6px;
+}
+:root[data-chrome="win7"] .toolbar .nav-buttons { gap: 4px; }
+:root[data-chrome="win7"] .toolbar .nav-buttons button:first-child,
+:root[data-chrome="win7"] .toolbar .nav-buttons button:nth-child(2) {
+  border-radius: 999px;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 76%, white) 0%, var(--accent) 52%, color-mix(in srgb, var(--accent) 82%, black) 100%);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, black);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+:root[data-chrome="win7"] .toolbar .nav-buttons button:disabled { opacity: 0.45; filter: grayscale(0.4); }
+:root[data-chrome="win7"] .toolbar .address-bar,
+:root[data-chrome="win7"] .toolbar .search-box {
+  border-radius: 3px;
+  height: 26px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.08);
+}
+:root[data-chrome="win7"] .command-bar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-raised) 92%, white) 0%, color-mix(in srgb, var(--bg) 95%, transparent) 100%);
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  min-height: 32px;
+}
+:root[data-chrome="win7"] .cmd { border-radius: 3px; }
+:root[data-chrome="win7"] .side-item[data-active],
+:root[data-chrome="win7"] .file-row[data-selected] { border-radius: 3px; }
+:root[data-chrome="win7"] .details-pane {
+  border-top: 1px solid var(--border);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-raised) 95%, white) 0%, var(--bg) 100%);
+}
+
 /* ---- Windows XP Luna, Windows 95 Classic 3D, Liquid Glass, Classic Mac OS, KDE Breeze, XFCE ---- */
 :root[data-chrome="winxp"] .title-bar { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 82%, white) 0%, var(--accent) 45%, color-mix(in srgb, var(--accent) 78%, black) 100%); color: var(--accent-text); }
 :root[data-chrome="winxp"] .tab[data-active] { background: var(--surface); color: var(--text); border-top: 2px solid var(--accent); box-shadow: none; }
 :root[data-chrome="winxp"] .side-heading { color: var(--accent); font-weight: 700; }
 
+/* True Windows 95 Classic 3D: 0px corners, no blur, navy title bar, 2px outset/inset bevels */
+:root[data-chrome="win95"] .title-bar,
+:root[data-chrome="win95"] .toolbar,
+:root[data-chrome="win95"] .sidebar-wrap,
+:root[data-chrome="win95"] .command-bar,
+:root[data-chrome="win95"] .context-menu,
+:root[data-chrome="win95"] .dialog,
+:root[data-chrome="win95"] .card,
+:root[data-chrome="win95"] .preset-card,
+:root[data-chrome="win95"] .toast,
+:root[data-chrome="win95"] .notice {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
 :root[data-chrome="win95"] .content,
 :root[data-chrome="win95"] .tab,
+:root[data-chrome="win95"] .tab-close,
+:root[data-chrome="win95"] .tab-new,
+:root[data-chrome="win95"] .toolbar button,
+:root[data-chrome="win95"] .cmd,
+:root[data-chrome="win95"] .side-item,
+:root[data-chrome="win95"] .file-row,
+:root[data-chrome="win95"] .file-tile,
 :root[data-chrome="win95"] .primary,
 :root[data-chrome="win95"] .secondary,
+:root[data-chrome="win95"] .text-input,
+:root[data-chrome="win95"] input[type="checkbox"],
 :root[data-chrome="win95"] .address-bar,
 :root[data-chrome="win95"] .search-box,
 :root[data-chrome="win95"] .preset-card,
 :root[data-chrome="win95"] .context-menu,
+:root[data-chrome="win95"] .menu-item,
 :root[data-chrome="win95"] .dialog,
-:root[data-chrome="win95"] .card { border-radius: 0; }
-:root[data-chrome="win95"] .title-bar { background: var(--bg); border-bottom: 1px solid var(--border-strong); }
+:root[data-chrome="win95"] .card { border-radius: 0 !important; }
+:root[data-chrome="win95"] .title-bar,
+:root[data-chrome="win95"] .caption-strip {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-bottom: 1px solid var(--border-strong);
+}
+:root[data-chrome="win95"] .window-controls button {
+  width: 18px;
+  height: 18px;
+  margin: 2px;
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.85), inset -1px -1px 0 var(--border-strong), inset 2px 2px 0 rgba(255, 255, 255, 0.45), inset -2px -2px 0 var(--border);
+}
 :root[data-chrome="win95"] .sidebar-wrap,
-:root[data-chrome="win95"] .toolbar { box-shadow: inset 1px 1px 0 rgba(255,255,255,.35), inset -1px -1px 0 var(--border-strong); }
+:root[data-chrome="win95"] .toolbar,
+:root[data-chrome="win95"] .command-bar,
+:root[data-chrome="win95"] .context-menu,
+:root[data-chrome="win95"] .dialog {
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.8), inset -1px -1px 0 var(--border-strong), inset 2px 2px 0 rgba(255, 255, 255, 0.4), inset -2px -2px 0 var(--border);
+}
+:root[data-chrome="win95"] .content,
+:root[data-chrome="win95"] .address-bar,
+:root[data-chrome="win95"] .search-box,
+:root[data-chrome="win95"] .text-input {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: inset 1px 1px 0 var(--border-strong), inset -1px -1px 0 rgba(255, 255, 255, 0.85);
+}
 :root[data-chrome="win95"] .primary,
-:root[data-chrome="win95"] .secondary { border-top-color: rgba(255,255,255,.55); border-left-color: rgba(255,255,255,.55); border-right-color: var(--border-strong); border-bottom-color: var(--border-strong); }
+:root[data-chrome="win95"] .secondary {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.85), inset -1px -1px 0 var(--border-strong), inset 2px 2px 0 rgba(255, 255, 255, 0.45), inset -2px -2px 0 var(--border);
+}
+:root[data-chrome="win95"] .primary:active,
+:root[data-chrome="win95"] .secondary:active {
+  box-shadow: inset 1px 1px 0 var(--border-strong), inset -1px -1px 0 rgba(255, 255, 255, 0.85);
+}
 
+/* macOS Liquid Glass: deep glass blur, luminous specular borders, floating sidebar & capsule controls */
 :root[data-chrome="mac-glass"] .side-toggle,
 :root[data-chrome="mac-glass"] .nav-buttons [data-nav],
 :root[data-chrome="mac-classic"] .side-toggle,
 :root[data-chrome="mac-classic"] .nav-buttons [data-nav] { display: none; }
-:root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) { min-height: 52px; padding: 0 12px 0 0; gap: 8px; background: color-mix(in srgb, var(--surface) 58%, transparent); backdrop-filter: blur(28px) saturate(1.4); border-bottom: 1px solid var(--border-strong); }
-:root[data-chrome="mac-glass"] .sidebar-wrap { background: color-mix(in srgb, var(--surface) 48%, transparent); backdrop-filter: blur(28px) saturate(1.4); }
+:root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) {
+  min-height: 54px;
+  padding: 0 14px 0 0;
+  gap: 8px;
+  background: color-mix(in srgb, var(--surface) 44%, transparent);
+  backdrop-filter: blur(36px) saturate(1.9);
+  -webkit-backdrop-filter: blur(36px) saturate(1.9);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-strong) 80%, rgba(255, 255, 255, 0.35));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+:root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .nav-buttons button,
+:root[data-chrome="mac-glass"] .toolbar .header-actions {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-raised) 52%, transparent);
+  backdrop-filter: blur(18px) saturate(1.6);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 65%, rgba(255, 255, 255, 0.35));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+:root[data-chrome="mac-glass"] .toolbar .header-actions { padding: 3px; }
+:root[data-chrome="mac-glass"] .toolbar .header-actions .cmd { border-radius: 999px; }
+:root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .search-box {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-raised) 50%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 60%, rgba(255, 255, 255, 0.32));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+:root[data-chrome="mac-glass"] .sidebar-wrap {
+  margin: 8px 0 8px 8px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 42%, transparent);
+  backdrop-filter: blur(36px) saturate(1.9);
+  -webkit-backdrop-filter: blur(36px) saturate(1.9);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, rgba(255, 255, 255, 0.35));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 12px 30px rgba(0, 0, 0, 0.16);
+}
+:root[data-chrome="mac-glass"] .sidebar .side-item { border-radius: 999px; height: 30px; }
 :root[data-chrome="mac-glass"] .card,
-:root[data-chrome="mac-glass"] .preset-card { backdrop-filter: blur(18px); border-radius: 14px; }
-:root[data-chrome="mac-glass"] .title-bar:not(.caption-strip) { justify-content: center; }
+:root[data-chrome="mac-glass"] .dialog,
+:root[data-chrome="mac-glass"] .context-menu,
+:root[data-chrome="mac-glass"] .preset-card {
+  backdrop-filter: blur(28px) saturate(1.7);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), var(--shadow);
+}
 
 :root[data-chrome="mac-classic"] .title-bar { background: repeating-linear-gradient(180deg, var(--bg) 0px, var(--bg) 1px, color-mix(in srgb, var(--border) 55%, var(--bg)) 1px, color-mix(in srgb, var(--border) 55%, var(--bg)) 2px); border-bottom: 1px solid var(--border-strong); }
 :root[data-chrome="mac-classic"] .content,

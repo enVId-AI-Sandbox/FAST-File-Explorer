@@ -331,6 +331,7 @@ impl FolderCache {
         self.put_with_priority(path, entries, show_hidden, source, now_secs, mark_dirty, 0.0);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn put_with_priority(
         &mut self,
         path: &str,
@@ -346,6 +347,7 @@ impl FolderCache {
 
     /// Store a directory listing with explicit RAM policy. When `allow_ram` is false (outside the
     /// `cache.memoryDepth` window), memory is skipped completely and the listing is queued only for disk.
+    #[allow(clippy::too_many_arguments)]
     pub fn put_with_policy(
         &mut self,
         path: &str,

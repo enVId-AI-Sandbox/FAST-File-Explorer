@@ -350,7 +350,7 @@ impl Client {
         let mut sent = 0u64;
         while sent < length {
             let want = buf.len().min((length - sent) as usize);
-            let n = body.read(&mut buf[..want]).map_err(|e| fail(e))?;
+            let n = body.read(&mut buf[..want]).map_err(fail)?;
             if n == 0 {
                 return Err(fail("The file changed while it was being sent."));
             }

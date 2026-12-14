@@ -25,6 +25,6 @@ fn main() {
     t("resources::snapshot again", resources::snapshot);
     let s = Settings::default();
     t("resources::compute", || resources::compute(&s.performance, &snap));
-    t("drives::list", || fast_core::drives::list_drives());
+    t("drives::list", fast_core::drives::list_drives);
     let _ = std::fs::remove_dir_all(&d);
 }

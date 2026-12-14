@@ -72,11 +72,17 @@ export function resolveAnimationConfig(
   animationsOn: boolean,
   levelPref: string,
   budgetIntensity: number,
+  onBattery = false,
+  lowBattery = false,
 ): AnimationConfig {
-  const tier = resolveAnimationTier(levelPref, budgetIntensity);
+  if (!animationsOn || lowBattery) {
+    return { motion: "off", tier: "rough", vars: OFF_VARS };
+  }
+  const effectiveIntensity = onBattery ? Math.min(budgetIntensity, 20) : budgetIntensity;
+  const tier = resolveAnimationTier(levelPref, effectiveIntensity);
   return {
-    motion: animationsOn ? "on" : "off",
+    motion: "on",
     tier,
-    vars: animationsOn ? TIER_VARS[tier] : OFF_VARS,
+    vars: TIER_VARS[tier],
   };
 }

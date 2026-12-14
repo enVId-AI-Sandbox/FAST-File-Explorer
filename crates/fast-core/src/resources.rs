@@ -198,9 +198,9 @@ pub fn background_throttled(b: &Budget, mode: &str, attention: Attention, full_p
 pub fn startup_ramp(b: &Budget, elapsed_secs: u64) -> Budget {
     let mut r = b.clone();
     if elapsed_secs < 10 {
-        r.io_threads = r.io_threads.min(2).max(1);
+        r.io_threads = r.io_threads.clamp(1, 2);
         r.index_threads = 1;
-        r.thumb_threads = r.thumb_threads.min(2).max(1);
+        r.thumb_threads = r.thumb_threads.clamp(1, 2);
         r.slow_thumb_threads = 1;
         r.cache_mb = r.cache_mb.min(32);
         r.listing_cache_dirs = r.listing_cache_dirs.min(12);
@@ -247,6 +247,8 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
     let cache_cap = if perf.max_cache_mb == 0 { usize::MAX } else { perf.max_cache_mb }.min(mem_cap);
     let uncapped = cache_cap == usize::MAX && perf.priority == "manual";
     let full_cpu_uncapped = uncapped && perf.max_threads == 0 && perf.max_cpu_percent == 0;
+    let low_battery = sys.on_battery && sys.battery_percent.map(|p| p < 30.0).unwrap_or(false);
+    let constrained = sys.on_battery && perf.reduce_on_battery;
 
     let (tier, io, index, thumbs_raw, cache_mb, bg, prefetch, base_intensity) = if perf.priority == "manual" {
         // Estimate tier intensity cleanly from manual thread/cache targets so higher tiers
@@ -280,21 +282,37 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         } else {
             (user_threads / 2).max(1)
         };
-        (
-            Tier::Manual,
-            user_threads,
-            user_threads,
-            thumb_target,
-            // With no cap the caches may take half of installed memory, and the index has no entry limit.
-            if uncapped { (sys.total_ram_mb as usize / 2).max(512) } else { cache_cap },
-            perf.background_indexing,
-            perf.predictive_prefetch && perf.metadata_caching,
-            intensity,
-        )
+        let raw_cache_mb = if uncapped { (sys.total_ram_mb as usize / 2).max(512) } else { cache_cap };
+        if constrained {
+            if low_battery {
+                (Tier::Saver, 1, 1, 1, raw_cache_mb.min(32), false, false, intensity.min(18))
+            } else {
+                (
+                    Tier::Balanced,
+                    (user_threads / 2).clamp(1, 4),
+                    1,
+                    thumb_target.clamp(1, 2),
+                    raw_cache_mb.min(128),
+                    false,
+                    false,
+                    intensity.min(35),
+                )
+            }
+        } else {
+            (
+                Tier::Manual,
+                user_threads,
+                user_threads,
+                thumb_target,
+                // With no cap the caches may take half of installed memory, and the index has no entry limit.
+                raw_cache_mb,
+                perf.background_indexing,
+                perf.predictive_prefetch && perf.metadata_caching,
+                intensity,
+            )
+        }
     } else {
-        let low_battery = sys.on_battery && sys.battery_percent.map(|p| p < 20.0).unwrap_or(false);
-        let constrained = sys.on_battery && perf.reduce_on_battery;
-        let tier = if low_battery && perf.reduce_on_battery || sys.available_ram_mb < 1024 || cpus <= 2 {
+        let tier = if (low_battery && perf.reduce_on_battery) || sys.available_ram_mb < 1024 || cpus <= 2 {
             Tier::Saver
         } else if constrained || sys.total_ram_mb < 8 * 1024 || cpus <= 4 {
             Tier::Balanced
@@ -305,7 +323,9 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         match tier {
             // Keep automatic tiers genuinely lightweight even on high-RAM machines: bounded tightly by defaults/caps.
             Tier::Full => (tier, cpus.min(16), (cpus / 2).clamp(1, 4), (cpus / 2).clamp(2, 8), pct(2).clamp(128, 384), true, true, 80),
-            Tier::Balanced => (tier, (cpus / 2).max(2), (cpus / 4).clamp(1, 2), 2, pct(1).clamp(64, 160), !constrained, true, 45),
+            Tier::Balanced if constrained => (tier, (cpus / 4).clamp(1, 2), 1, 1, pct(1).clamp(32, 96), false, false, 30),
+            Tier::Balanced => (tier, (cpus / 2).max(2), (cpus / 4).clamp(1, 2), 2, pct(1).clamp(64, 160), true, true, 45),
+            _ if constrained => (tier, 1, 1, 1, 24, false, false, 10),
             _ => (tier, 2, 1, 1, 32, false, false, 15),
         }
     };
@@ -364,15 +384,22 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         background_indexing: bg && perf.background_indexing,
         prefetch: prefetch_on,
         thumbnails: perf.thumbnails,
-        progress_ms: if base_intensity >= 95 {
-            16
-        } else if base_intensity >= 75 {
-            33
-        } else {
-            match tier {
-                Tier::Full | Tier::Manual => 100,
-                Tier::Balanced => 250,
-                Tier::Saver => 500,
+        progress_ms: {
+            let base_ms = if base_intensity >= 95 {
+                16
+            } else if base_intensity >= 75 {
+                33
+            } else {
+                match tier {
+                    Tier::Full | Tier::Manual => 100,
+                    Tier::Balanced => 250,
+                    Tier::Saver => 500,
+                }
+            };
+            if constrained {
+                base_ms.max(if low_battery { 500 } else { 250 })
+            } else {
+                base_ms
             }
         },
         prewarm_limit: if base_intensity >= 95 {
@@ -386,7 +413,7 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         } else {
             64
         },
-        prewarm_images: perf.thumbnails && base_intensity >= 75,
+        prewarm_images: perf.thumbnails && base_intensity >= 75 && !constrained,
         prefetch_limit: if !prefetch_on {
             0
         } else if base_intensity >= 95 {
@@ -398,16 +425,24 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
         } else {
             2
         },
-        folder_fill_limit: if base_intensity >= 95 {
-            0 // unlimited
-        } else if base_intensity >= 75 {
-            512
-        } else if base_intensity >= 45 {
-            192
-        } else if base_intensity <= 15 {
-            12
-        } else {
-            48
+        folder_fill_limit: {
+            let lim = if base_intensity >= 95 {
+                0 // unlimited
+            } else if base_intensity >= 75 {
+                512
+            } else if base_intensity >= 45 {
+                192
+            } else if base_intensity <= 15 {
+                12
+            } else {
+                48
+            };
+            if constrained {
+                let cap = if low_battery { 16 } else { 64 };
+                if lim == 0 { cap } else { lim.min(cap) }
+            } else {
+                lim
+            }
         },
         dir_batch_max: if base_intensity >= 95 {
             16_384
@@ -515,13 +550,13 @@ mod tests {
     fn laptop_on_battery_is_reduced_and_low_battery_is_minimal() {
         let b = compute(&Performance::default(), &sys(8, 16, true, Some(70.0)));
         assert_eq!(b.tier, Tier::Balanced);
-        assert_eq!(b.io_threads, 4);
+        assert!(b.io_threads <= 2);
         assert!(!b.background_indexing);
 
         let b = compute(&Performance::default(), &sys(8, 16, true, Some(10.0)));
         assert_eq!(b.tier, Tier::Saver);
         assert!(!b.prefetch && !b.background_indexing);
-        assert_eq!(b.cache_mb, 32);
+        assert!(b.cache_mb <= 32);
 
         // The user can opt out of battery throttling.
         let perf = Performance { reduce_on_battery: false, ..Default::default() };
@@ -530,7 +565,15 @@ mod tests {
 
     #[test]
     fn manual_mode_and_user_caps_are_respected() {
-        let perf = Performance { priority: "manual".into(), max_threads: 3, max_cache_mb: 1024, ..Default::default() };
+        // Explicit reduce_on_battery=false preserves manual caps even at 5% battery;
+        // with reduce_on_battery=true (default), battery throttling still protects battery life.
+        let perf = Performance {
+            priority: "manual".into(),
+            max_threads: 3,
+            max_cache_mb: 1024,
+            reduce_on_battery: false,
+            ..Default::default()
+        };
         let b = compute(&perf, &sys(2, 4, true, Some(5.0)));
         assert_eq!(b.tier, Tier::Manual);
         assert_eq!(b.io_threads, 3);
@@ -668,5 +711,41 @@ mod tests {
 
         let override_on = background_throttled(&full, "aggressive", Attention::Away, true);
         assert_eq!(override_on, full);
+    }
+
+    #[test]
+    fn manual_and_dynamic_tiers_throttle_aggressively_on_battery_and_at_30_percent() {
+        let manual = Performance {
+            priority: "manual".into(),
+            max_threads: 16,
+            max_cache_mb: 1024,
+            background_indexing: true,
+            predictive_prefetch: true,
+            metadata_caching: true,
+            reduce_on_battery: true,
+            ..Default::default()
+        };
+        let plugged = compute(&manual, &sys(16, 32, false, Some(90.0)));
+        assert_eq!(plugged.tier, Tier::Manual);
+        assert_eq!(plugged.io_threads, 16);
+        assert!(plugged.background_indexing);
+
+        let on_bat = compute(&manual, &sys(16, 32, true, Some(60.0)));
+        assert_eq!(on_bat.tier, Tier::Balanced);
+        assert!(on_bat.io_threads <= 4);
+        assert!(!on_bat.background_indexing);
+        assert!(!on_bat.prefetch);
+        assert!(on_bat.cache_mb <= 128);
+        assert!(on_bat.progress_ms >= 250);
+
+        let low_bat = compute(&manual, &sys(16, 32, true, Some(28.0)));
+        assert_eq!(low_bat.tier, Tier::Saver);
+        assert_eq!(low_bat.io_threads, 1);
+        assert!(low_bat.cache_mb <= 32);
+        assert!(low_bat.progress_ms >= 500);
+
+        let auto_low = compute(&Performance::default(), &sys(16, 32, true, Some(28.0)));
+        assert_eq!(auto_low.tier, Tier::Saver);
+        assert_eq!(auto_low.io_threads, 1);
     }
 }

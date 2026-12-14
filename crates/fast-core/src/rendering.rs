@@ -111,8 +111,10 @@ pub fn detect_adapters() -> Vec<String> {
         use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE};
 
         let mut adapters = Vec::new();
-        let mut dev = DISPLAY_DEVICEW::default();
-        dev.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        let mut dev = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
         let mut i = 0u32;
         // SAFETY: `DISPLAY_DEVICEW.cb` is initialized and `EnumDisplayDevicesW` only fills `dev`.
         while unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut dev, 0) }.as_bool() {
@@ -371,9 +373,11 @@ mod tests {
 
     #[test]
     fn webview_args_scale_with_features_and_backend() {
-        let mut perf = Performance::default();
-        perf.vsync = false;
-        perf.background_mode = "off".into();
+        let perf = Performance {
+            vsync: false,
+            background_mode: "off".into(),
+            ..Performance::default()
+        };
         let mut b = Budget::minimal();
         b.io_threads = 12;
         b.cache_mb = 4096;

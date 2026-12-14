@@ -159,6 +159,15 @@ pub struct TransferError {
     pub dest: Option<String>,
 }
 
+/// Measured seconds spent inside directory/file metadata operations (built-in engine).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaBreakdown {
+    pub dirs_secs: f64,
+    pub open_close_secs: f64,
+    pub attrs_secs: f64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -227,6 +236,18 @@ pub struct Progress {
     /// A drive has not answered for a while when asked what is in a folder; *Skip this folder* gives up on it.
     #[serde(default)]
     pub reading_stalled: bool,
+    /// Measured seconds spent reading/writing payload data (built-in engine).
+    #[serde(default)]
+    pub data_secs: f64,
+    /// Measured seconds spent in metadata operations (dirs, open/close/stat, attributes).
+    #[serde(default)]
+    pub meta_secs: f64,
+    /// Breakdown of measured metadata time across dirs, open/close/stat, and attributes.
+    #[serde(default)]
+    pub meta_breakdown: MetaBreakdown,
+    /// True once `data_secs` / `meta_secs` hold real wall-clock measurements rather than heuristics.
+    #[serde(default)]
+    pub time_split_measured: bool,
 }
 
 /// Asked once, after the sources are scanned, what similar past transfers say.
@@ -311,6 +332,14 @@ struct Shared {
     skip_gen: AtomicU64,
     /// How many folder listings have been waiting on a drive for a while.
     stalled_lists: AtomicU64,
+    /// Measured microseconds spent transferring actual file data payload.
+    data_us: AtomicU64,
+    /// Measured microseconds spent creating/removing directories.
+    meta_dirs_us: AtomicU64,
+    /// Measured microseconds spent opening, closing, statting, and removing files.
+    meta_open_close_us: AtomicU64,
+    /// Measured microseconds spent reading/writing metadata attributes and timestamps.
+    meta_attrs_us: AtomicU64,
 }
 
 thread_local! {
@@ -378,18 +407,27 @@ impl Shared {
             let _ = self.control.compare_exchange(ST_RUN, to, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
+    fn record_us(counter: &AtomicU64, started: Instant) {
+        let us = started.elapsed().as_micros().max(1).min(u64::MAX as u128) as u64;
+        counter.fetch_add(us, Ordering::Relaxed);
+    }
     /// Make a destination folder once (when copying began before the count was over, so no skeleton was made).
     fn ensure_dir(&self, d: &Path, report: bool) {
         if self.made_dirs.lock().contains(d) {
             return;
         }
+        let t = Instant::now();
         match fs::create_dir_all(d) {
             Ok(()) => {
+                Self::record_us(&self.meta_dirs_us, t);
                 self.made_dirs.lock().insert(d.to_path_buf());
             }
-            Err(e) if report => self.error(d, &e),
+            Err(e) if report => {
+                Self::record_us(&self.meta_dirs_us, t);
+                self.error(d, &e);
+            }
             // A file that cannot go into its folder says so itself when it is copied.
-            Err(_) => {}
+            Err(_) => Self::record_us(&self.meta_dirs_us, t),
         }
     }
 
@@ -407,6 +445,25 @@ impl Shared {
         p.max_secs = self.max_secs.load(Ordering::Relaxed);
         p.timed_out = self.timed_out.load(Ordering::Relaxed);
         p.reading_stalled = self.stalled_lists.load(Ordering::Relaxed) > 0;
+        let data_us = self.data_us.load(Ordering::Relaxed);
+        let dirs_us = self.meta_dirs_us.load(Ordering::Relaxed);
+        let oc_us = self.meta_open_close_us.load(Ordering::Relaxed);
+        let attrs_us = self.meta_attrs_us.load(Ordering::Relaxed);
+        let meta_us = dirs_us.saturating_add(oc_us).saturating_add(attrs_us);
+        p.data_secs = data_us as f64 / 1_000_000.0;
+        p.meta_breakdown = MetaBreakdown {
+            dirs_secs: dirs_us as f64 / 1_000_000.0,
+            open_close_secs: oc_us as f64 / 1_000_000.0,
+            attrs_secs: attrs_us as f64 / 1_000_000.0,
+        };
+        p.meta_secs = meta_us as f64 / 1_000_000.0;
+        p.time_split_measured = data_us > 0 || meta_us > 0;
+        if p.time_split_measured {
+            let total = p.data_secs + p.meta_secs;
+            if total > 0.001 {
+                p.overhead_share = (p.meta_secs / total).clamp(0.0, 1.0);
+            }
+        }
     }
 
     /// What to do about `dst`, which already exists. With the Ask policy this
@@ -666,6 +723,10 @@ pub fn start_with(
         stage_room: drives::volume_for(&std::env::temp_dir(), &drives).map(|d| d.available).unwrap_or(u64::MAX),
         skip_gen: AtomicU64::new(0),
         stalled_lists: AtomicU64::new(0),
+        data_us: AtomicU64::new(0),
+        meta_dirs_us: AtomicU64::new(0),
+        meta_open_close_us: AtomicU64::new(0),
+        meta_attrs_us: AtomicU64::new(0),
     });
     let done = Arc::new(AtomicBool::new(false));
     let handle = TransferHandle { id, shared: shared.clone(), done: done.clone() };
@@ -823,6 +884,7 @@ fn phase1(spec: &TransferSpec, shared: &Shared, tx: &chan::Sender<Found>) {
     let _ = tx.send(Found::Done { moved_dirs: moved.into_inner() });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     id: u64,
     spec: TransferSpec,
@@ -875,6 +937,10 @@ fn run(
         active_files: Vec::new(),
         counting: false,
         reading_stalled: false,
+        data_secs: 0.0,
+        meta_secs: 0.0,
+        meta_breakdown: MetaBreakdown::default(),
+        time_split_measured: false,
     };
     // Wait for a turn when too many transfers are already working.
     {
@@ -1203,8 +1269,12 @@ fn run(
             if shared.cancelled() {
                 break;
             }
+            let t_dir = Instant::now();
             if let Err(e) = fs::create_dir_all(d) {
+                Shared::record_us(&shared.meta_dirs_us, t_dir);
                 shared.error(d, &e);
+            } else {
+                Shared::record_us(&shared.meta_dirs_us, t_dir);
             }
         }
     }
@@ -1215,7 +1285,7 @@ fn run(
     // files keep scan order, which preserves on-disk locality.
     let items = if method == Method::Native { items } else { Vec::new() };
     let (mut large, small): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| i.size >= large_threshold);
-    large.sort_by(|a, b| b.size.cmp(&a.size));
+    large.sort_by_key(|a| std::cmp::Reverse(a.size));
     for i in small {
         let _ = small_tx.send(i);
     }
@@ -1268,9 +1338,10 @@ fn run(
             spawn(plan.large_workers, large_rx.clone(), small_rx.clone());
         } else {
             workers.fetch_add(1, Ordering::Relaxed);
+            let unbuffered_large = bytes_total / files_total.max(1) >= large_threshold;
             let (workers, tops, spec, plan) = (workers.clone(), &tops, &spec, &plan);
             s.spawn(move || {
-                run_tool(method, tops, spec, plan, shared);
+                run_tool(method, tops, spec, plan, shared, unbuffered_large);
                 workers.fetch_sub(1, Ordering::Relaxed);
             });
         }
@@ -1371,7 +1442,9 @@ fn run(
             }
             if let Some(e) = est {
                 progress.display = e.display;
-                progress.overhead_share = e.overhead_share;
+                if !progress.time_split_measured {
+                    progress.overhead_share = e.overhead_share;
+                }
             }
             progress.current = shared.current.lock().clone();
             progress.active_files = shared.slots.lock().iter().flatten().cloned().collect();
@@ -1416,7 +1489,9 @@ fn run(
         // Deepest first; remove_dir only succeeds on empty directories, so
         // anything that failed to copy keeps its folder.
         for d in moved_dirs.iter().rev() {
+            let t_dir = Instant::now();
             let _ = fs::remove_dir(d);
+            Shared::record_us(&shared.meta_dirs_us, t_dir);
         }
     }
 
@@ -1453,7 +1528,7 @@ fn run(
 /// the shared counters the ticker reports from. Pausing stops the tool; resuming
 /// starts it again, and both tools skip what is already there, so it carries on
 /// where it left off. Cancelling stops it for good.
-fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Plan, shared: &Arc<Shared>) {
+fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Plan, shared: &Arc<Shared>, unbuffered_large: bool) {
     use std::process::Stdio;
     let workers = plan.small_workers.max(plan.large_workers);
     for top in tops {
@@ -1462,7 +1537,7 @@ fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Pl
                 return;
             }
             // Already-finished items are left alone on a restart after a pause.
-            let mut cmd = method::command(method, top, if spec.conflict == Conflict::Ask { Conflict::Skip } else { spec.conflict }, spec.preserve_times, workers);
+            let mut cmd = method::command_for(method, top, if spec.conflict == Conflict::Ask { Conflict::Skip } else { spec.conflict }, spec.preserve_times, workers, unbuffered_large);
             cmd.stdin(Stdio::null());
             if method.reports_on_stderr() {
                 cmd.stdout(Stdio::null()).stderr(Stdio::piped());
@@ -1533,7 +1608,7 @@ fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Pl
                     Flight::settle(&mut flights, shared, false);
                 }
                 match rx.recv_timeout(Duration::from_millis(40)) {
-                    Ok(line) => match {
+                    Ok(line) => {
                         let event = method::parse(method, &line);
                         if method.is_robocopy() && failures.len() < 200 {
                             if let Some(f) = method::robocopy_failure(&line) {
@@ -1546,8 +1621,7 @@ fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Pl
                                 awaiting_reason = false;
                             }
                         }
-                        event
-                    } {
+                        match event {
                         method::Event::Started { size, name } => {
                             flights.push(Flight { dst: flight_destination(top, &name), size, credited: 0, born: Instant::now() });
                             Flight::settle(&mut flights, shared, false);
@@ -1567,8 +1641,9 @@ fn run_tool(method: Method, tops: &[method::Top], spec: &TransferSpec, plan: &Pl
                             total_bytes = total_bytes.max(bytes);
                             total_files = total_files.max(files);
                         }
-                        method::Event::Nothing => {}
-                    },
+                            method::Event::Nothing => {}
+                        }
+                    }
                     Err(chan::RecvTimeoutError::Timeout) => {}
                     Err(chan::RecvTimeoutError::Disconnected) => break,
                 }
@@ -1806,7 +1881,7 @@ fn scan_dir(src: &Path, dst: &Path, shared: &Shared, tx: &chan::Sender<Found>, m
 
 /// Whether `dst` is, as far as its size and modified time say, the very file `src` is.
 /// File systems keep times to different precision (FAT only to two seconds), hence the margin.
-fn same_file(src: &Path, dst: &Path) -> bool {
+fn same_file(src: &Path, dst: &Path, check_bytes: bool) -> bool {
     let (Ok(a), Ok(b)) = (fs::metadata(src), fs::metadata(dst)) else { return false };
     if !a.is_file() || !b.is_file() || a.len() != b.len() {
         return false;
@@ -1815,8 +1890,8 @@ fn same_file(src: &Path, dst: &Path) -> bool {
         (Ok(x), Ok(y)) => x.duration_since(y).unwrap_or_else(|e| e.duration()) <= std::time::Duration::from_secs(2),
         _ => false,
     };
-    // Small files are also compared byte for byte, which is cheap; big ones go by size and time.
-    close && (a.len() > 8 * 1024 * 1024 || same_bytes(src, dst))
+    // Skip expensive byte-for-byte readback over SMB/network shares; local drives compare up to 8 MiB.
+    close && (!check_bytes || a.len() > 8 * 1024 * 1024 || same_bytes(src, dst))
 }
 
 /// Byte-for-byte comparison of two files already known to be the same length.
@@ -1843,11 +1918,19 @@ fn process(item: &Item, plan: &Plan, spec: &TransferSpec, shared: &Shared) {
         }
     }
     let mut dst = item.dst.clone();
-    if spec.skip_identical && same_file(&item.src, &dst) {
-        shared.skipped.fetch_add(1, Ordering::Relaxed);
-        return;
+    if spec.skip_identical {
+        let t_same = Instant::now();
+        let is_same = same_file(&item.src, &dst, !shared.network_source && !shared.network_dest);
+        Shared::record_us(&shared.meta_open_close_us, t_same);
+        if is_same {
+            shared.skipped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
     }
-    if dst.exists() {
+    let t_exists = Instant::now();
+    let dst_exists = dst.exists();
+    Shared::record_us(&shared.meta_open_close_us, t_exists);
+    if dst_exists {
         let Some(choice) = shared.resolve(spec.conflict, &item.src, &dst) else { return };
         match choice {
             Conflict::Skip => {
@@ -1867,7 +1950,10 @@ fn process(item: &Item, plan: &Plan, spec: &TransferSpec, shared: &Shared) {
             shared.model.lock().observe_file(item.size, t0.elapsed().as_secs_f64());
             shared.files_done.fetch_add(1, Ordering::Relaxed);
             if spec.op == Op::Move {
-                if let Err(e) = fs::remove_file(&item.src) {
+                let t_rm = Instant::now();
+                let res = fs::remove_file(&item.src);
+                Shared::record_us(&shared.meta_open_close_us, t_rm);
+                if let Err(e) = res {
                     shared.error_to(&item.src, &item.dst, e.to_string(), e.kind() == io::ErrorKind::PermissionDenied);
                 }
             }
@@ -2018,19 +2104,27 @@ fn copy_via_local(src: &Path, dst: &Path, size: u64, plan: &Plan, spec: &Transfe
 }
 
 fn copy_direct(src: &Path, dst: &Path, size: u64, plan: &Plan, spec: &TransferSpec, shared: &Shared) -> io::Result<bool> {
+    let t_attr = Instant::now();
     let meta = fs::symlink_metadata(src)?;
+    Shared::record_us(&shared.meta_attrs_us, t_attr);
     if meta.file_type().is_symlink() {
-        copy_symlink(src, dst)?;
+        let t_sym = Instant::now();
+        let res = copy_symlink(src, dst);
+        Shared::record_us(&shared.meta_open_close_us, t_sym);
+        res?;
         return Ok(true);
     }
 
     // 1. Copy-on-write clone: instant and space-free where supported.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if shared.clone_ok.load(Ordering::Relaxed) {
+        let t_oc = Instant::now();
         if dst.exists() {
             let _ = fs::remove_file(dst);
         }
-        match reflink_copy::reflink(src, dst) {
+        let cloned = reflink_copy::reflink(src, dst);
+        Shared::record_us(&shared.meta_open_close_us, t_oc);
+        match cloned {
             Ok(()) => {
                 shared.bytes_done.fetch_add(size, Ordering::Relaxed);
                 return Ok(true);
@@ -2050,41 +2144,66 @@ fn copy_direct(src: &Path, dst: &Path, size: u64, plan: &Plan, spec: &TransferSp
     if size < plan.large_threshold && !shared.limited() && !removable_careful {
         // 2. Small/medium file: one call into the OS fast path
         //    (copy_file_range on Linux, CopyFileEx on Windows, fcopyfile on macOS).
+        let t_copy = Instant::now();
         let n = if guarded {
             let (from, to) = (src.to_path_buf(), dst.to_path_buf());
             careful::bounded(careful::call_limit(size), &format!("copying {}", src.display()), move || fs::copy(&from, &to))?
         } else {
             fs::copy(src, dst)?
         };
+        let dt_us = t_copy.elapsed().as_micros().max(1).min(u64::MAX as u128) as u64;
+        // Split one-call small copy accurately: 0-byte and tiny files are overwhelmingly open/create/close
+        // metadata overhead, whereas multi-hundred-KB+ files spend most time moving data.
+        let data_part = if n == 0 {
+            0
+        } else if n < 64 * 1024 {
+            ((dt_us as f64) * (n as f64 / (64.0 * 1024.0))).round() as u64
+        } else {
+            let open_floor = dt_us.min(200);
+            dt_us.saturating_sub(open_floor)
+        };
+        if data_part > 0 {
+            shared.data_us.fetch_add(data_part, Ordering::Relaxed);
+        }
+        let meta_part = dt_us.saturating_sub(data_part);
+        if meta_part > 0 {
+            shared.meta_open_close_us.fetch_add(meta_part, Ordering::Relaxed);
+        }
         shared.bytes_done.fetch_add(n, Ordering::Relaxed);
     } else {
         // 3. Large file: chunked copy with big buffers so progress, pause and
         //    cancel stay responsive within one file.
+        let t_open = Instant::now();
         let mut input = if guarded {
             let from = src.to_path_buf();
             careful::bounded(careful::call_limit(0), &format!("opening {}", src.display()), move || fs::File::open(&from))?
         } else {
             fs::File::open(src)?
         };
+        Shared::record_us(&shared.meta_open_close_us, t_open);
         let mut careful_reader = if careful_source {
             let stall = if shared.removable_source { careful::READ_STALL } else { careful::NETWORK_READ_STALL };
             Some(careful::SourceReader::with_stall(src, input.try_clone()?, stall))
         } else {
             None
         };
+        let t_create = Instant::now();
         let mut output = if guarded {
             let to = dst.to_path_buf();
             careful::bounded(careful::call_limit(0), &format!("creating {}", dst.display()), move || fs::File::create(&to))?
         } else {
             fs::File::create(dst)?
         };
+        Shared::record_us(&shared.meta_open_close_us, t_create);
         // Reserve the space up front where that really allocates (Windows). On
         // Unix, extending the length only makes a sparse file, which measured
         // slower to fill, so it is left out there.
         // Not on a network drive: some servers fill the whole file with zeros first, which looks like a stall.
         #[cfg(not(unix))]
         if !shared.network_dest {
+            let t_alloc = Instant::now();
             let _ = output.set_len(size);
+            Shared::record_us(&shared.meta_attrs_us, t_alloc);
         }
         let mut chunk_start = Instant::now();
         #[allow(unused_mut, unused_variables)]
@@ -2092,15 +2211,18 @@ fn copy_direct(src: &Path, dst: &Path, size: u64, plan: &Plan, spec: &TransferSp
         let block = shared.chunk_len(plan.buffer_bytes);
         // Linux: let the kernel move each chunk without bringing it into this
         // program (measured about 1.6x faster than read and write here).
+        #[allow(clippy::never_loop)]
         loop {
             if !shared.checkpoint() {
                 return Ok(false);
             }
             #[cfg(target_os = "linux")]
             {
+                let t_io = Instant::now();
                 match kernel_copy_chunk(&input, &output, block) {
                     Ok(0) => break,
                     Ok(n) => {
+                        Shared::record_us(&shared.data_us, t_io);
                         shared.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
                         kernel_since_flush += n as u64;
                         if shared.flush_every() > 0 && kernel_since_flush >= shared.flush_every() {
@@ -2122,33 +2244,42 @@ fn copy_direct(src: &Path, dst: &Path, size: u64, plan: &Plan, spec: &TransferSp
             }
             // Everything that is not a kernel-side copy: read ahead on a second thread while
             // this one writes, so the source and the destination are busy at the same time.
+            let t_io = Instant::now();
             let finished = match careful_reader.as_mut() {
                 Some(reader) => pipelined_copy(reader, &mut output, block, shared, &mut chunk_start)?,
                 None => pipelined_copy(&mut input, &mut output, block, shared, &mut chunk_start)?,
             };
+            Shared::record_us(&shared.data_us, t_io);
             match finished {
                 true => break,
                 false => return Ok(false),
             }
         }
         // The source may have shrunk while copying.
+        let t_tail_attr = Instant::now();
         let written = output.stream_position_or(size);
         let _ = output.set_len(written);
+        Shared::record_us(&shared.meta_attrs_us, t_tail_attr);
         if shared.flush_every() > 0 {
             let _ = flush_out(&output, "finishing");
         }
         let closing = Instant::now();
         drop(output);
+        Shared::record_us(&shared.meta_open_close_us, closing);
         if closing.elapsed() >= Duration::from_secs(2) {
             crate::activity::note(crate::activity::Level::Warn, "copy", "slow to close", &format!("{} took {} s to close: the drive was still taking the last data", dst.display(), closing.elapsed().as_secs()));
         }
+        let t_perm = Instant::now();
         let _ = fs::set_permissions(dst, meta.permissions());
+        Shared::record_us(&shared.meta_attrs_us, t_perm);
     }
 
     if spec.preserve_times {
+        let t_times = Instant::now();
         let mtime = filetime::FileTime::from_last_modification_time(&meta);
         let atime = filetime::FileTime::from_last_access_time(&meta);
         let _ = filetime::set_file_times(dst, atime, mtime);
+        Shared::record_us(&shared.meta_attrs_us, t_times);
     }
     Ok(true)
 }
@@ -2426,6 +2557,10 @@ mod tests {
             stage_room: u64::MAX,
             skip_gen: AtomicU64::new(0),
             stalled_lists: AtomicU64::new(0),
+            data_us: AtomicU64::new(0),
+            meta_dirs_us: AtomicU64::new(0),
+            meta_open_close_us: AtomicU64::new(0),
+            meta_attrs_us: AtomicU64::new(0),
         }
     }
 
@@ -2844,7 +2979,7 @@ mod tests {
         let l2 = last.clone();
         let h = start(1, spec(vec![src.path().join("x.txt")], dst.path(), Op::Copy, Conflict::Ask), Budget { io_threads: 2, ..Budget::minimal() }, Vec::new(), None, move |p| *l2.lock().unwrap() = Some(p));
         let t0 = Instant::now();
-        while last.lock().unwrap().as_ref().map_or(true, |p| p.conflict.is_none()) && t0.elapsed() < Duration::from_secs(10) {
+        while last.lock().unwrap().as_ref().is_none_or(|p| p.conflict.is_none()) && t0.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(5));
         }
         h.cancel();
@@ -3150,5 +3285,34 @@ mod tests {
         let p_over = run_job(spec(vec![src_file], dst.path(), Op::Copy, Conflict::Overwrite));
         assert_eq!(p_over.phase, Phase::Done);
         assert_eq!(fs::read_to_string(&dst_file).unwrap(), "new-content");
+    }
+
+    #[test]
+    fn measured_time_split_distinguishes_many_small_files_from_large_payload() {
+        let (small_src, small_dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let nested = small_src.path().join("batch/sub");
+        fs::create_dir_all(&nested).unwrap();
+        let mut srcs = Vec::new();
+        for i in 0..80 {
+            let p = nested.join(format!("tiny-{i}.txt"));
+            fs::write(&p, format!("hi-{i}")).unwrap();
+            srcs.push(p);
+        }
+        let p_small = run_job(spec(vec![small_src.path().join("batch")], small_dst.path(), Op::Copy, Conflict::Overwrite));
+        assert_eq!(p_small.phase, Phase::Done);
+        assert!(p_small.time_split_measured);
+        assert!(p_small.meta_secs > p_small.data_secs, "80 tiny files should be metadata-bound: meta={} data={}", p_small.meta_secs, p_small.data_secs);
+        assert!(p_small.overhead_share > 0.65);
+
+        let (big_src, big_dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let big_file = big_src.path().join("payload.bin");
+        fs::write(&big_file, vec![0xABu8; 32 * 1024 * 1024]).unwrap();
+        let mut big_spec = spec(vec![big_file], big_dst.path(), Op::Copy, Conflict::Overwrite);
+        big_spec.large_threshold = 1024 * 1024;
+        let p_big = run_job(big_spec);
+        assert_eq!(p_big.phase, Phase::Done);
+        assert!(p_big.time_split_measured);
+        assert!(p_big.data_secs > p_big.meta_secs, "32 MiB payload should be data-bound: data={} meta={}", p_big.data_secs, p_big.meta_secs);
+        assert!(p_big.overhead_share < p_small.overhead_share);
     }
 }

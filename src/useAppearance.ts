@@ -10,6 +10,7 @@ import { configureSort } from "./util/filter";
 import { configureFormat } from "./util/format";
 import { resolveTheme } from "./util/themes";
 import { resolveAnimationConfig } from "./util/animations";
+import { isLowBattery, useBatteryStatus } from "./util/battery";
 import { FONT_AREAS, cssFamily, fontStack, importedFamily } from "./util/fontAreas";
 
 /** Built-in font choices: a name for Settings and the CSS font stack. */
@@ -53,6 +54,8 @@ async function loadFont(file: string): Promise<string | null> {
 export function useAppearance() {
   const settings = useStore((s) => s.settings);
   const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
+  const budgetTier = useStore((s) => s.budget?.tier ?? "balanced");
+  const battery = useBatteryStatus();
   const appearance = settings?.appearance;
 
   // Theme, accent, density and the person's custom CSS.
@@ -181,10 +184,14 @@ export function useAppearance() {
     const root = document.documentElement;
     const flag = (name: string, on: boolean) => (on ? root.setAttribute(name, "") : root.removeAttribute(name));
     root.dataset.chrome = adv<string>(settings, "ui.chrome");
+    const batterySaveOn = settings.performance.reduceOnBattery && (battery.onBattery || budgetTier === "saver");
+    const lowBattery = settings.performance.reduceOnBattery && isLowBattery(battery);
     const anim = resolveAnimationConfig(
       adv<boolean>(settings, "ui.animations"),
       adv<string>(settings, "ui.animationLevel"),
       budgetIntensity,
+      batterySaveOn,
+      lowBattery,
     );
     root.dataset.motion = anim.motion;
     root.dataset.animTier = anim.tier;
@@ -228,7 +235,7 @@ export function useAppearance() {
     document.body.style.zoom = "";
     configureFormat({ units: adv<"decimal" | "binary" | "windows">(settings, "files.sizeUnits"), dates: adv<string>(settings, "files.dateFormat"), clock: adv<string>(settings, "files.clock") });
     configureSort({ natural: adv<boolean>(settings, "files.naturalSort"), caseSensitive: adv<boolean>(settings, "files.caseSensitive") });
-  }, [settings, budgetIntensity]);
+  }, [settings, budgetIntensity, budgetTier, battery.onBattery, battery.level]);
 }
 
 function isLight(hex: string): boolean {

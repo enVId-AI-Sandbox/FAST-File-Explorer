@@ -8,13 +8,13 @@ import type { MenuItem } from "./ContextMenu";
 import { useStore } from "../store";
 import { shellCacheSeconds } from "../util/shellCache";
 
-function toMenu(items: ShellItem[], paths: string[], background: boolean): MenuItem[] {
+export function toMenu(items: ShellItem[], paths: string[], background: boolean): MenuItem[] {
   return items.map((it) => ({
     id: `shell-${it.id}-${it.label}`,
     label: it.label,
     iconUrl: it.iconUrl ?? undefined,
     disabled: it.disabled,
-    checked: it.checked,
+    checked: it.checked ? true : undefined,
     children: it.children.length ? toMenu(it.children, paths, background) : undefined,
     run: it.children.length
       ? undefined

@@ -111,6 +111,19 @@ export const PRESETS: Preset[] = [
     description: "Navigation on the left, the details pane and commands on the right.",
     layout: { ...DEFAULT_LAYOUT, commands: base("right", 0), details: base("right", 1) },
   },
+  {
+    id: "simplified",
+    name: "Simplified",
+    description: "Only tabs, the directory bar, a focused left sidebar and a clean file list.",
+    layout: {
+      ...DEFAULT_LAYOUT,
+      tabs: base("top", 0),
+      address: base("top", 1),
+      commands: base("hidden", 0),
+      sidebar: base("left", 0),
+      details: base("hidden", 0),
+    },
+  },
 ];
 
 /** Merge a saved layout with the defaults, dropping anything invalid. */

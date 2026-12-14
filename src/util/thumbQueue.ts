@@ -17,10 +17,10 @@ export const PRIORITY = {
 
 export type ThumbPriorityLevel = 1 | 2 | 3 | 4 | 5;
 
-/** How many thumbnails to make at once for a priority, given the number of worker threads. */
-export function priorityParallelism(priority: number, threads: number): number {
+/** How many thumbnails to make at once for a priority, given worker threads and battery state. */
+export function priorityParallelism(priority: number, threads: number, constrained = false): number {
   const p = PRIORITY[Math.max(1, Math.min(5, Math.round(priority))) as ThumbPriorityLevel];
-  const cap = Math.max(8, Math.min(64, threads));
+  const cap = constrained ? 2 : Math.max(8, Math.min(64, threads));
   return Math.max(1, Math.min(cap, p.extra === -99 ? 1 : threads + p.extra));
 }
 

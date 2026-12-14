@@ -49,7 +49,7 @@ pub struct Plan {
     pub try_clone: bool,
 }
 
-pub const DEFAULT_LARGE_THRESHOLD: u64 = 32 * 1024 * 1024;
+pub const DEFAULT_LARGE_THRESHOLD: u64 = 8 * 1024 * 1024;
 
 pub fn choose(p: &JobProfile, budget: &Budget, large_threshold: u64, max_parallel: usize) -> Plan {
     let cap = if max_parallel > 0 { max_parallel } else { budget.io_threads.max(1) };
@@ -61,11 +61,10 @@ pub fn choose(p: &JobProfile, budget: &Budget, large_threshold: u64, max_paralle
         // A spinning disk has one head: parallel streams just cause seeking.
         (2, 1, 4 << 20)
     } else if network {
-        // Latency-bound: many small requests in flight help a lot; large
-        // streams are bandwidth-bound so a couple is enough.
-        (16, 2, 1 << 20)
+        // Latency-bound: higher concurrency hides per-file open/stat RTTs while larger blocks cut RPC overhead.
+        (24, 2, 4 << 20)
     } else {
-        (cap.max(4) * 2, 2, 8 << 20)
+        (cap.max(4) * 2, 2, 16 << 20)
     };
     let small_workers = small_max.min(cap * 2).max(1);
     let large_workers = large_max.min(cap).max(1);
@@ -107,7 +106,7 @@ mod tests {
     use super::*;
 
     fn budget() -> Budget {
-        Budget { io_threads: 8, ..Budget::minimal() }
+        Budget { io_threads: 16, ..Budget::minimal() }
     }
     fn profile(files: u64, total: u64, large: u64, large_count: u64) -> JobProfile {
         JobProfile {
@@ -142,8 +141,9 @@ mod tests {
 
         p.dst = Media::Network;
         let net = choose(&p, &budget(), t, 0);
-        assert_eq!(net.small_workers, 16);
-        assert_eq!(net.buffer_bytes, 1 << 20);
+        assert_eq!(net.small_workers, 24);
+        assert_eq!(net.buffer_bytes, 4 << 20);
+        assert_eq!(DEFAULT_LARGE_THRESHOLD, 8 * 1024 * 1024);
 
         p.dst = Media::Ssd;
         assert_eq!(choose(&p, &budget(), t, 1).small_workers, 2);

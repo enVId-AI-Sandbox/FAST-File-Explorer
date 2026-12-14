@@ -326,6 +326,9 @@ for (const d of ADVANCED) {
             : d.key === "perf.bgFullPower"
               ? "Not recommended: keeping full power in the background prevents minimized throttling (~85-90% reduction) and can cause heavy background CPU, memory, and disk write usage."
               : undefined);
+  const extraKeywords = d.key.startsWith("notify.")
+    ? " toast popup duration stack bell badge unread count"
+    : "";
   SETTINGS.push({
     key: `advanced.${d.key}`,
     section: sectionOf(d),
@@ -334,7 +337,7 @@ for (const d of ADVANCED) {
     description: d.description,
     ...(warning ? { warning } : {}),
     control: d.control as Control,
-    keywords: `${d.group} advanced`,
+    keywords: `${d.group} advanced${extraKeywords}`,
   });
 }
 

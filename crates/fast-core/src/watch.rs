@@ -30,29 +30,50 @@ mod imp {
     use notify::event::{MetadataKind, ModifyKind};
     use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
     use parking_lot::Mutex;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::sync::{mpsc, Arc};
 
+    pub(super) fn watch_key(path: &std::path::Path) -> String {
+        let s = path.to_string_lossy();
+        let cleaned = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s.into_owned()
+        };
+        crate::foldercache::norm_key(&cleaned)
+    }
+
     pub struct Watcher {
-        /// The folders being watched; the event callback reads this too.
-        watched: Arc<Mutex<HashSet<PathBuf>>>,
+        /// The folders being watched keyed by normalized path; the event callback reads this too.
+        watched: Arc<Mutex<HashMap<String, PathBuf>>>,
         os: Mutex<Option<RecommendedWatcher>>,
     }
 
     /// The watched folder an event belongs to: the folder itself, or the
     /// folder holding the changed item.
-    fn owner(path: &std::path::Path, dirs: &HashSet<PathBuf>) -> Option<PathBuf> {
-        if dirs.contains(path) {
-            return Some(path.to_path_buf());
+    pub(super) fn owner(path: &std::path::Path, dirs: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+        let k = watch_key(path);
+        if let Some(reg) = dirs.get(&k) {
+            return Some(reg.clone());
         }
-        path.parent().filter(|p| dirs.contains(*p)).map(|p| p.to_path_buf())
+        if let Some(p) = path.parent().and_then(|p| dirs.get(&watch_key(p))) {
+            return Some(p.clone());
+        }
+        if let Some((parent_k, _)) = k.rsplit_once('/') {
+            if let Some(reg) = dirs.get(parent_k) {
+                return Some(reg.clone());
+            }
+        }
+        None
     }
 
     impl Watcher {
         /// `on_change` runs on a helper thread with the folders and modified file paths that changed.
         pub fn new(on_change: impl Fn(WatchBatch) + Send + 'static) -> Watcher {
             let (tx, rx) = mpsc::channel::<(PathBuf, Option<PathBuf>)>();
-            let watched = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+            let watched = Arc::new(Mutex::new(HashMap::<String, PathBuf>::new()));
             let for_events = watched.clone();
             let os = notify::recommended_watcher(move |res: notify::Result<Event>| {
                 let Ok(event) = res else { return };
@@ -70,7 +91,8 @@ mod imp {
                 let dirs = for_events.lock();
                 for p in &event.paths {
                     if let Some(d) = owner(p, &dirs) {
-                        let file = (!is_remove && p != &d).then(|| p.clone());
+                        let same_dir = watch_key(p) == watch_key(&d);
+                        let file = (!is_remove && !same_dir).then(|| p.clone());
                         let _ = tx.send((d, file));
                     }
                 }
@@ -118,30 +140,50 @@ mod imp {
         /// any others. Folders that cannot be watched are skipped quietly:
         /// the app then simply does not refresh them by itself.
         pub fn set_dirs(&self, wanted: Vec<PathBuf>) {
-            let wanted: HashSet<PathBuf> = wanted.into_iter().take(MAX_DIRS).collect();
-            let (to_unwatch, to_watch): (Vec<PathBuf>, Vec<PathBuf>) = {
+            let mut wanted_map: HashMap<String, PathBuf> = HashMap::new();
+            for p in wanted {
+                if wanted_map.len() >= MAX_DIRS {
+                    break;
+                }
+                let k = watch_key(&p);
+                if !k.is_empty() {
+                    wanted_map.entry(k).or_insert(p);
+                }
+            }
+            type WatchTargetList = Vec<(String, PathBuf)>;
+            let (to_unwatch, to_watch): (WatchTargetList, WatchTargetList) = {
                 let watched = self.watched.lock();
-                (watched.difference(&wanted).cloned().collect(), wanted.difference(&watched).cloned().collect())
+                let gone = watched
+                    .iter()
+                    .filter(|(k, _)| !wanted_map.contains_key(*k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let added = wanted_map
+                    .iter()
+                    .filter(|(k, _)| !watched.contains_key(*k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                (gone, added)
             };
             let mut os = self.os.lock();
             let Some(os) = os.as_mut() else { return };
             let mut unwatched = Vec::new();
-            for gone in to_unwatch {
+            for (k, gone) in to_unwatch {
                 let _ = os.unwatch(&gone);
-                unwatched.push(gone);
+                unwatched.push(k);
             }
             let mut added = Vec::new();
-            for new in to_watch {
+            for (k, new) in to_watch {
                 if os.watch(&new, RecursiveMode::NonRecursive).is_ok() {
-                    added.push(new);
+                    added.push((k, new));
                 }
             }
             let mut watched = self.watched.lock();
-            for gone in unwatched {
-                watched.remove(&gone);
+            for k in unwatched {
+                watched.remove(&k);
             }
-            for new in added {
-                watched.insert(new);
+            for (k, new) in added {
+                watched.insert(k, new);
             }
         }
 
@@ -250,5 +292,25 @@ mod tests {
         let (w, _rx) = watcher();
         w.set_dirs(dirs);
         assert!(w.watching() <= MAX_DIRS);
+    }
+
+    #[test]
+    fn owner_matches_verbatim_prefix_and_slash_variants() {
+        let mut dirs = std::collections::HashMap::new();
+        if cfg!(windows) {
+            let canonical = PathBuf::from(r"A:\Work\Sub");
+            dirs.insert(imp::watch_key(&canonical), canonical.clone());
+            let child_verbatim = PathBuf::from(r"\\?\a:/work/sub/DeletedFolder");
+            assert_eq!(imp::owner(&child_verbatim, &dirs), Some(canonical.clone()));
+            assert_eq!(imp::owner(std::path::Path::new(r"\\?\A:\Work\Sub"), &dirs), Some(canonical));
+            assert_eq!(imp::owner(std::path::Path::new(r"A:\Other\item"), &dirs), None);
+        } else {
+            let canonical = PathBuf::from("/work/sub");
+            dirs.insert(imp::watch_key(&canonical), canonical.clone());
+            let child = PathBuf::from("/work/sub/DeletedFolder");
+            assert_eq!(imp::owner(&child, &dirs), Some(canonical.clone()));
+            assert_eq!(imp::owner(std::path::Path::new("/work/sub/"), &dirs), Some(canonical));
+            assert_eq!(imp::owner(std::path::Path::new("/other/item"), &dirs), None);
+        }
     }
 }

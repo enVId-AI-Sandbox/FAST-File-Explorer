@@ -36,4 +36,11 @@ describe("settings cross-referencing and deduplicated search", () => {
     expect(generalKeys).toContain("advanced.search.centeredModal");
     expect(searchKeys).toContain("advanced.search.centeredModal");
   });
+
+  it("indexes notification duration, stacking cap, and badge toggle settings", () => {
+    for (const q of ["duration", "stack", "badge", "unread"]) {
+      const hits = searchSettings(SETTINGS, q);
+      expect(hits.some((d) => d.section === "Notifications"), `query "${q}" missed Notifications`).toBe(true);
+    }
+  });
 });

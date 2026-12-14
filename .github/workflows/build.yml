@@ -13,7 +13,7 @@ name: Build
 
 on:
   push:
-    branches: [main, tauri-rewrite]
+    branches: ["**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -37,6 +37,7 @@ env:
 jobs:
   check-version:
     name: Check release version
+    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-22.04
     outputs:
       should_deploy: ${{ steps.check.outputs.should_deploy }}
@@ -94,6 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -108,11 +111,17 @@ jobs:
           key: apt-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Install Linux dependencies
         run: bash scripts/ci-linux-deps.sh
+      - name: Lint Rust with warnings as errors
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test the engine and the desktop shell
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld -D warnings
         run: cargo test --workspace
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Typecheck website
+        run: npm --prefix website ci && npm --prefix website run typecheck
 
   # Windows and macOS engine tests run in parallel with packaging so slower
   # non-gating runners do not delay installers.
@@ -123,7 +132,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: true
+    continue-on-error: false
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -134,12 +143,14 @@ jobs:
           # under GitHub's 10 GB per-repo cache cap.
           save-if: false
       - name: Test the engine
+        env:
+          RUSTFLAGS: -D warnings
         run: cargo test -p fast-core
 
   bundle:
     name: Build (${{ matrix.name }})
     needs: [check-version]
-    if: ${{ needs.check-version.outputs.should_deploy == 'true' || github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && (needs.check-version.result == 'skipped' || needs.check-version.outputs.should_deploy == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -281,10 +292,14 @@ jobs:
       - name: Build packages
         if: steps.wincert.outputs.thumbprint == '' && env.MAC_SIGN_CONFIG == ''
         run: npx tauri build ${{ matrix.args }}
+      - name: Write artifact version metadata
+        shell: bash
+        run: node scripts/write-artifact-meta.mjs "${{ matrix.artifact }}" "fast-file-explorer-build-${{ matrix.artifact }}" artifact-meta
       - uses: actions/upload-artifact@v4
         with:
           name: fast-file-explorer-build-${{ matrix.artifact }}
           path: |
+            artifact-meta/version.json
             target/release/bundle/**/*.deb
             target/release/bundle/**/*.rpm
             target/release/bundle/**/*.AppImage
@@ -299,78 +314,64 @@ jobs:
             target/*/release/bundle/**/*.dmg
           if-no-files-found: error
 
-  # Android (.apk) and iPhone/iPad (unsigned .ipa): built in the same run so they are on the
-  # same release as the installers. See mobile.yml. Not built for pull requests.
+  # Android (.apk) and iPhone/iPad (unsigned .ipa): built in all runs so branch
+  # test artifacts match release builds, and only attached to releases from main/master/tags.
   mobile:
     name: Mobile
     needs: [check-version]
-    if: ${{ github.event_name != 'pull_request' && needs.check-version.outputs.should_deploy == 'true' }}
+    if: ${{ !cancelled() && (needs.check-version.result == 'skipped' || needs.check-version.outputs.should_deploy == 'true') }}
     uses: ./.github/workflows/mobile.yml
     secrets: inherit
 
   release:
     name: Publish release
     needs: [check-version, test, bundle, mobile]
-    # Publish any builds that succeeded even if another runner in the matrix failed,
-    # as long as the main test suite passed and this version is deployable.
-    if: ${{ !cancelled() && needs.check-version.outputs.should_deploy == 'true' && needs.test.result == 'success' && (needs.bundle.result == 'success' || needs.bundle.result == 'failure') && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    # Only publish on main/master/tag runs after checks pass. Uses merge-commit artifacts
+    # plus newest valid prior workflow artifacts per platform, then releases the unique mode version.
+    if: ${{ !cancelled() && needs.check-version.outputs.should_deploy == 'true' && needs.test.result == 'success' && (needs.bundle.result == 'success' || needs.bundle.result == 'failure') && (needs.mobile.result == 'success' || needs.mobile.result == 'failure') && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: build-files
-          merge-multiple: true
-      - name: Check which installers succeeded
-        id: inspect
-        run: |
-          find build-files -type f | sort || true
-          missing=()
-          find build-files -type f -iname '*x64-setup.exe' | grep -q . || missing+=("Windows x64 (.exe)")
-          find build-files -type f -iname '*x64_en-US.msi' | grep -q . || missing+=("Windows x64 (.msi)")
-          find build-files -type f -iname '*.AppImage' | grep -q . || missing+=("Linux (.AppImage)")
-          find build-files -type f -iname '*.deb' | grep -q . || missing+=("Linux (.deb)")
-          find build-files -type f -iname '*.rpm' | grep -q . || missing+=("Linux (.rpm)")
-          find build-files -type f \( -iname '*aarch64.dmg' -o -iname '*arm64.dmg' \) | grep -q . || missing+=("macOS Apple Silicon (.dmg)")
-          find build-files -type f \( -iname '*x64.dmg' -o -iname '*x86_64.dmg' \) | grep -q . || missing+=("macOS Intel (.dmg)")
-          for pattern in '*.apk' '*.ipa'; do
-            if ! find build-files -type f -iname "$pattern" | grep -q .; then
-              echo "::warning::No $pattern was built (see the Mobile jobs): publishing without it."
-            fi
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            joined="$(IFS=', '; echo "${missing[*]}")"
-            echo "::warning::Some desktop installers failed or did not finish ($joined). Publishing remaining successful builds."
-            echo "missing=$joined" >> "$GITHUB_OUTPUT"
-          else
-            echo "missing=" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Publish the release
+          path: current-artifacts
+      - name: Select mode-version release artifacts (with API fallback)
+        id: select
         env:
           GH_TOKEN: ${{ github.token }}
-          MISSING_BUILDS: ${{ steps.inspect.outputs.missing }}
+        run: |
+          node scripts/release-select.mjs \
+            --current-dir current-artifacts \
+            --out-dir release-files \
+            --fallback-dir fallback-artifacts \
+            --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" \
+            --summary-out release-selection.json
+      - name: Publish the release
+        if: steps.select.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE_VERSION: ${{ steps.select.outputs.mode }}
+          DISPLAY_VERSION: ${{ steps.select.outputs.display_version }}
+          MODE_TAG: ${{ steps.select.outputs.tag }}
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             TAG="$GITHUB_REF_NAME"
-            VERSION="${TAG#v}"
-            DISPLAY_VERSION="${VERSION}"
+            DISPLAY_VERSION="${TAG#v}"
             TARGET=()
           else
-            VERSION="$(node -p "require('./package.json').version")"
-            DISPLAY_VERSION="$(node -e "const p=require('./package.json').version.split('.'); console.log(p[0]!=='0'&&p[2]==='0'?p[0]+'.'+p[1]:p.join('.'))")"
-            TAG="v$DISPLAY_VERSION"
+            TAG="$MODE_TAG"
             TARGET=(--target "$GITHUB_SHA")
           fi
-          # Only the installers themselves: the downloaded builds sit in folders named after
-          # their target, and a folder cannot be attached to a release.
-          mapfile -t FILES < <(find build-files -type f \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.deb' -o -iname '*.rpm' -o -iname '*.AppImage' -o -iname '*.dmg' -o -iname '*.apk' -o -iname '*.ipa' \) | sort)
+          mapfile -t FILES < <(find release-files -type f | sort)
           if [ "${#FILES[@]}" -eq 0 ]; then
-            echo "::error::No installer artifacts succeeded for $TAG; skipping release creation."
+            echo "::error::No matching installer artifacts selected for $TAG; skipping release creation."
             exit 1
           fi
-          echo "Attaching ${#FILES[@]} files:"; printf '  %s\n' "${FILES[@]}"
+          echo "Attaching ${#FILES[@]} files for mode version $MODE_VERSION:"; printf '  %s\n' "${FILES[@]}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
             have="$(gh release view "$TAG" --json assets --jq '.assets | length')"
@@ -378,19 +379,12 @@ jobs:
               echo "$TAG is already published with its $have files, so nothing new is posted."
               exit 0
             fi
-            # A release left half-finished or still a draft by an earlier run that stopped while attaching files.
             echo "$TAG exists (draft=$draft, assets=$have of ${#FILES[@]}): replacing it."
-            # (A tag that was pushed by hand stays; one the workflow made is made again below.)
             if [ "$GITHUB_REF_TYPE" = "tag" ]; then gh release delete "$TAG" --yes; else gh release delete "$TAG" --yes --cleanup-tag; fi
           fi
-          NOTES="FAST File Explorer $DISPLAY_VERSION"
-          if [ -n "$MISSING_BUILDS" ]; then
-            NOTES="$NOTES\n\n> Partial release: the following build targets failed in CI and were not attached: $MISSING_BUILDS"
-          fi
-          # Built as a draft and published only once every available file is attached, so a failure in
-          # the middle never leaves a half-empty release on the page. GitHub's own change list follows it.
+          NOTES="$(node -e "const s=require('./release-selection.json'); const lines=['FAST File Explorer '+process.env.DISPLAY_VERSION+' ('+s.matching.length+' packages built at v'+s.mode+')']; if(s.excluded.length) lines.push('', '> Excluded mismatched-version builds: '+s.excluded.map(e=>e.platform+'@'+e.version).join(', ')); if(s.missing.length) lines.push('', '> Missing platforms: '+s.missing.join(', ')); console.log(lines.join('\n'));")"
           gh release create "$TAG" "${FILES[@]}" "${TARGET[@]}" --draft \
             --title "FAST File Explorer $DISPLAY_VERSION" \
-            --notes "$(printf '%b' "$NOTES")" \
+            --notes "$NOTES" \
             --generate-notes
           gh release edit "$TAG" --draft=false

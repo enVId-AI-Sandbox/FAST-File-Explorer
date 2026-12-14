@@ -129,13 +129,13 @@ describe("performance presets", () => {
     expect(s.performance.vsync).toBe(false);
     expect(s.performance.maxThreads).toBe(0);
   });
-  it("recommends by memory and cores, and a step lower for laptops", () => {
+  it("recommends by memory and cores, and two steps lower for laptops", () => {
     expect(recommendPerf(1024, 1, false).id).toBe("barebones");
     expect(recommendPerf(16 * 1024, 8, false).id).toBe("performance");
-    expect(recommendPerf(16 * 1024, 8, true).id).toBe("decent");
+    expect(recommendPerf(16 * 1024, 8, true).id).toBe("satisfactory");
     expect(recommendPerf(128 * 1024, 64, false).id).toBe("godlike");
     expect(recommendPerf(128 * 1024, 4, false).id).not.toBe("godlike"); // cores limit it too
-    expect(["performance", "decent", "satisfactory"]).toContain(recommendPerf(256 * 1024, 64, true).id);
+    expect(["decent", "satisfactory", "average"]).toContain(recommendPerf(256 * 1024, 64, true).id);
   });
   it("is recognized once applied", () => {
     const s = blank();
@@ -152,6 +152,7 @@ describe("interface presets", () => {
     expect(UI_PRESETS.map((p) => p.id)).toEqual([
       "windows",
       "windows10",
+      "win7",
       "winxp",
       "win95",
       "mac-glass",
@@ -160,6 +161,7 @@ describe("interface presets", () => {
       "linux",
       "kde",
       "xfce",
+      "simplified",
       "google",
       "samsung",
       "apple",
@@ -238,7 +240,7 @@ describe("interface presets", () => {
       expect(p.osGroup).toBeTruthy();
       if (!p.mobile) desktopGroups.add(p.osGroup);
     }
-    expect([...desktopGroups].sort()).toEqual(["linux", "macos", "windows"]);
+    expect([...desktopGroups].sort()).toEqual(["linux", "macos", "simple", "windows"]);
   });
 });
 

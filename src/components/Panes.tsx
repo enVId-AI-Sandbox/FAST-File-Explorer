@@ -246,6 +246,33 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
 
 // ---- Miller columns -------------------------------------------------------------------------------------------
 
+/** Deduplicates Miller column paths while keeping hierarchy order intact. */
+export function dedupeMillerCols(base: string[], deeper: string[]): string[] {
+  const seen = new Set(base);
+  const out = [...base];
+  for (const p of deeper) {
+    if (!seen.has(p)) {
+      seen.add(p);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+/** Computes the next deeper columns and selection state when picking an entry in column `col`. */
+export function nextMillerPick(cols: string[], base: string[], col: number, entry: { name: string; isDir: boolean }): { nextPath: string; deeper: string[] } {
+  const here = cols[col] ?? "";
+  const nextPath = here ? joinPath(here, entry.name) : entry.name;
+  const keep = cols.slice(0, col + 1);
+  const tail = keep.length > base.length ? keep.slice(base.length) : [];
+  if (!entry.isDir) return { nextPath, deeper: tail };
+  if (col < base.length - 1) {
+    // Picking inside an ancestor column already present in `base` opens `nextPath` cleanly beyond `keep`.
+    return { nextPath, deeper: base[col + 1] === nextPath ? [] : [nextPath] };
+  }
+  return { nextPath, deeper: tail.includes(nextPath) ? tail : [...tail, nextPath] };
+}
+
 function Column({ path, chosen, focus, onPick, onOpen }: { path: string; chosen: string | null; focus: boolean; onPick: (e: FileEntry) => void; onOpen: (e: FileEntry) => void }) {
   const { entries, error, loading, disconnected } = useFolder(path);
   const settings = useStore((s) => s.settings);
@@ -260,7 +287,9 @@ function Column({ path, chosen, focus, onPick, onOpen }: { path: string; chosen:
   const clicksFor = (e: FileEntry) => (e.isDir ? folderClicks : settings && adv<boolean>(settings, "files.singleClickOpen") ? 1 : 2);
   const ref = useRef<HTMLDivElement>(null);
   const doublePress = useMemo(() => createDoublePressTracker(), []);
-  useEffect(() => ref.current?.querySelector<HTMLElement>("[data-chosen]")?.scrollIntoView({ block: "nearest" }), [chosen, entries]);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("[data-chosen]")?.scrollIntoView({ block: "nearest" });
+  }, [chosen, entries]);
   return (
     <div ref={ref} className="miller-col" data-focus={focus || undefined} role="listbox" aria-label={baseName(path) || path}>
       {disconnected && (
@@ -314,34 +343,39 @@ export function MillerColumns({ path }: { path: string }) {
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const root = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
-  const cols = [...base, ...deeper];
+  const cols = useMemo(() => dedupeMillerCols(base, deeper), [base, deeper]);
   useEffect(() => {
     setDeeper([]);
     setFile(null);
-    setFocusCol(base.length - 1);
+    setFocusCol(Math.max(0, base.length - 1));
     setChosen(Object.fromEntries(base.slice(0, -1).map((p, i) => [p, baseName(base[i + 1])])));
   }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => void (strip.current && (strip.current.scrollLeft = strip.current.scrollWidth)), [cols.length, file]);
 
   const pick = (col: number, e: FileEntry) => {
     const here = cols[col];
-    const next = joinPath(here, e.name);
+    if (!here) return;
+    const { nextPath, deeper: nextDeeper } = nextMillerPick(cols, base, col, e);
     root.current?.focus();
     setFocusCol(col);
     setChosen((c) => ({ ...c, [here]: e.name }));
-    const keep = cols.slice(0, col + 1);
     if (e.isDir) {
       setFile(null);
-      const rest = keep.length > base.length ? keep.slice(base.length) : [];
-      setDeeper([...rest, next]);
-      useStore.getState().setSelection([next]);
+      setDeeper(nextDeeper);
+      useStore.getState().setSelection([nextPath]);
     } else {
       setFile(e);
-      setDeeper(keep.length > base.length ? keep.slice(base.length) : []);
-      useStore.getState().setSelection([next]);
+      setDeeper(nextDeeper);
+      useStore.getState().setSelection([nextPath]);
     }
   };
-  const open = (col: number, e: FileEntry) => (e.isDir ? navigate(joinPath(cols[col], e.name)) : void openFile(joinPath(cols[col], e.name)));
+  const open = (col: number, e: FileEntry) => {
+    const here = cols[col];
+    if (!here) return;
+    const target = joinPath(here, e.name);
+    if (e.isDir) navigate(target);
+    else void openFile(target);
+  };
 
   const onKeyDown = async (ev: React.KeyboardEvent) => {
     const here = cols[focusCol];
@@ -375,12 +409,14 @@ export function MillerColumns({ path }: { path: string }) {
     else if (is("open") && list[i]) open(focusCol, list[i]);
   };
 
-  const filePath = file ? joinPath(cols[Math.min(cols.length - 1, focusCol)], file.name) : null;
+  const safeCol = Math.max(0, Math.min(cols.length - 1, focusCol));
+  const focusPath = cols[safeCol];
+  const filePath = file && focusPath ? joinPath(focusPath, file.name) : null;
   return (
     <div ref={root} className="miller" tabIndex={0} onKeyDown={(e) => void onKeyDown(e)} aria-label="Columns">
       <div ref={strip} className="miller-strip">
         {cols.map((p, i) => (
-          <Column key={p} path={p} chosen={chosen[p] ?? null} focus={focusCol === i} onPick={(e) => pick(i, e)} onOpen={(e) => open(i, e)} />
+          <Column key={p} path={p} chosen={chosen[p] ?? null} focus={safeCol === i} onPick={(e) => pick(i, e)} onOpen={(e) => open(i, e)} />
         ))}
         {file && filePath && (
           <div className="miller-preview" aria-label="Preview">

@@ -501,6 +501,7 @@ fn copy_to(from: &mut (impl Read + ?Sized), target: &Path, cancel: &AtomicBool) 
 /// Write one file entry under `into`. When a file is already there, `decide` says what
 /// happens: leave it, replace it (through a temporary file, so a cancel keeps the
 /// original) or write the new one under a free name. Returns where the file went.
+#[allow(clippy::too_many_arguments)]
 fn put(into: &Path, rel: &str, is_dir: bool, size: u64, from: Option<&mut dyn Read>, cancel: &AtomicBool, out: &mut Out, decide: Decide) -> Result<Option<PathBuf>> {
     let Some(rel) = safe_relative(rel) else {
         out.refused += 1;

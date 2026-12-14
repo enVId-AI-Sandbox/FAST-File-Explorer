@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -22,7 +22,17 @@ fn fact(label: &str, value: impl Into<String>) -> Option<Fact> {
 
 const IMAGE: &[&str] = &["jpg", "jpeg", "tif", "tiff", "png", "webp", "heic", "heif", "avif"];
 const AUDIO: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "wav", "wv", "ape", "aiff", "aif", "mpc"];
-const VIDEO: &[&str] = &["mp4", "m4v", "mov"];
+const VIDEO: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm", "avi"];
+
+fn dedupe_facts(facts: impl IntoIterator<Item = Option<Fact>>) -> Vec<Fact> {
+    let mut out: Vec<Fact> = Vec::new();
+    for item in facts.into_iter().flatten() {
+        if !out.iter().any(|existing| existing.label == item.label && existing.value == item.value) {
+            out.push(item);
+        }
+    }
+    out
+}
 
 /// The facts a file holds about itself, in the order worth showing. Empty for
 /// anything that is not a recognized media file or that cannot be read.
@@ -37,7 +47,7 @@ pub fn read(path: &Path) -> Vec<Fact> {
     } else {
         Vec::new()
     };
-    facts.into_iter().flatten().collect()
+    dedupe_facts(facts)
 }
 
 fn exif_facts(path: &Path) -> Vec<Option<Fact>> {
@@ -167,10 +177,18 @@ fn audio_facts(path: &Path) -> Vec<Option<Fact>> {
 }
 
 fn video_facts(path: &Path) -> Vec<Option<Fact>> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext == "mkv" || ext == "webm" {
+        return mkv_facts(path);
+    }
+    if ext == "avi" {
+        return avi_facts(path);
+    }
     let Ok(file) = File::open(path) else { return Vec::new() };
     let Ok(size) = file.metadata().map(|m| m.len()) else { return Vec::new() };
     let Ok(mp4) = mp4::Mp4Reader::read_header(BufReader::new(file), size) else { return Vec::new() };
     let mut out = vec![fact("Length", duration(mp4.duration().as_secs_f64()))];
+    let mut audio_codecs: Vec<String> = Vec::new();
     for track in mp4.tracks().values() {
         match track.track_type() {
             Ok(mp4::TrackType::Video) => {
@@ -179,11 +197,95 @@ fn video_facts(path: &Path) -> Vec<Option<Fact>> {
                 out.push(fact("Video codec", track.media_type().map(|m| m.to_string()).unwrap_or_default()));
                 out.push(fact("Video bit rate", format!("{} kbps", track.bitrate() / 1000)).filter(|f| f.value != "0 kbps"));
             }
-            Ok(mp4::TrackType::Audio) => out.push(fact("Audio codec", track.media_type().map(|m| m.to_string()).unwrap_or_default())),
+            Ok(mp4::TrackType::Audio) => {
+                if let Ok(mt) = track.media_type() {
+                    let codec = mt.to_string().trim().to_string();
+                    if !codec.is_empty() && !audio_codecs.contains(&codec) {
+                        audio_codecs.push(codec);
+                    }
+                }
+            }
             _ => {}
         }
     }
+    if !audio_codecs.is_empty() {
+        out.push(fact("Audio codec", audio_codecs.join(", ")));
+    }
     out
+}
+
+/// Reads video pixel dimensions from an AVI `avih` main header without scanning frames.
+fn avi_facts(path: &Path) -> Vec<Option<Fact>> {
+    let Ok(mut file) = File::open(path) else { return Vec::new() };
+    let mut buf = vec![0u8; 4096];
+    let n = file.read(&mut buf).unwrap_or(0);
+    let buf = &buf[..n];
+    if buf.len() < 64 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"AVI " {
+        return Vec::new();
+    }
+    let Some(pos) = buf.windows(4).position(|w| w == b"avih") else {
+        return Vec::new();
+    };
+    // `avih` header: 4-byte id, 4-byte chunk size, then microsecPerFrame(0), ..., width(32), height(36).
+    let d = pos + 8;
+    if d + 40 > buf.len() {
+        return Vec::new();
+    }
+    let us_per_frame = u32::from_le_bytes(buf[d..d + 4].try_into().unwrap_or([0; 4]));
+    let total_frames = u32::from_le_bytes(buf[d + 16..d + 20].try_into().unwrap_or([0; 4]));
+    let w = u32::from_le_bytes(buf[d + 32..d + 36].try_into().unwrap_or([0; 4]));
+    let h = u32::from_le_bytes(buf[d + 36..d + 40].try_into().unwrap_or([0; 4]));
+    let mut out = Vec::new();
+    if us_per_frame > 0 {
+        let fps = 1_000_000.0 / f64::from(us_per_frame);
+        out.push(fact("Frame rate", format!("{fps:.2} fps")));
+        if total_frames > 0 {
+            out.push(fact("Length", duration(f64::from(total_frames) / fps)));
+        }
+    }
+    if w > 0 && h > 0 {
+        out.push(fact("Frame size", format!("{w} × {h}")));
+    }
+    out
+}
+
+/// Reads video pixel dimensions (`PixelWidth` 0xB0, `PixelHeight` 0xBA) from a Matroska/WebM header.
+fn mkv_facts(path: &Path) -> Vec<Option<Fact>> {
+    let Ok(mut file) = File::open(path) else { return Vec::new() };
+    let mut buf = vec![0u8; 64 * 1024];
+    let n = file.read(&mut buf).unwrap_or(0);
+    let buf = &buf[..n];
+    // EBML header magic 0x1A 0x45 0xDF 0xA3
+    if buf.len() < 32 || buf[0..4] != [0x1A, 0x45, 0xDF, 0xA3] {
+        return Vec::new();
+    }
+    fn read_ebml_uint_tag(buf: &[u8], tag: u8) -> Option<u32> {
+        // Tracks Video element (`0xE0`): child uint elements `tag` followed by EBML VINT length (0x81..0x84).
+        let video_pos = buf.windows(2).position(|w| w[0] == 0xE0 && (w[1] & 0x80) != 0)?;
+        let search = &buf[video_pos..buf.len().min(video_pos + 128)];
+        for i in 0..search.len().saturating_sub(2) {
+            if search[i] == tag {
+                let sz = search[i + 1];
+                if (0x81..=0x84).contains(&sz) {
+                    let len = (sz & 0x7f) as usize;
+                    if i + 2 + len <= search.len() {
+                        let mut val = 0u32;
+                        for &b in &search[i + 2..i + 2 + len] {
+                            val = (val << 8) | u32::from(b);
+                        }
+                        if val > 0 && val <= 32768 {
+                            return Some(val);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+    match (read_ebml_uint_tag(buf, 0xB0), read_ebml_uint_tag(buf, 0xBA)) {
+        (Some(w), Some(h)) => vec![fact("Frame size", format!("{w} × {h}"))],
+        _ => Vec::new(),
+    }
 }
 
 /// 3725 s -> "1:02:05", 75 s -> "1:15", 0 -> nothing.
@@ -325,5 +427,72 @@ mod tests {
         assert_eq!(get("Frame size").as_deref(), Some("320 × 240"));
         assert_eq!(get("Frame rate").as_deref(), Some("25.00 fps"));
         assert_eq!(get("Length").as_deref(), Some("0:02"));
+    }
+
+    #[test]
+    fn dedupe_facts_collapses_duplicate_label_value_pairs() {
+        let out = dedupe_facts([
+            fact("Length", "4:43"),
+            fact("Audio codec", "aac"),
+            fact("Audio codec", "aac"),
+            fact("Audio codec", "aac"),
+            fact("Audio codec", "opus"),
+        ]);
+        assert_eq!(
+            out,
+            vec![
+                Fact { label: "Length".into(), value: "4:43".into() },
+                Fact { label: "Audio codec".into(), value: "aac".into() },
+                Fact { label: "Audio codec".into(), value: "opus".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_track_mp4_reports_single_audio_codec_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("multi-audio.mp4");
+        if !ffmpeg(&[
+            "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+            "-f", "lavfi", "-i", "sine=frequency=880:duration=1",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            path.to_str().unwrap(),
+        ]) {
+            eprintln!("ffmpeg not available; skipping");
+            return;
+        }
+        let facts = read(&path);
+        let audio_rows: Vec<&Fact> = facts.iter().filter(|f| f.label == "Audio codec").collect();
+        assert_eq!(audio_rows.len(), 1, "expected 1 Audio codec row, got {audio_rows:?}");
+        assert_eq!(audio_rows[0].value, "aac");
+    }
+
+    #[test]
+    fn avi_and_mkv_frame_size_headers_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let avi_path = tmp.path().join("clip.avi");
+        let mut avi = vec![0u8; 128];
+        avi[0..4].copy_from_slice(b"RIFF");
+        avi[8..12].copy_from_slice(b"AVI ");
+        avi[16..20].copy_from_slice(b"avih");
+        avi[24..28].copy_from_slice(&40000u32.to_le_bytes()); // 25.00 fps
+        avi[40..44].copy_from_slice(&50u32.to_le_bytes()); // 50 frames -> 2s
+        avi[56..60].copy_from_slice(&1280u32.to_le_bytes());
+        avi[60..64].copy_from_slice(&720u32.to_le_bytes());
+        std::fs::write(&avi_path, avi).unwrap();
+        let af = read(&avi_path);
+        assert_eq!(af.iter().find(|f| f.label == "Frame size").map(|f| f.value.as_str()), Some("1280 × 720"));
+        assert_eq!(af.iter().find(|f| f.label == "Frame rate").map(|f| f.value.as_str()), Some("25.00 fps"));
+
+        let mkv_path = tmp.path().join("clip.mkv");
+        let mut mkv = vec![0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01];
+        mkv.resize(40, 0);
+        // Video element 0xE0 size 0x8A containing PixelWidth (1920) & PixelHeight (1080)
+        mkv.extend_from_slice(&[0xE0, 0x8A, 0xB0, 0x82, 0x07, 0x80, 0xBA, 0x82, 0x04, 0x38]);
+        std::fs::write(&mkv_path, mkv).unwrap();
+        let mf = read(&mkv_path);
+        assert_eq!(mf.iter().find(|f| f.label == "Frame size").map(|f| f.value.as_str()), Some("1920 × 1080"));
     }
 }

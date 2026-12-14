@@ -196,7 +196,7 @@ pub fn default_route_interface(table: &str) -> Option<String> {
             continue;
         }
         let metric: u32 = f[6].parse().unwrap_or(u32::MAX);
-        if best.as_ref().map_or(true, |(m, _)| metric < *m) {
+        if best.as_ref().is_none_or(|(m, _)| metric < *m) {
             best = Some((metric, f[0].to_string()));
         }
     }

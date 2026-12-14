@@ -670,7 +670,7 @@ pub fn collect() -> SystemReport {
             _ => merged.push(p),
         }
     }
-    merged.sort_by(|a, b| b.memory.cmp(&a.memory));
+    merged.sort_by_key(|p| std::cmp::Reverse(p.memory));
     merged.truncate(8);
     report.software.biggest = merged;
 
@@ -755,7 +755,7 @@ fn platform_details(report: &mut SystemReport) {
         report.gpus = out
             .lines()
             .filter(|l| l.contains("VGA compatible") || l.contains("3D controller") || l.contains("Display controller"))
-            .filter_map(|l| l.splitn(3, ": ").nth(1).map(|s| s.trim().to_string()))
+            .filter_map(|l| l.split(": ").nth(1).map(|s| s.trim().to_string()))
             .collect();
     }
 

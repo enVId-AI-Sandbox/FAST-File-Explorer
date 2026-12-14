@@ -1,6 +1,9 @@
 // Numbers shown beside a running disk-usage scan: how fast files are being
 // found, how fast it is expected to go, how big the whole thing may be.
 
+import type { AnalysisProgress } from "../api";
+import { formatCount } from "./format";
+
 export interface ScanSample {
   /** Seconds since the scan started. */
   t: number;
@@ -65,4 +68,29 @@ export function sparkPath(values: number[], width: number, height: number, ceili
 export function pushLimited<T>(list: T[], item: T, n: number): T[] {
   const next = [...list, item];
   return next.length > n ? next.slice(next.length - n) : next;
+}
+
+export interface RemainingEstimate {
+  expected: number;
+  remaining: number;
+  pct: number;
+  source: NonNullable<AnalysisProgress["estimateSource"]>;
+  label: string;
+}
+
+/** Format expected total & remaining count from backend `AnalysisProgress` signals. */
+export function remainingSummary(
+  p: Pick<AnalysisProgress, "entries" | "files" | "expectedTotal" | "remainingEst" | "estimateSource"> | null | undefined,
+): RemainingEstimate | null {
+  if (!p) return null;
+  const expected = p.expectedTotal ?? null;
+  const remaining = p.remainingEst ?? null;
+  const source = p.estimateSource ?? null;
+  if (expected == null || remaining == null || !source || expected <= 0) return null;
+  const unit = source === "index" || source === "inodes" ? "items" : "files";
+  const seen = source === "index" || source === "inodes" ? p.entries : (p.files ?? p.entries);
+  const pct = Math.max(0, Math.min(100, Math.round((seen / Math.max(1, expected)) * 100)));
+  const clampedRemaining = Math.max(0, Math.round(remaining));
+  const label = `~${formatCount(clampedRemaining)} ${unit} left (of ~${formatCount(expected)})`;
+  return { expected, remaining: clampedRemaining, pct, source, label };
 }

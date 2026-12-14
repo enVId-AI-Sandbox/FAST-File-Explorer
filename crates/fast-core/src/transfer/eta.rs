@@ -621,7 +621,7 @@ mod live_tests {
     #[test]
     fn jitter_does_not_make_the_number_jump() {
         // Speed wobbles +-40% every second; the estimate stays within 10% of the truth.
-        let v = run(300.0, |t| (1.0 + 0.4 * (t * 6.283).sin()) / 300.0, None);
+        let v = run(300.0, |t| (1.0 + 0.4 * (t * std::f64::consts::TAU).sin()) / 300.0, None);
         for (t, est) in v.iter().filter(|p| p.0 > 15.0 && p.0 < 250.0) {
             assert!((est - 300.0).abs() / 300.0 < 0.10, "at {t}s: {est}");
         }

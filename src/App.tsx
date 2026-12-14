@@ -4,7 +4,7 @@ import { dropThumbCache, trimThumbCache } from "./components/Thumb";
 import { clearFolderFillCache, trimFolderFillCache } from "./util/folderFill";
 import { forgetSniffed, trimSniffed } from "./util/sniffCache";
 import { clearOpenerCache, trimOpenerCache } from "./util/opener";
-import { Suspense, lazy, useEffect, useState, useSyncExternalStore } from "react";
+import { Component, Suspense, lazy, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { adoptJobs, api, on } from "./api";
 import { adv } from "./settings/advanced";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -234,6 +234,10 @@ function AppInner() {
       startUnloader({
         settings: () => useStore.getState().settings,
         mobile: () => isMobileOs(useStore.getState().info?.os),
+        onBattery: () => {
+          const st = useStore.getState();
+          return Boolean(st.settings?.performance.reduceOnBattery && (st.budget?.tier === "saver" || (st.budget?.intensity ?? 50) <= 35));
+        },
         before: () => {
           rememberScrolls();
           keepSelection(useStore.getState().selection);
@@ -313,19 +317,26 @@ function AppInner() {
     s.init().catch((e) => setFatal(String(e)));
     const firstLink = whenIdle(() => useStore.getState().refreshLink(), 1500);
     // A cable plugged in or Wi-Fi taking over changes what thumbnails of network shares do in automatic mode.
+    const onNetChange = () => {
+      if (!document.hidden && !isSuspended()) useStore.getState().refreshLink();
+    };
+    window.addEventListener("online", onNetChange);
+    window.addEventListener("offline", onNetChange);
+    const navConn = (navigator as Navigator & { connection?: { addEventListener?: (type: string, fn: () => void) => void; removeEventListener?: (type: string, fn: () => void) => void } }).connection;
+    navConn?.addEventListener?.("change", onNetChange);
     let linkTick = 0;
     const linkTimer = setInterval(() => {
       if (document.hidden || isSuspended()) return;
       const intensity = useStore.getState().budget?.intensity ?? 50;
       if (intensity <= 20 && linkTick++ % 3 !== 0) return;
       useStore.getState().refreshLink();
-    }, 10_000);
+    }, 30_000);
     const subscriptions = [
       on("transfer-progress", (p) => useStore.getState().onProgress(p)),
       on("delete-progress", (p) => useStore.getState().onDeleteProgress(p)),
       on("job-adopted", (ids) => adoptJobs(ids)),
       on("job-finished", onJobFinished),
-      on("fs-changed", (dirs) => useStore.getState().bumpDirs(dirs)),
+      on("fs-changed", (dirs) => useStore.getState().bumpDirs(dirs, { refresh: true })),
       on("fs-activity", ({ dirs, files }) => noteFsActivity(dirs, files)),
       on("dir-updated", (l) => useStore.getState().applyDirUpdate(l)),
       on("index-status", (indexStatus) => useStore.setState({ indexStatus })),
@@ -421,6 +432,9 @@ function AppInner() {
     return () => {
       firstLink();
       clearInterval(linkTimer);
+      window.removeEventListener("online", onNetChange);
+      window.removeEventListener("offline", onNetChange);
+      navConn?.removeEventListener?.("change", onNetChange);
       subscriptions.forEach((p) => void p.then((off) => off()));
     };
   }, []);
@@ -628,8 +642,9 @@ function AppInner() {
 
   const loc = parseLocation(location);
   const winChrome = isWindowsChrome(chrome);
+  const hideSingleTab = !winChrome && chrome !== "simplified";
   // A hidden tab strip (Finder and GNOME show it only with two or more tabs) cannot own the window buttons.
-  const topFirst = panelsAt(layout, "top").filter((id) => !(id === "tabs" && !winChrome && tabCount < 2))[0];
+  const topFirst = panelsAt(layout, "top").filter((id) => !(id === "tabs" && hideSingleTab && tabCount < 2))[0];
   const tabsOwnWindowButtons = topFirst === "tabs";
   // The Finder-like and GNOME-like windows put the window buttons in the header row.
   const headerOwnsControls = !winChrome && topFirst === "address" && !layout.address.collapsed;
@@ -639,13 +654,15 @@ function AppInner() {
     switch (id) {
       case "tabs":
         // Finder and GNOME Files show the tab strip only once there is more than one tab.
-        if (!winChrome && tabCount < 2) return null;
+        if (hideSingleTab && tabCount < 2) return null;
         return <TabBar controls={tabsOwnWindowButtons && dock === "top"} vertical={vertical} />;
       case "address":
-        if (chrome === "macos")
+        if (chrome === "macos" || chrome === "mac-glass")
           return <Toolbar parts={["nav", "title", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "share", "more"]} iconOnly />} />;
         if (chrome === "linux")
           return <Toolbar parts={["nav", "address", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "more"]} iconOnly />} />;
+        if (chrome === "simplified")
+          return <Toolbar parts={["nav", "address"]} controls={headerOwnsControls} />;
         return <Toolbar />;
       case "commands":
         return <CommandBar vertical={vertical} onFilter={setFilterAnchor} />;
@@ -680,8 +697,15 @@ function AppInner() {
             <SplitArea
               folder={loc.kind === "folder" ? loc.path : plainFolder(location)}
               allowed={loc.kind !== "folder" || (!isRemote(loc.path) && !isArchiveLoc(loc.path))}
-              main={
-                <>
+                main={
+                <ViewErrorBoundary
+                  resetKey={`${location}|${adv<boolean>(settings, "view.miller") ? "m" : "s"}`}
+                  onReset={() =>
+                    useStore.getState().updateSettings((s) => {
+                      s.advanced = { ...(s.advanced ?? {}), ["view.miller"]: false };
+                    })
+                  }
+                >
                   {loc.kind === "home" && <HomeView />}
                   {loc.kind === "thispc" && <DrivesView />}
                   {loc.kind === "trash" && <Part><TrashView /></Part>}
@@ -689,12 +713,12 @@ function AppInner() {
                   {loc.kind === "analyze" && <Part><AnalyzerView path={loc.path} /></Part>}
                   {loc.kind === "clear" && <Part><SmartClearView drive={loc.drive} /></Part>}
                   {loc.kind === "folder" && (adv<boolean>(settings, "view.miller") ? <MillerColumns path={loc.path} /> : <FileView path={loc.path} />)}
-                </>
+                </ViewErrorBoundary>
               }
             />
             {loc.kind === "folder" && <CommandLine />}
             {/* Finder shows the path of the folder along the bottom, under the item count. */}
-            {chrome === "macos" && loc.kind === "folder" && <Toolbar parts={["address"]} />}
+            {(chrome === "macos" || chrome === "mac-glass") && loc.kind === "folder" && <Toolbar parts={["address"]} />}
           </div>
           )
         }
@@ -961,6 +985,38 @@ async function toggleFullscreen() {
     await w.setFullscreen(!(await w.isFullscreen()));
   } catch {
     /* no window to change (the browser preview, a phone) */
+  }
+}
+
+class ViewErrorBoundary extends Component<{ children: ReactNode; resetKey: string; onReset?: () => void }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="empty-state" data-error>
+          <strong>View failed to render</strong>
+          <span>{this.state.error.message}</span>
+          <button
+            className="primary"
+            onClick={() => {
+              this.props.onReset?.();
+              this.setState({ error: null });
+            }}
+          >
+            Reload view
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
   }
 }
 

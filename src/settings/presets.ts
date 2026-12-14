@@ -308,34 +308,34 @@ const MOBILE_LEVELS: Level[] = [
     minRamGb: 3, minCores: 4, cpu: 10, memory: 2,
   },
   {
-    id: "m-balanced", name: "Balanced", threads: 2, cacheMb: 32, index: false, allDrives: false, listings: true, prefetch: false,
-    thumbs: true, thumbPx: 64, overscan: 4, folderSizes: false, sizeCache: true, thumbDiskMb: 48, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 45, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 48, bgReadLimitKb: 8192,
-    description: "Two threads and a 32 MB cache. Thumbnails are kept on storage so picture folders open quickly. Folder sizes are shown only where they were measured before.",
+    id: "m-balanced", name: "Balanced", threads: 1, cacheMb: 24, index: false, allDrives: false, listings: true, prefetch: false,
+    thumbs: true, thumbPx: 48, overscan: 3, folderSizes: false, sizeCache: true, thumbDiskMb: 24, keepUsage: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 55, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 40, bgReadLimitKb: 4096,
+    description: "One thread and a lean 24 MB cache. Thumbnails are kept on storage at battery-friendly resolution; no background folder sizing or indexing.",
     recommendedFor: "Phones with 4 GB of memory: most budget phones of the last few years.",
     minRamGb: 4, minCores: 6, cpu: 15, memory: 3,
   },
   {
-    id: "m-smooth", name: "Smooth", threads: 2, cacheMb: 64, index: false, allDrives: false, listings: true, prefetch: false,
-    thumbs: true, thumbPx: 96, overscan: 6, folderSizes: true, sizeCache: true, thumbDiskMb: 96, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 30, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 64, bgReadLimitKb: 16384,
-    description: "Sharper thumbnails and folder sizes measured in the background, still on two threads. No search index, so nothing runs while the app is idle.",
+    id: "m-smooth", name: "Smooth", threads: 1, cacheMb: 40, index: false, allDrives: false, listings: true, prefetch: false,
+    thumbs: true, thumbPx: 64, overscan: 5, folderSizes: false, sizeCache: true, thumbDiskMb: 48, keepUsage: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 40, thumbQuality: "draft", prewarmImages: "auto", maxImageMb: 48, bgReadLimitKb: 8192,
+    description: "Crisper thumbnails on one thread with strict battery caps and zero background search indexing.",
     recommendedFor: "Phones with 6 GB of memory: mid-range phones and most tablets.",
     minRamGb: 6, minCores: 8, cpu: 20, memory: 4,
   },
   {
-    id: "m-fast", name: "Fast", threads: 3, cacheMb: 96, index: true, allDrives: false, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 128, overscan: 8, folderSizes: true, sizeCache: true, thumbDiskMb: 160, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 18, thumbQuality: "normal", prewarmImages: "on", maxImageMb: 64,
-    description: "Search becomes instant: built-in storage is indexed in the background on three threads, and folders you are likely to open next are prepared early.",
+    id: "m-fast", name: "Fast", threads: 2, cacheMb: 64, index: true, allDrives: false, listings: true, prefetch: true,
+    thumbs: true, thumbPx: 96, overscan: 6, folderSizes: true, sizeCache: true, thumbDiskMb: 96, keepUsage: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 30, thumbQuality: "normal", prewarmImages: "auto", maxImageMb: 64, bgReadLimitKb: 12288,
+    description: "Search becomes instant: built-in storage is indexed gently on two threads while staying conservative on phone battery.",
     recommendedFor: "Phones with 8 GB of memory: flagship phones of the last few years and good tablets.",
     minRamGb: 8, minCores: 8, cpu: 25, memory: 5,
   },
   {
-    id: "m-max", name: "Maximum", threads: 4, cacheMb: 160, index: true, allDrives: true, listings: true, prefetch: true,
-    thumbs: true, thumbPx: 160, overscan: 10, folderSizes: true, sizeCache: true, thumbDiskMb: 256, keepUsage: true,
-    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 10, thumbQuality: "normal", prewarmImages: "on", maxImageMb: 96,
-    description: "The most a phone should give one app: four threads, a 160 MB cache, large thumbnails and an index of the memory card as well. It still slows down on battery and gives memory back in the background.",
+    id: "m-max", name: "Maximum", threads: 2, cacheMb: 96, index: true, allDrives: false, listings: true, prefetch: true,
+    thumbs: true, thumbPx: 128, overscan: 8, folderSizes: true, sizeCache: true, thumbDiskMb: 160, keepUsage: true,
+    keepHardware: true, batterySaver: true, compactIdle: true, thumbMs: 24, thumbQuality: "normal", prewarmImages: "auto", maxImageMb: 80, bgReadLimitKb: 16384,
+    description: "The strongest mobile tier: two threads and a 96 MB cache with aggressive battery throttling and idle memory compaction.",
     recommendedFor: "Phones and tablets with 12 GB of memory or more: current flagships, foldables and large tablets.",
     minRamGb: 12, minCores: 8, cpu: 35, memory: 6,
   },
@@ -366,8 +366,8 @@ export function recommendPerf(totalRamMb: number, cpus: number, laptop: boolean)
   PERF_PRESETS.forEach((p, i) => {
     if (gb >= p.minRamGb && cpus >= p.minCores) best = i;
   });
-  // Machines on battery do better one step down, and a laptop never needs the top steps.
-  if (laptop) best = Math.min(Math.max(0, best - 1), PERF_PRESETS.findIndex((p) => p.id === "performance"));
+  // Battery-capable laptops step two tiers down and never default above Decent to protect battery life.
+  if (laptop) best = Math.min(Math.max(0, best - 2), PERF_PRESETS.findIndex((p) => p.id === "decent"));
   return PERF_PRESETS[best];
 }
 
@@ -378,6 +378,7 @@ export function recommendPerf(totalRamMb: number, cpus: number, laptop: boolean)
 export type Platform =
   | "windows"
   | "windows10"
+  | "win7"
   | "winxp"
   | "win95"
   | "mac-glass"
@@ -386,16 +387,18 @@ export type Platform =
   | "linux"
   | "kde"
   | "xfce"
+  | "simplified"
   | "google"
   | "samsung"
   | "apple";
 
-export type OsGroup = "windows" | "macos" | "linux" | "mobile";
+export type OsGroup = "windows" | "macos" | "linux" | "simple" | "mobile";
 
 export const OS_GROUPS: ReadonlyArray<{ id: Exclude<OsGroup, "mobile">; label: string }> = [
   { id: "windows", label: "Windows" },
   { id: "macos", label: "macOS" },
   { id: "linux", label: "Linux" },
+  { id: "simple", label: "Simple (Barebones)" },
 ];
 
 export interface UiPreset {
@@ -509,6 +512,37 @@ export const UI_PRESETS: UiPreset[] = [
       "appearance.style.folderColor": "classic",
       "appearance.style.font": "system",
       "appearance.showDetailsPane": false,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "windows",
+      keys: {},
+    },
+  },
+  {
+    id: "win7",
+    name: "Windows 7 Aero",
+    osGroup: "windows",
+    era: "classic",
+    description: "Translucent Aero Glass title bar with pill Back/Forward buttons, glossy command bar, Favorites/Computer/Network sidebar, and bottom Details pane.",
+    recommendedFor: "Fans of classic Windows 7 Aero clarity and depth.",
+    themes: { dark: "win7-dark", light: "win7-light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": {
+        ...layoutOf("modern"),
+        details: { ...layoutOf("modern").details, dock: "bottom" },
+      },
+      "advanced.ui.chrome": "win7",
+      "advanced.ui.animations": true,
+      "advanced.ui.statusBar": true,
+      "advanced.ui.iconSize": 18,
+      "appearance.density": "compact",
+      "appearance.style.icons": "fluent",
+      "appearance.style.radius": 4,
+      "appearance.style.menu": "glass",
+      "appearance.style.folderColor": "classic",
+      "appearance.style.font": "system",
+      "appearance.showDetailsPane": true,
       "advanced.ui.windowControlsSide": "right",
       "advanced.files.singleClickOpen": false,
       "advanced.files.sizeUnits": "windows",
@@ -761,6 +795,34 @@ export const UI_PRESETS: UiPreset[] = [
       "advanced.files.singleClickOpen": false,
       "advanced.files.sizeUnits": "decimal",
       keys: LINUX_KEYS,
+    },
+  },
+  {
+    id: "simplified",
+    name: "Simplified",
+    osGroup: "simple",
+    description: "Barebones, calm layout separate from any OS: tabs, the directory bar, a clean left navigation bar (Home, Folders, Drives), and a streamlined content viewer.",
+    recommendedFor: "Newcomers or anyone who wants only the essentials on screen.",
+    themes: { dark: "dark", light: "light" },
+    start: { "appearance.viewLevel": 0 },
+    patch: {
+      "appearance.layout": layoutOf("simplified"),
+      "advanced.ui.chrome": "simplified",
+      "advanced.ui.animations": true,
+      "advanced.ui.statusBar": false,
+      "advanced.ui.iconSize": 16,
+      "appearance.density": "comfortable",
+      "appearance.style.icons": "fluent",
+      "appearance.style.radius": 8,
+      "appearance.style.menu": "solid",
+      "appearance.style.folderColor": "classic",
+      "appearance.style.font": "ui",
+      "appearance.showDetailsPane": false,
+      "appearance.showFrequent": false,
+      "advanced.ui.windowControlsSide": "right",
+      "advanced.files.singleClickOpen": false,
+      "advanced.files.sizeUnits": "decimal",
+      keys: {},
     },
   },
   // ---- Phones and tablets. The phone layout has no docks or window buttons, so these

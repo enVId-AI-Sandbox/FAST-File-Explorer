@@ -36,7 +36,7 @@ pub(super) fn connect(server: &Server) -> Result<Box<dyn Session>> {
     let user = if server.user.is_empty() { "anonymous" } else { server.user.as_str() };
     let password = if server.password.is_empty() && server.user.is_empty() { "anonymous@" } else { server.password.as_str() };
     stream.login(user, password).map_err(|e| fail(format!("The server did not accept the login: {e}")))?;
-    stream.transfer_type(FileType::Binary).map_err(|e| fail(e))?;
+    stream.transfer_type(FileType::Binary).map_err(fail)?;
     Ok(Box::new(Ftp { stream }))
 }
 
@@ -219,7 +219,7 @@ impl Session for Ftp {
         let mut total = 0u64;
         let result: Result<()> = (|| loop {
             ctl.check()?;
-            let n = std::io::Read::read(&mut data, &mut buf).map_err(|e| fail(e))?;
+            let n = std::io::Read::read(&mut data, &mut buf).map_err(fail)?;
             if n == 0 {
                 return Ok(());
             }

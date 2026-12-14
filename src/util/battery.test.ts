@@ -7,8 +7,9 @@ describe("device thumbnails & battery warnings", () => {
     expect(isDevicePath("MTP://abc/")).toBe(true);
     expect(isDevicePath("sftp://h/x")).toBe(false);
   });
-  it("pauses only on battery below 20%", () => {
+  it("pauses on battery below 30%", () => {
     expect(isLowBattery({ charging: false, level: 0.1 })).toBe(true);
+    expect(isLowBattery({ charging: false, level: 0.25 })).toBe(true);
     expect(isLowBattery({ charging: true, level: 0.1 })).toBe(false);
     expect(isLowBattery({ charging: false, level: 0.5 })).toBe(false);
     expect(isLowBattery(null)).toBe(false);

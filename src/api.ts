@@ -321,8 +321,12 @@ export interface AnalysisResult {
 export interface AnalysisProgress {
   path: string;
   entries: number;
+  files?: number;
   bytes: number;
   elapsedSecs: number;
+  expectedTotal?: number | null;
+  remainingEst?: number | null;
+  estimateSource?: "index" | "snapshot" | "inodes" | "bytesRatio" | null;
   /** How busy the drive is; absent when the live graph is off. */
   activity?: { readBps: number; writeBps: number } | null;
 }
@@ -441,6 +445,14 @@ export interface Progress {
   conflict?: ConflictInfo | null;
   display: "bytes" | "files" | "mixed";
   overheadShare: number;
+  dataSecs?: number;
+  metaSecs?: number;
+  metaBreakdown?: {
+    dirsSecs: number;
+    openCloseSecs: number;
+    attrsSecs: number;
+  };
+  timeSplitMeasured?: boolean;
   current: string;
   errors: TransferError[];
   errorCount: number;

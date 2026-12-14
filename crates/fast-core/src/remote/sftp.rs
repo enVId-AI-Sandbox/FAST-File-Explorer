@@ -109,6 +109,7 @@ pub(super) fn connect_handle(server: &Server, known_hosts: &Path) -> Result<(Run
     Ok((rt, handle))
 }
 
+#[allow(clippy::result_large_err)]
 pub(super) fn try_from_handle(rt: Runtime, handle: Handle<Client>) -> std::result::Result<Box<dyn Session>, (Runtime, Handle<Client>, CoreError)> {
     let opened = rt.block_on(async {
         let channel = handle.channel_open_session().await.map_err(fail)?;

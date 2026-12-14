@@ -603,7 +603,7 @@ fn start_download(app: &AppHandle, st: &Shared, latest: Latest) -> CmdResult<u64
         })
     {
         st.deletes.lock().remove(&id);
-        crate::commands::release_job(&st, id);
+        crate::commands::release_job(st, id);
         BUSY.store(false, Ordering::SeqCst);
         return Err(e.to_string());
     }

@@ -20,16 +20,20 @@ export const UNLOAD_KEY = "perf.uiUnload";
  * mounted for immediate return while still trimming stale background caches ("minimal"), whereas smaller caches unload
  * everything non-essential much sooner ("aggressive"). Phones are at least "light".
  */
-export function autoLevel(settings: Settings | null | undefined, mobile = false): UnloadLevel {
+export function autoLevel(settings: Settings | null | undefined, mobile = false, onBattery = false): UnloadLevel {
   const mb = settings?.performance.maxCacheMb ?? 256;
   let level: UnloadLevel = mb === 0 || mb >= 2048 ? "minimal" : mb >= 768 ? "light" : mb >= 128 ? "balanced" : "aggressive";
   if (mobile && level === "minimal") level = "light";
+  if (onBattery) {
+    if (mb > 0 && mb <= 256) level = "aggressive";
+    else if (level === "minimal" || level === "light") level = "balanced";
+  }
   return level;
 }
 
-export function unloadLevelOf(settings: Settings | null | undefined, mobile = false): UnloadLevel {
+export function unloadLevelOf(settings: Settings | null | undefined, mobile = false, onBattery = false): UnloadLevel {
   const chosen = adv<string>(settings, UNLOAD_KEY);
-  return (UNLOAD_LEVELS as string[]).includes(chosen) ? (chosen as UnloadLevel) : autoLevel(settings, mobile);
+  return (UNLOAD_LEVELS as string[]).includes(chosen) ? (chosen as UnloadLevel) : autoLevel(settings, mobile, onBattery);
 }
 
 export interface UnloadPlan {
@@ -130,6 +134,7 @@ export interface UnloaderHooks {
   /** Current settings (read when the timer is set, so a change applies the next time). */
   settings: () => Settings | null | undefined;
   mobile: () => boolean;
+  onBattery?: () => boolean;
   /** Called just before the interface comes down (to remember scroll positions) and after it is back. */
   before?: () => void;
   after?: () => void;
@@ -166,7 +171,7 @@ export function startUnloader(hooks: UnloaderHooks, doc: Document = document): (
       restoreNow();
       return;
     }
-    const plan = planFor(unloadLevelOf(hooks.settings(), hooks.mobile()));
+    const plan = planFor(unloadLevelOf(hooks.settings(), hooks.mobile(), hooks.onBattery?.() ?? false));
     if (plan.afterMs === null) return;
     timer = setTimeout(() => {
       timer = undefined;

@@ -12,9 +12,12 @@ const MAX_BOOT_ENTRIES = 350;
 
 const cache = new Map<string, Listing>();
 
+function normInstantPath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() || path;
+}
+
 export function instantDirKey(path: string, showHidden: boolean): string {
-  const norm = path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() || path;
-  return `${norm}\x00${showHidden ? "1" : "0"}`;
+  return `${normInstantPath(path)}\x00${showHidden ? "1" : "0"}`;
 }
 
 export function setInstantListingCap(cap: number): void {
@@ -49,10 +52,77 @@ export function putInstantListingsBatch(listings: Listing[], showHidden: boolean
   }
 }
 
+export function patchInstantListing(path: string, transform: (listing: Listing) => Listing): boolean {
+  const norm = normInstantPath(path);
+  let changed = false;
+  for (const suffix of ["\x000", "\x001"] as const) {
+    const k = `${norm}${suffix}`;
+    const existing = cache.get(k);
+    if (!existing) continue;
+    const updated = transform(existing);
+    if (updated !== existing) {
+      cache.set(k, updated);
+      changed = true;
+    }
+  }
+  try {
+    const raw = localStorage.getItem(BOOT_LISTING_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { showHidden?: boolean; listing?: Listing };
+      if (parsed?.listing?.path && normInstantPath(parsed.listing.path) === norm) {
+        const updated = transform(parsed.listing);
+        if (updated !== parsed.listing) {
+          localStorage.setItem(BOOT_LISTING_KEY, JSON.stringify({ ...parsed, listing: updated }));
+          changed = true;
+        }
+      }
+    }
+  } catch {
+    /* ignore storage quota / test env without localStorage */
+  }
+  return changed;
+}
+
 export function evictInstantListing(path: string): void {
-  const norm = path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() || path;
+  const norm = normInstantPath(path);
   cache.delete(`${norm}\x000`);
   cache.delete(`${norm}\x001`);
+  try {
+    const raw = localStorage.getItem(BOOT_LISTING_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { listing?: Listing };
+      if (parsed?.listing?.path && normInstantPath(parsed.listing.path) === norm) {
+        localStorage.removeItem(BOOT_LISTING_KEY);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Evict `path` and every cached descendant directory when subtrees are deleted or moved away. */
+export function evictInstantSubtrees(paths: string[]): void {
+  if (!paths.length) return;
+  const norms = paths.map(normInstantPath).filter(Boolean);
+  if (!norms.length) return;
+  const matchesTarget = (dirNorm: string) =>
+    norms.some((n) => dirNorm === n || dirNorm.startsWith(n.endsWith("/") ? n : `${n}/`));
+  for (const k of [...cache.keys()]) {
+    const sep = k.indexOf("\x00");
+    const dirNorm = sep >= 0 ? k.slice(0, sep) : k;
+    if (matchesTarget(dirNorm)) cache.delete(k);
+  }
+  try {
+    const raw = localStorage.getItem(BOOT_LISTING_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { listing?: Listing };
+      if (parsed?.listing?.path && matchesTarget(normInstantPath(parsed.listing.path))) {
+        localStorage.removeItem(BOOT_LISTING_KEY);
+      }
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 export function trimInstantListingCache(keep: number): void {

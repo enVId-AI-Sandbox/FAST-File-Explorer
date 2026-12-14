@@ -412,6 +412,30 @@
 }
 
 /* ---- Classic & modern OS desktop themes (Windows XP/95, Liquid Glass, Classic Mac, KDE Breeze, XFCE) ---- */
+:root[data-theme="win7-light"] {
+  color-scheme: light;
+  --bg: #e9f1f9; --surface: #ffffff; --surface-raised: #f3f7fc;
+  --surface-hover: rgba(19, 107, 184, 0.08); --surface-active: rgba(19, 107, 184, 0.14);
+  --border: #b6cbe0; --border-strong: #87a6c7;
+  --text: #0e1520; --text-muted: #475a70;
+  --accent: #136bb8; --accent-text: #ffffff;
+  --selection: color-mix(in srgb, #3399ff 24%, transparent); --selection-border: #2684e0;
+  --shadow: 0 8px 24px rgba(15, 40, 75, 0.18);
+  --icon-folder: #f2be35; --icon-file: #5c7088; --icon-page: #f3f7fc;
+  --treemap-text: #ffffff; --danger: #c42b1c;
+}
+:root[data-theme="win7-dark"] {
+  color-scheme: dark;
+  --bg: #141e2b; --surface: #1b2736; --surface-raised: #233346;
+  --surface-hover: rgba(120, 190, 255, 0.1); --surface-active: rgba(120, 190, 255, 0.18);
+  --border: rgba(145, 190, 235, 0.2); --border-strong: rgba(145, 190, 235, 0.36);
+  --text: #f2f7fc; --text-muted: #9cb1c9;
+  --accent: #52b2ff; --accent-text: #031526;
+  --selection: color-mix(in srgb, #52b2ff 26%, transparent); --selection-border: #52b2ff;
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  --icon-folder: #f5c84c; --icon-file: #96adc7; --icon-page: #233346;
+  --treemap-text: #ffffff;
+}
 :root[data-theme="winxp-light"] {
   color-scheme: light;
   --bg: #ece9d8; --surface: #ffffff; --surface-raised: #f7f4eb;

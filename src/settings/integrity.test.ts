@@ -18,6 +18,9 @@ describe("global settings and keyboard schema integrity", () => {
     }
     expect(adv<boolean>(null, "search.centeredModal")).toBe(false);
     expect(adv<boolean>(null, "ui.autoSave")).toBe(true);
+    expect(adv<number>(null, "notify.seconds")).toBe(3);
+    expect(adv<number>(null, "notify.maxPopups")).toBe(2);
+    expect(adv<boolean>(null, "notify.showBadge")).toBe(true);
   });
 
   it("contains unique KEY_COMMANDS ids mapped to declared KEY_GROUPS", () => {

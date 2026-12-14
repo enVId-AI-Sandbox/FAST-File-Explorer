@@ -633,7 +633,7 @@ fn pdf_string(data: &[u8], key: &[u8]) -> Option<String> {
         _ => return None,
     }
     let text = if raw.starts_with(b"\xFE\xFF") {
-        let units: Vec<u16> = raw[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         String::from_utf16_lossy(&units)
     } else if raw.starts_with(b"\xEF\xBB\xBF") {
         String::from_utf8_lossy(&raw[3..]).into_owned()
@@ -913,7 +913,9 @@ mod tests {
         Box::new(move |x: &str| k.iter().any(|y| y == x))
     }
 
-    fn run(f: fn(&Path, &dyn Fn(&str) -> bool, &mut Out), path: &Path, k: &[&str]) -> Out {
+    type ProbeFn = fn(&Path, &dyn Fn(&str) -> bool, &mut Out);
+
+    fn run(f: ProbeFn, path: &Path, k: &[&str]) -> Out {
         let mut out = Out::new();
         f(path, &*keys(k), &mut out);
         out

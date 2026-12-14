@@ -302,7 +302,7 @@ fn exif_thumb_and_orientation<R: std::io::Read + std::io::Seek>(reader: &mut R, 
     };
     let (start, end) = (off as usize, off.saturating_add(len) as usize);
     let buf = exif.buf();
-    if end <= start || end > buf.len() || len < 128 || len > 512 * 1024 {
+    if end <= start || end > buf.len() || !(128..=512 * 1024).contains(&len) {
         return (orient, None);
     }
     let slice = &buf[start..end];
@@ -592,14 +592,16 @@ mod render {
                 let mut bmp = BITMAP::default();
                 GetObjectW(hbmp.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bmp as *mut BITMAP as *mut _));
                 let (w, h) = (bmp.bmWidth.max(1), bmp.bmHeight.max(1));
-                let mut info = BITMAPINFO::default();
-                info.bmiHeader = BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h, // top-down rows
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
+                let mut info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h, // top-down rows
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
@@ -611,7 +613,7 @@ mod render {
                     return Err(CoreError::Invalid("could not read the preview".into()));
                 }
                 // Windows hands back BGRA; PNG wants RGBA.
-                for px4 in pixels.chunks_exact_mut(4) {
+                for px4 in pixels.as_chunks_mut::<4>().0 {
                     px4.swap(0, 2);
                 }
                 let img = image::RgbaImage::from_raw(w as u32, h as u32, pixels).ok_or_else(|| CoreError::Invalid("unexpected preview size".into()))?;

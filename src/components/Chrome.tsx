@@ -77,7 +77,7 @@ import { dropOnPanes, endHover, hoverPanes } from "../split/state";
 import { driveSlot } from "../util/customIcons";
 import { deviceSlot, deviceTarget, driveTarget, iconTarget, serverSlot } from "../util/iconTarget";
 import { SETTING as LAYOUT_KEY, isDefault as layoutIsDefault, moveNav, parseLayout, placed, serializeLayout, zoneOf, type NavId, type Zone } from "../util/sideLayout";
-import { driveMenuItems, networkMenuItems, serverMenuItems } from "./driveActions";
+import { driveMenuItems, mapNetworkDrive, networkMenuItems, serverMenuItems } from "./driveActions";
 import { SIDE_NAMES, useChrome } from "../util/chrome";
 import { toggleTerminalPanel, useTerminal } from "../terminal/state";
 import { fileToolsItems } from "./toolsOpen";
@@ -1254,16 +1254,17 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       },
     ]);
 
-  const viewMenu = (e: React.MouseEvent) =>
-    below(e, [
+  const viewMenu = (e: React.MouseEvent) => {
+    const millerOn = adv<boolean>(settings, "view.miller");
+    return below(e, [
       ...[...VIEW_LEVELS].reverse().map((name) => ({
         id: `view-${name}`,
         label: VIEW_NAMES[name],
-        checked: VIEW_LEVELS[level] === name,
+        checked: !millerOn && VIEW_LEVELS[level] === name,
         run: () => setViewLevel(VIEW_LEVELS.indexOf(name)),
       })),
       ...splitMenuItems(),
-      { id: "miller", label: "Miller columns", checked: adv<boolean>(settings, "view.miller"), run: () => updateSettings((s) => void (s.advanced["view.miller"] = !adv<boolean>(s, "view.miller"))) },
+      { id: "miller", label: "Miller columns", checked: millerOn, run: () => updateSettings((s) => void (s.advanced = { ...(s.advanced ?? {}), ["view.miller"]: !adv<boolean>(s, "view.miller") })) },
       { id: "choose-details", label: "Choose details…", run: () => useStore.setState({ chooseDetailsOpen: true }) },
       {
         id: "details-pane",
@@ -1281,6 +1282,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       },
       { id: "sidebar", label: "Navigation pane", checked: !settings.appearance.sidebarCollapsed, run: () => updateSettings((s) => void (s.appearance.sidebarCollapsed = !s.appearance.sidebarCollapsed)) },
     ]);
+  };
 
   const share = (e: React.MouseEvent) =>
     below(e, [
@@ -1591,7 +1593,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
                         name === "xl" ? "Extra large" : name[0].toUpperCase() + name.slice(1),
                         name === "details" || name === "list" ? "list" : "grid",
                         () => setViewLevel(VIEW_LEVELS.indexOf(name)),
-                        { on: VIEW_LEVELS[level] === name, title: VIEW_NAMES[name] },
+                        { on: !adv<boolean>(settings, "view.miller") && VIEW_LEVELS[level] === name, title: VIEW_NAMES[name] },
                       ),
                     )}
                   </>,
@@ -1610,7 +1612,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
                       "miller",
                       "Miller columns",
                       "split",
-                      () => updateSettings((s) => void (s.advanced["view.miller"] = !adv<boolean>(s, "view.miller"))),
+                      () => updateSettings((s) => void (s.advanced = { ...(s.advanced ?? {}), ["view.miller"]: !adv<boolean>(s, "view.miller") })),
                       { on: adv<boolean>(settings, "view.miller") },
                     )}
                   </>,
@@ -1838,6 +1840,11 @@ const MAX_WIDTH = SIDEBAR_LIMITS.max;
 /** The address a saved server opens at. */
 export const serverUrl = savedServerUrl;
 
+/** Sections kept in the navigation bar under the barebones Simplified view. */
+export function isSimplifiedSidebarSection(section: string): boolean {
+  return section === "pinned" || section === "drives";
+}
+
 export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
   const pins = useStore((s) => s.pins);
   const places = useStore((s) => s.places);
@@ -2029,12 +2036,13 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
   // ---- where the five fixed entries are shown ----
   const layout = parseLayout(settings?.advanced?.[LAYOUT_KEY]);
   const setAdv = (key: string, value: boolean | number | string) => updateSettings((st) => void (st.advanced = { ...st.advanced, [key]: value }));
-  const showRecents = adv<boolean>(settings, "recents.show");
-  const shownZones = new Set<Zone>(["top", ...(appearance.showFrequent ? ["frequent" as const] : []), ...(showRecents ? ["recents" as const] : []), ...(appearance.showPinned ? ["pinned" as const] : []), ...(appearance.showDrives ? ["drives" as const] : [])]);
+  const simplified = chrome === "simplified";
+  const showRecents = adv<boolean>(settings, "recents.show") && !simplified;
+  const shownZones = new Set<Zone>(["top", ...(appearance.showFrequent && !simplified ? ["frequent" as const] : []), ...(showRecents ? ["recents" as const] : []), ...(appearance.showPinned ? ["pinned" as const] : []), ...(appearance.showDrives ? ["drives" as const] : [])]);
   const hiddenNav = new Set<NavId>([
-    ...(adv<boolean>(settings, "sidebar.showTrash") ? [] : ["trash" as const]),
-    ...(adv<boolean>(settings, "sidebar.showAnalyze") ? [] : ["analyze" as const]),
-    ...(adv<boolean>(settings, "sidebar.showClear") ? [] : ["clear" as const]),
+    ...(!simplified && adv<boolean>(settings, "sidebar.showTrash") ? [] : ["trash" as const]),
+    ...(!simplified && adv<boolean>(settings, "sidebar.showAnalyze") ? [] : ["analyze" as const]),
+    ...(!simplified && adv<boolean>(settings, "sidebar.showClear") ? [] : ["clear" as const]),
   ]);
   const where = placed(layout, shownZones, hiddenNav);
   const move = (id: NavId, zone: Zone) => setAdv(LAYOUT_KEY, serializeLayout(moveNav(layout, id, zone)));
@@ -2292,7 +2300,9 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
         {navRows("top")}
       </div>
 
-      {sidebarOrder(settings).map((id) => (
+      {sidebarOrder(settings)
+        .filter((id) => !simplified || isSimplifiedSidebarSection(id))
+        .map((id) => (
         <Fragment key={id}>
           {blocks[id]}
           {/* The strip below a section: entries can be dropped here to sit between sections. */}
@@ -2302,6 +2312,7 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
         </Fragment>
       ))}
 
+      {!simplified && (
       <div className="side-group" key="servers">
         {collapsed ? <div className="side-divider" /> : (
           <div className="side-heading" aria-expanded={!folded.has("servers")} title={folded.has("servers") ? "Click to expand" : "Click to collapse"} onClick={() => toggleFold("servers")}>
@@ -2319,13 +2330,18 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
               menu: serverMenuItems(sv),
             });
           })}
-          <button className="side-item" title="Connect to an FTP, SFTP, SSH or WebDAV server" onClick={() => useStore.getState().openConnect()}>
+          <button className="side-item" title="Map a shared folder or network drive" onClick={() => void mapNetworkDrive(drives, info?.os !== "windows", info?.os)}>
+            <Icon name="network" />
+            {!collapsed && <span className="side-label">Map network location…</span>}
+          </button>
+          <button className="side-item" title="Connect to an FTP, SFTP, SSH, WebDAV, or SMB server" onClick={() => useStore.getState().openConnect()}>
             <Icon name="network" />
             {!collapsed && <span className="side-label">Connect to server…</span>}
           </button>
         </div>}
       </div>
-      {!isMobileOs(info?.os) && (
+      )}
+      {!simplified && !isMobileOs(info?.os) && (
         <div className="side-group side-terminal" key="terminal">
           {collapsed && <div className="side-divider" />}
           <button className="side-item" data-active={terminalOpen || undefined} title="Show or hide the built-in terminal (Ctrl+`)" aria-pressed={terminalOpen} onClick={toggleTerminalPanel}>

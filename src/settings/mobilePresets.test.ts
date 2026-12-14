@@ -65,6 +65,7 @@ describe("phone looks", () => {
     expect(uiPresetsFor(false).map((p) => p.id)).toEqual([
       "windows",
       "windows10",
+      "win7",
       "winxp",
       "win95",
       "mac-glass",
@@ -73,6 +74,7 @@ describe("phone looks", () => {
       "linux",
       "kde",
       "xfce",
+      "simplified",
     ]);
     for (const p of UI_PRESETS) expect(p.patch["advanced.ui.chrome"]).toBe(p.id);
   });

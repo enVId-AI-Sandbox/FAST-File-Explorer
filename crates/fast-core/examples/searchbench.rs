@@ -27,7 +27,7 @@ fn main() {
         println!("made {files} files in {:.1}s", t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
-    let idx = Index::scan(&[dir.clone()], &ScanOptions { threads: 8, ..Default::default() });
+    let idx = Index::scan(std::slice::from_ref(&dir), &ScanOptions { threads: 8, ..Default::default() });
     println!("scan: {} entries in {:.2}s ({:.0}/s)", idx.len(), t.elapsed().as_secs_f64(), idx.len() as f64 / t.elapsed().as_secs_f64());
     let set = IndexSet::default().with_part(Arc::new(idx));
     for q in ["report", "r", "report-77", "ext:pdf", "*.jpg", "zzzz-nothing"] {

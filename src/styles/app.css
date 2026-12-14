@@ -257,13 +257,15 @@ input[type="range"]:not(.perf-range)::-moz-range-progress { height: 6px; border-
 input[type="range"]:not(.perf-range)::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--surface-raised); border: 3px solid var(--accent); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
 
 /* Custom styled checkboxes replacing raw browser checkboxes */
-input[type="checkbox"] { -webkit-appearance: none; appearance: none; width: 18px; height: 18px; flex: none; margin: 0; border-radius: 5px; border: 1.5px solid color-mix(in srgb, var(--text-muted) 42%, var(--border-strong)); background: var(--surface-active); display: inline-grid; place-items: center; cursor: pointer; transition: opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out); vertical-align: middle; }
+input[type="checkbox"] { -webkit-appearance: none; appearance: none; width: 16px; height: 16px; flex: none; margin: 0; border-radius: 4px; border: 1.5px solid color-mix(in srgb, var(--text-muted) 42%, var(--border-strong)); background: var(--surface-active); display: inline-grid; place-items: center; cursor: pointer; transition: background var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out); vertical-align: middle; }
+input[type="checkbox"]::before { content: none; }
 input[type="checkbox"]:hover:not(:disabled) { border-color: var(--accent); }
+input[type="checkbox"]:disabled { opacity: 0.45; cursor: default; }
 input[type="checkbox"]:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
 input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
-input[type="checkbox"]:checked::after { content: ""; width: 5px; height: 9px; margin-top: -2px; border: solid var(--accent-text, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+input[type="checkbox"]:checked::after { content: ""; width: 4px; height: 8px; margin-top: -1px; border: solid var(--accent-text, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 input[type="checkbox"]:indeterminate { background: var(--accent); border-color: var(--accent); }
-input[type="checkbox"]:indeterminate::after { content: ""; width: 9px; height: 2px; border-radius: 1px; background: var(--accent-text, #fff); }
+input[type="checkbox"]:indeterminate::after { content: ""; width: 8px; height: 2px; border-radius: 1px; background: var(--accent-text, #fff); }
 .menu-check-box { width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid color-mix(in srgb, var(--text-muted) 45%, var(--border-strong)); background: var(--surface-active); display: inline-grid; place-items: center; flex: none; }
 .menu-check-box[data-on] { background: var(--accent); border-color: var(--accent); }
 .menu-check-box[data-on]::after { content: ""; width: 4px; height: 8px; margin-top: -2px; border: solid var(--accent-text, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg); }
@@ -496,7 +498,7 @@ input[type="checkbox"]:indeterminate::after { content: ""; width: 9px; height: 2
 .file-row:hover .row-check, .file-tile:hover .row-check, .file-view:focus-within .row-check, .file-scroller:focus .row-check { opacity: 1; }
 .file-tile { position: relative; }
 .row-check[data-tile] { position: absolute; top: 6px; left: 6px; z-index: 1; }
-.row-check-head { position: absolute; left: 17px; top: 6px; z-index: 1; display: flex; }
+.row-check-head { position: absolute; left: 17px; top: 50%; transform: translateY(-50%); z-index: 1; display: flex; align-items: center; }
 .row-check-head input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
 .file-header:has(.row-check-head) .column-header[data-column="name"] { padding-left: 32px; }
 .choose-details { width: min(520px, calc(var(--vw, 100vw) - 40px)); display: flex; flex-direction: column; gap: 10px; }

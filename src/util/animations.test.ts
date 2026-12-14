@@ -86,6 +86,14 @@ describe("resolveAnimationConfig", () => {
     expect(off.vars["--anim-fast"]).toBe("0ms");
     expect(off.vars["--anim-mid"]).toBe("0ms");
     expect(off.vars["--anim-slow"]).toBe("0ms");
+
+    const onBat = resolveAnimationConfig(true, "auto", 95, true, false);
+    expect(onBat.motion).toBe("on");
+    expect(onBat.tier).toBe("rough");
+
+    const lowBat = resolveAnimationConfig(true, "auto", 95, true, true);
+    expect(lowBat.motion).toBe("off");
+    expect(lowBat.vars["--anim-fast"]).toBe("0ms");
   });
 });
 

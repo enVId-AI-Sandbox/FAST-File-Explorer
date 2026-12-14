@@ -12,6 +12,7 @@ const BACKGROUNDS: &[(&str, u32)] = &[
     ("dracula", 0x21222c), ("solarized-dark", 0x002b36), ("forest", 0x10190f), ("solarized-light", 0xeee8d5),
     ("sepia", 0xe9dfcc), ("rose", 0xf6e8ee), ("win11-dark", 0x202020), ("win11-light", 0xf3f3f3), ("win10-dark", 0x191919),
     ("win10-light", 0xf0f0f0), ("win10-slate", 0x141a21),
+    ("win7-light", 0xe9f1f9), ("win7-dark", 0x141e2b),
     ("winxp-light", 0xece9d8), ("winxp-dark", 0x1e2636), ("win95-light", 0xc0c0c0), ("win95-dark", 0x262626),
     ("mac-glass-dark", 0x141820), ("mac-glass-light", 0xe8eef6), ("mac-dark", 0x1e1e1e), ("mac-light", 0xececec),
     ("mac-classic-light", 0xdddddd), ("mac-classic-dark", 0x242428),
@@ -48,7 +49,7 @@ pub fn system_dark(window: &tauri::WebviewWindow) -> bool {
 pub fn for_new_window(app: &tauri::AppHandle) -> Color {
     use tauri::Manager;
     let saved = app.try_state::<crate::state::Shared>().map(|s| s.settings.read().appearance.theme.clone()).unwrap_or_default();
-    let dark = app.get_webview_window("main").map_or(true, |w| system_dark(&w));
+    let dark = app.get_webview_window("main").is_none_or(|w| system_dark(&w));
     background(&saved, dark)
 }
 

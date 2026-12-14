@@ -1689,27 +1689,74 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 st.mark_cache_write("sizes");
             }
         };
-        for name in todo {
-            if cancel.load(Ordering::Relaxed) {
-                save(&st);
-                return;
-            }
-            let path = Path::new(&dir).join(&name);
-            let remember = policy.remember && !cache_off(&st, &path);
-            let stats = details::folder_stats(&path, threads, Some(&cancel));
-            if cancel.load(Ordering::Relaxed) {
-                save(&st);
-                return;
-            }
-            if stats.complete && !cache_off(&st, &path) {
-                let now_u64 = now_secs().max(0) as u64;
-                st.folder_stats_cache.lock().put(&path, stats.clone(), now_u64);
-                if remember {
-                    st.folder_sizes.lock().put(&path, stats.total_bytes, stats.files, now_u64);
+        if !todo.is_empty() && !cancel.load(Ordering::Relaxed) {
+            use rayon::prelude::*;
+            let sub_threads = if todo.len() <= 2 { threads } else { 1 };
+            let now_u64 = now_secs().max(0) as u64;
+            todo.into_par_iter().for_each(|name| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let path = Path::new(&dir).join(&name);
+                let remember = policy.remember && !cache_off(&st, &path);
+                let cached_child = |child: &Path| -> Option<(u64, u64)> {
+                    if !refresh {
+                        if let Some(hit) = st
+                            .folder_sizes
+                            .try_lock()
+                            .and_then(|c| c.get(child))
+                            .filter(|e| now_u64.saturating_sub(e.at) < policy.fresh_secs)
+                        {
+                            return Some((hit.bytes, hit.files));
+                        }
+                    }
+                    st.folder_stats_cache
+                        .try_lock()
+                        .and_then(|c| c.get(child, now_u64, policy.fresh_secs))
+                        .filter(|s| s.complete)
+                        .map(|s| (s.total_bytes, s.files))
+                };
+                let on_progress = |bytes: u64, files: u64| {
+                    if !cancel.load(Ordering::Relaxed) {
+                        let _ = app.emit(
+                            "folder-size",
+                            FolderSizeEvent {
+                                dir: dir.clone(),
+                                name: name.clone(),
+                                bytes,
+                                files,
+                                complete: false,
+                                cached: false,
+                            },
+                        );
+                    }
+                };
+                let (bytes, files, complete) = details::folder_size_fast(
+                    &path,
+                    sub_threads,
+                    Some(&cancel),
+                    Some(&cached_child),
+                    Some(&on_progress),
+                );
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                if complete && !cache_off(&st, &path) && remember {
+                    st.folder_sizes.lock().put(&path, bytes, files, now_u64);
                     st.mark_cache_write("sizes");
                 }
-            }
-            let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name, bytes: stats.total_bytes, files: stats.files, complete: stats.complete, cached: false });
+                let _ = app.emit(
+                    "folder-size",
+                    FolderSizeEvent {
+                        dir: dir.clone(),
+                        name,
+                        bytes,
+                        files,
+                        complete,
+                        cached: false,
+                    },
+                );
+            });
         }
         if policy.remember {
             save(&st);
@@ -2327,7 +2374,7 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                             if thumbs::thumbnail_with(&p, thumb_px, Some(state.paths.thumbs.as_path()), &opts).is_ok() {
                                 generated += 1;
                                 state.mark_cache_write("thumbnails");
-                                if generated % 24 == 0 {
+                                if generated.is_multiple_of(24) {
                                     current_disk = disk_footprint(&state.paths.thumbs).0;
                                     if current_disk >= max_disk_bytes {
                                         break;
@@ -2493,6 +2540,8 @@ pub async fn access_reveal_app() -> CmdResult<()> {
 /// Start the app again (a new permission is picked up only by a new process).
 #[tauri::command]
 pub fn restart_app(app: AppHandle) {
+    fast_core::crashlog::note("app restarting");
+    fast_core::crashlog::clean_exit();
     // On a Mac the new copy is started the way a double-click starts it, so the permissions just given apply to it.
     if fast_core::access::relaunch() {
         app.exit(0);
@@ -2825,13 +2874,7 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     };
     let workers = scaled_threads.min(roots.len().max(1)).min(if speed == "max" { 4 } else { 2 });
     let per_root_threads = (scaled_threads / workers).max(1);
-    let cap = if everything && budget.index_max_entries == 0 {
-        0
-    } else if budget.index_max_entries == 0 {
-        0
-    } else {
-        budget.index_max_entries
-    };
+    let cap = budget.index_max_entries;
     let per_root_cap = if cap == 0 { 0 } else { (cap / roots.len().max(1)).max(cap / 3) };
     st.cache_activity.index_scan_progress.store(0, Ordering::Relaxed);
     st.cache_activity.index_scan_bytes.store(0, Ordering::Relaxed);
@@ -3328,8 +3371,12 @@ pub struct AnalysisResult {
 struct AnalysisProgress {
     path: String,
     entries: u64,
+    files: u64,
     bytes: u64,
     elapsed_secs: f64,
+    expected_total: Option<u64>,
+    remaining_est: Option<u64>,
+    estimate_source: Option<usage::EstimateSource>,
     /// How busy the drive is right now. Only sent while the live graph is on.
     activity: Option<DriveActivity>,
 }
@@ -3412,7 +3459,34 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
             let keep = advanced_bool(&st, "cache.usageSnapshots", true)
                 && allowed
                 && (is_remote || !fast_core::cachepolicy::touches(&cache_rules(&st), &root));
-            let has_complete = !keep || usage::load_snapshot(&st.paths.usage, &root).is_some_and(|(a, _)| a.complete);
+            let saved_snap = if keep { usage::load_snapshot(&st.paths.usage, &root) } else { None };
+            let has_complete = !keep || saved_snap.as_ref().is_some_and(|(a, _)| a.complete);
+            let snapshot_files = saved_snap.as_ref().map(|(a, _)| a.file_count).filter(|&n| n > 0);
+            let index_total = (!is_remote && kind == fast_core::foldercache::SourceKind::Local)
+                .then(|| {
+                    st.index
+                        .read()
+                        .parts()
+                        .iter()
+                        .filter(|p| p.covers(&root))
+                        .find_map(|p| p.count_under(&root))
+                        .map(|n| n as u64)
+                })
+                .flatten();
+            let root_key = fast_core::foldercache::norm_key(&path);
+            let whole_drive_used_bytes = (!is_remote)
+                .then(|| {
+                    drives
+                        .iter()
+                        .find(|d| fast_core::foldercache::norm_key(&d.mount) == root_key)
+                        .map(|d| d.total.saturating_sub(d.available))
+                })
+                .flatten();
+            let volume_used_inodes = if whole_drive_used_bytes.is_some() {
+                usage::used_inodes(&root)
+            } else {
+                None
+            };
             let on_partial = |analysis: Analysis| {
                 let taken_at = now_secs();
                 if !has_complete {
@@ -3429,13 +3503,29 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
             let result = std::thread::scope(|scope| {
                 scope.spawn(|| {
                     while !finished.load(Ordering::Relaxed) {
+                        let seen_entries = progress.entries.load(Ordering::Relaxed);
+                        let seen_files = progress.files.load(Ordering::Relaxed);
+                        let seen_bytes = progress.bytes.load(Ordering::Relaxed);
+                        let est = usage::estimate_remaining(
+                            seen_files,
+                            seen_entries,
+                            seen_bytes,
+                            index_total,
+                            snapshot_files,
+                            volume_used_inodes,
+                            whole_drive_used_bytes,
+                        );
                         let _ = app.emit(
                             "analysis-progress",
                             AnalysisProgress {
                                 path: path.clone(),
-                                entries: progress.entries.load(Ordering::Relaxed),
-                                bytes: progress.bytes.load(Ordering::Relaxed),
+                                entries: seen_entries,
+                                files: seen_files,
+                                bytes: seen_bytes,
                                 elapsed_secs: started.elapsed().as_secs_f64(),
+                                expected_total: est.map(|e| e.0),
+                                remaining_est: est.map(|e| e.1),
+                                estimate_source: est.map(|e| e.2),
                                 activity: sampler.as_mut().map(|s| {
                                     let io = s.sample();
                                     DriveActivity { read_bps: io.read_bps, write_bps: io.write_bps }
@@ -3972,7 +4062,7 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
         spec.max_parallel = s.transfer.max_parallel;
         // The list of files being copied is only tracked when its line is switched on.
         let shown = |id: &str| s.advanced.get(&format!("transfer.show.{id}")).and_then(|v| v.as_bool()).unwrap_or(true);
-        spec.early_start_ms = adv_num(&s, "transfer.earlyStartMs", 500).min(10_000) as u64;
+        spec.early_start_ms = adv_num(&s, "transfer.earlyStartMs", 500).min(10_000);
         spec.speed_test = s.advanced.get("transfers.speedTest").and_then(|v| v.as_bool()).unwrap_or(false);
         spec.active_files = if shown("activeFiles") { adv_num(&s, "transfer.activeFilesCount", 4).clamp(1, 16) as usize } else { 0 };
         let rules = fast_core::transfer::method::Rules {
@@ -3996,7 +4086,17 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
     let choose: Option<fast_core::transfer::method::MethodChooser> = Some({
         let st = st.clone();
         Box::new(move |q: &fast_core::history::Query, can: &[fast_core::transfer::method::Method]| {
-            let by_rule = fast_core::transfer::method::rule_choice(q.files, q.bytes, q.is_move, can, &rules);
+            let is_network =
+                q.route.src_media == fast_core::drives::Media::Network
+                    || q.route.dst_media == fast_core::drives::Media::Network;
+            let by_rule = fast_core::transfer::method::rule_choice_for_route(
+                q.files,
+                q.bytes,
+                q.is_move,
+                is_network,
+                can,
+                &rules,
+            );
             let small = q.files >= rules.small_min_files && q.bytes / q.files.max(1) < rules.small_avg_bytes;
             let fixed = if small { rules.small } else { rules.large };
             if fixed.method().is_some() {
@@ -4316,7 +4416,12 @@ pub async fn delete_start(
             let first = paths.first().cloned().unwrap_or_default();
             let predict = |files: u64, bytes: u64| job_prediction(&st, kind, &first, files, bytes);
             let last: parking_lot::Mutex<Option<ops::DeleteProgress>> = parking_lot::Mutex::new(None);
+            let notified = std::sync::atomic::AtomicBool::new(false);
             ops::delete_with_meter(id, &paths, permanent, threads, cancel, Some(&predict), |p| {
+                if p.phase == ops::DeletePhase::Done && !notified.swap(true, Ordering::Relaxed) {
+                    invalidate_subtrees(&st, &paths);
+                    fs_changed(&app, &st, ops::parents(&paths));
+                }
                 *last.lock() = Some(p.clone());
                 let _ = app.emit("delete-progress", p);
             });
@@ -4327,8 +4432,10 @@ pub async fn delete_start(
             }
             st.deletes.lock().remove(&id);
             release_job(&st, id);
-            invalidate_subtrees(&st, &paths);
-            fs_changed(&app, &st, ops::parents(&paths));
+            if !notified.load(Ordering::Relaxed) {
+                invalidate_subtrees(&st, &paths);
+                fs_changed(&app, &st, ops::parents(&paths));
+            }
         })
     {
         state.deletes.lock().remove(&id);
@@ -4774,7 +4881,7 @@ pub fn start_drive_watch(app: AppHandle, st: Shared) {
             }
             let (show_dev, show_other) = device_settings(&st);
             let intensity = st.budget.read().intensity;
-            if show_dev && intensity > 10 && tick % 3 == 0 {
+            if show_dev && intensity > 10 && tick.is_multiple_of(3) {
                 use std::hash::Hasher;
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 fast_core::devices::signature(&mut h);
@@ -5784,7 +5891,7 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
             }
             (cpu, mem, virt, disk, sys.total_memory(), sys.available_memory(), children)
         };
-        webview_procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+        webview_procs.sort_by_key(|a| std::cmp::Reverse(a.memory_bytes));
         let webview_mem: u64 = webview_procs.iter().map(|p| p.memory_bytes).sum();
         let webview_cpu: f32 = webview_procs.iter().map(|p| p.cpu_percent).sum();
 
@@ -6370,7 +6477,7 @@ pub async fn directory_storage_profile(state: State<'_, Shared>, path: String) -
             st.listings.lock().ram_stats_under(&root);
         let (list_disk_total_b, list_disk_total_items) = disk_footprint(&st.paths.folder_cache);
         let list_dir_u64 = list_dir as u64;
-        let list_feature_total = (list_disk_total_items as u64).max(list_ram_total as u64);
+        let list_feature_total = list_disk_total_items.max(list_ram_total as u64);
         let list_dir_disk = if list_ram_total > 0 && list_dir > 0 {
             ((list_disk_total_b as u128 * list_dir as u128) / list_ram_total as u128) as u64
         } else {
@@ -6683,8 +6790,10 @@ pub async fn clear_cache_for(app: AppHandle, state: State<'_, Shared>, path: Str
         if root.as_os_str().is_empty() {
             return Err("no folder given".to_string());
         }
-        let mut r = ForgetReport::default();
-        r.listings = st.listings.lock().remove_under(&root);
+        let mut r = ForgetReport {
+            listings: st.listings.lock().remove_under(&root),
+            ..Default::default()
+        };
         st.folder_stats_cache.lock().remove_under(&root);
         let size_bytes = {
             let mut c = st.folder_sizes.lock();
@@ -7187,7 +7296,7 @@ pub async fn list_assets(state: State<'_, Shared>, kind: String) -> CmdResult<Ve
             .filter_map(|e| Some(Asset { name: e.file_name().to_string_lossy().into_owned(), bytes: e.metadata().ok()?.len() }))
             .filter(|a| allowed_asset(&kind, &a.name))
             .collect();
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         Ok(out)
     })
     .await
@@ -7509,7 +7618,7 @@ fn open_detached(app: &AppHandle, kind: &'static str, title: &str, size: (f64, f
         .min_inner_size(min.0, min.1)
         .resizable(true)
         .background_color(crate::theme::for_new_window(app))
-        .initialization_script(&format!("window.__VIEW__ = '{kind}';"))
+        .initialization_script(format!("window.__VIEW__ = '{kind}';"))
         .build()
         .map_err(err)?;
     crate::webview_perf::disable_browser_accelerators(&win);

@@ -3,6 +3,7 @@
 // 100,000 files scrolls as smoothly as one with ten.
 
 import { sk, skShift } from "../util/shortcutText";
+import { useChrome } from "../util/chrome";
 import { viewLevelOf } from "../util/viewLevel";
 import { createNotice, createPacer, loadingNotice, recallVisit, refreshMinMs, rememberVisit } from "../util/progressive";
 import { wheelSteps } from "../util/zoomKeys";
@@ -214,8 +215,13 @@ export function FileView({ path }: { path: string }) {
   const lastSelection = useRef<{ now: Set<string>; before: Set<string> }>({ now: new Set(), before: new Set() });
   const [width, setWidth] = useState(800);
   // The columns this folder shows: its own choice, else the one for all folders (always that one when "same columns in every folder" is on).
+  const chrome = useChrome();
   const ownColumns = columnsPerFolder(settings);
-  const columnSet = useStore((s) => (ownColumns ? s.folderViews[path]?.columns : undefined) ?? s.columnSet);
+  const rawColumnSet = useStore((s) => (ownColumns ? s.folderViews[path]?.columns : undefined) ?? s.columnSet);
+  const columnSet = useMemo(
+    () => (chrome === "simplified" && !ownColumns ? { ...rawColumnSet, order: ["name", "size", "modified"] } : rawColumnSet),
+    [chrome, ownColumns, rawColumnSet],
+  );
   const [colFilterOpen, setColFilterOpen] = useState<{ id: string; x: number; y: number } | null>(null);
   const [dragCol, setDragCol] = useState<{ id: string; to: number } | null>(null);
   const headerRef = useRef<HTMLDivElement>(null);
@@ -582,26 +588,33 @@ export function FileView({ path }: { path: string }) {
     return ids;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, noDiskDetails, details, sortNeedsDisk, sort.key, colFilterIds.join()]);
+  const pathRef = useRef(path);
+  pathRef.current = path;
   useEffect(() => {
     setExtra({});
     asked.current = new Set();
   }, [path, forceVersion]);
   const fetchDetails = (names: string[]) => {
     if (!wanted.length) return;
+    const reqPath = path;
     const missing = names.filter((n) => wanted.some((k) => !asked.current.has(`${n}\0${k}`)));
     for (let at = 0; at < missing.length; at += 200) {
       const chunk = missing.slice(at, at + 200);
       for (const n of chunk) for (const k of wanted) asked.current.add(`${n}\0${k}`);
       void api
-        .columnValues(path, chunk, wanted)
-        .then((rows) =>
+        .columnValues(reqPath, chunk, wanted)
+        .then((rows) => {
+          if (pathRef.current !== reqPath) return;
           setExtra((prev) => {
             const next = { ...prev };
             for (const r of rows) next[r.name] = { ...next[r.name], ...r.values };
             return next;
-          }),
-        )
-        .catch(() => {});
+          });
+        })
+        .catch(() => {
+          if (pathRef.current !== reqPath) return;
+          for (const n of chunk) for (const k of wanted) asked.current.delete(`${n}\0${k}`);
+        });
     }
   };
   const sorted = useMemo(
@@ -950,14 +963,14 @@ export function FileView({ path }: { path: string }) {
     tilePosStateRef.current = { folder: path, map: nextMap };
   }, [tileLayoutItems, path]);
   useEffect(() => {
-    if (!wanted.length || !current) return;
+    if (!wanted.length || !current || visibleRows.length === 0) return;
     const t = setTimeout(
       () => fetchDetails(entries.slice(firstRow * columnsPerRow, (lastRow + 1) * columnsPerRow).map((e) => e.name)),
       scrollPlan.detailDelayMs,
     );
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firstRow, lastRow, wanted.join(), entries, path, scrollPlan.detailDelayMs]);
+  }, [firstRow, lastRow, visibleRows.length, wanted.join(), entries, path, scrollPlan.detailDelayMs]);
   // Ordering by one of them needs it for every item, not just those on screen.
   // Filtering by one needs it for every item too, and so does the list of values to choose from.
   const openFilterDisk = !!colFilterOpen && columnDef(colFilterOpen.id)?.source === "disk";
@@ -2149,6 +2162,7 @@ export function FileView({ path }: { path: string }) {
               ? visibleRows.map((row) =>
                 (() => {
                   const e = entries[row.index];
+                  if (!e) return null;
                   if (mobile)
                     return (
                       <div key={e.name} className="file-row m-row" data-alt={(row.index & 1) === 1 || undefined} data-dir={e.isDir || undefined} style={{ transform: `translateY(${row.start}px)`, height: rowHeight }} {...itemProps(e, row.index)}>

@@ -868,6 +868,17 @@ function seedDetailsFromListing(
   };
 }
 
+export function formatReadingFolderPill(s: FolderStats | null | undefined): string {
+  if (!s) return "Still reading folder…";
+  const hasProgress = s.files > 0 || s.folders > 0 || s.totalBytes > 0;
+  if (!hasProgress) return "Still reading folder…";
+  const parts: string[] = [];
+  if (s.totalBytes > 0) parts.push(formatSize(s.totalBytes));
+  if (s.files > 0) parts.push(`${formatCount(s.files)} ${s.files === 1 ? "file" : "files"}`);
+  if (s.folders > 0) parts.push(`${formatCount(s.folders)} ${s.folders === 1 ? "folder" : "folders"}`);
+  return `Still reading folder… ${parts.join(", ")}`;
+}
+
 export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: boolean } = {}) {
   const liveSelection = useStore((s) => s.selection);
   const selection = paths ?? liveSelection;
@@ -980,6 +991,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     setDetailsError(null);
     setMissingTarget(null);
     setStatsState({ key: targetKey, data: memoS?.data ?? null });
+    setLiveProgress(null);
     setHash(null);
     setManualNonce(0);
     seenManualNonce.current = 0;
@@ -992,20 +1004,21 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const autoSizes = !!settings && adv<boolean>(settings, "files.folderSizes");
   const autoKind = details?.kind;
   const autoPath = details?.path;
+  const statsLoading = stats === "loading" || manualRefreshing;
   useEffect(() => {
-    if (stats !== "loading" || !target) {
+    if (!statsLoading || !target || !targetKey) {
       setLiveProgress(null);
       return;
     }
     let alive = true;
     const unlisten = on("folder-stats-progress", (p) => {
-      if (alive && p.path === target) setLiveProgress(p);
+      if (alive && dirKey(p.path) === targetKey) setLiveProgress(p);
     });
     return () => {
       alive = false;
       void unlisten.then((off) => off());
     };
-  }, [stats, target]);
+  }, [statsLoading, target, targetKey]);
 
   // Handle enabling "Show folder sizes" while already viewing an unmeasured local folder.
   useEffect(() => {
@@ -1170,13 +1183,13 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, version, manualNonce, retryTick, targetDisconnected?.root]);
 
+  const liveMatches = !!(liveProgress && targetKey && dirKey(liveProgress.path) === targetKey);
   const seededPartial = useMemo(
-    () => (stats === "loading" && target && liveProgress?.path !== target ? seedFolderStatsFromListing(target, showHidden) : null),
-    [stats, target, liveProgress?.path, showHidden],
+    () => (stats === "loading" && target && !liveMatches ? seedFolderStatsFromListing(target, showHidden) : null),
+    [stats, target, liveMatches, showHidden],
   );
-  const displayStats =
-    stats === "loading" ? (liveProgress?.path === target ? liveProgress.stats : seededPartial) : stats;
-  const stillReading = stats === "loading";
+  const displayStats = liveMatches ? liveProgress!.stats : stats === "loading" ? seededPartial : stats;
+  const stillReading = statsLoading;
 
   if (selection.length > 1) {
     return (
@@ -1378,11 +1391,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
                   <div className="loading-bar" />
                   <div className="measuring-live-pill" role="status" aria-live="polite">
                     <span className="measuring-dot" aria-hidden />
-                    <span>
-                      {displayStats
-                        ? "Still reading folder — updating stats periodically…"
-                        : "Still reading folder…"}
-                    </span>
+                    <span>{formatReadingFolderPill(displayStats)}</span>
                   </div>
                 </div>
               )}

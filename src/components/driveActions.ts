@@ -11,7 +11,7 @@ import type { MenuItem } from "./ContextMenu";
 import { iconMenuItems } from "./IconPicker";
 
 /** Pick a drive letter that is not in use, for the Map network drive dialog. */
-function freeLetters(drives: Drive[]): string[] {
+export function freeLetters(drives: Drive[]): string[] {
   const used = new Set(drives.map((d) => d.mount.slice(0, 1).toUpperCase()));
   return "ZYXWVUTSRQPONMLKJIHGFED".split("").filter((l) => !used.has(l));
 }

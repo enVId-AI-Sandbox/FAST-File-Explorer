@@ -249,4 +249,25 @@ mod tests {
         assert!(extract_virtual_files(&std::env::temp_dir().join("fast-virtual-test")).is_err());
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("fast-virtual-test"));
     }
+
+    #[test]
+    fn neutralizes_nul_trailing_dots_colons_and_scales_fast() {
+        assert_eq!(safe_relative("..."), None);
+        assert_eq!(safe_relative("///   /.."), None);
+        assert_eq!(safe_relative("C:"), None);
+        assert_eq!(
+            safe_relative("sub/file\0*?name.txt  ."),
+            Some(PathBuf::from("sub").join("file___name.txt"))
+        );
+        assert_eq!(
+            safe_relative("sub/has:colon/résumé.pdf"),
+            Some(PathBuf::from("sub").join("résumé.pdf"))
+        );
+
+        crate::test_strict::strict_budget_ms("virtual_clip.2k_safe_rel", 25, || {
+            for i in 0..2_000 {
+                assert!(safe_relative(&format!("branch_{i}/child/file*_{i}.txt")).is_some());
+            }
+        });
+    }
 }

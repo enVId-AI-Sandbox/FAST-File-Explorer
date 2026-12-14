@@ -202,6 +202,8 @@ pub struct AppState {
     pub cache_activity: CacheActivity,
     /// Set during clean shutdown so long-lived background threads exit promptly.
     pub shutdown: AtomicBool,
+    /// Set while the main window is hidden in the system tray so all background daemons sleep (~0 idle usage).
+    pub in_tray: AtomicBool,
     /// Set when the user explicitly clicks Quit from the tray menu (overrides keep_running_in_background).
     #[cfg(desktop)]
     pub explicit_quit: AtomicBool,

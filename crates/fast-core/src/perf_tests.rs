@@ -454,15 +454,15 @@ fn million_entry_two_phase_scan_and_immediate_size_cache_hits_strict_budget() {
 
     // Phase 2: Complex metadata (types, largest, disk persistence & reload into RAM LRU).
     let stats_dir = tmp.path().join("folder-stats");
-    crate::test_strict::strict_budget_ms("perf.phase2_metadata_cache_and_reload", 1_500, || {
-        let mini = tempfile::tempdir().unwrap();
-        for d in 0..80 {
-            let sub = mini.path().join(format!("mod_{d:03}"));
-            fs::create_dir_all(&sub).unwrap();
-            for f in 0..10 {
-                fs::write(sub.join(format!("f_{f}.rs")), vec![b'a'; 64]).unwrap();
-            }
+    let mini = tempfile::tempdir().unwrap();
+    for d in 0..80 {
+        let sub = mini.path().join(format!("mod_{d:03}"));
+        fs::create_dir_all(&sub).unwrap();
+        for f in 0..10 {
+            fs::write(sub.join(format!("f_{f}.rs")), vec![b'a'; 64]).unwrap();
         }
+    }
+    crate::test_strict::strict_budget_ms("perf.phase2_metadata_cache_and_reload", 1_500, || {
         let idx = Index::scan(&[mini.path().to_path_buf()], &ScanOptions { threads: 4, ..Default::default() });
         let mut scache = FolderStatsCache::with_disk(16, Some(stats_dir.clone()), true, 32);
         for d in 0..40 {

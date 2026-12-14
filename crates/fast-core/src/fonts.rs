@@ -64,4 +64,16 @@ mod tests {
         let list = installed();
         assert!(list.windows(2).all(|w| w[0].name.to_lowercase() < w[1].name.to_lowercase()));
     }
+
+    #[test]
+    fn dedupes_5k_faces_within_strict_budget() {
+        let faces: Vec<(String, bool)> = (0..5_000)
+            .map(|i| (format!("  FontFamily_{}  ", i % 250), i % 3 == 0))
+            .collect();
+        crate::test_strict::strict_budget_ms("fonts.dedupe_5k", 80, || {
+            let out = families(faces);
+            assert_eq!(out.len(), 250);
+            assert!(!out.iter().any(|f| f.name.starts_with('@') || f.name.is_empty()));
+        });
+    }
 }

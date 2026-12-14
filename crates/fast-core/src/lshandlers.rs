@@ -88,4 +88,21 @@ mod tests {
         let back = Value::from_reader(std::io::Cursor::new(xml)).unwrap().into_dictionary().unwrap();
         assert_eq!(folder_handler(&back).as_deref(), Some("a.b"));
     }
+
+    #[test]
+    fn handles_500_handler_updates_within_budget_and_preserves_siblings() {
+        let base_handlers: Vec<Value> = (0..40)
+            .map(|i| other(&format!("public.type_{i}"), &format!("com.app.{i}")))
+            .collect();
+        let mut d = Dictionary::new();
+        d.insert("LSHandlers".into(), Value::Array(base_handlers));
+
+        crate::test_strict::strict_budget_ms("lshandlers.500_updates", 80, || {
+            let mut cur = d;
+            for i in 0..500 {
+                cur = with_folder_handler(cur, Some(&format!("dev.fast.{i}")));
+                assert_eq!(cur.get("LSHandlers").unwrap().as_array().unwrap().len(), 41);
+            }
+        });
+    }
 }

@@ -811,4 +811,53 @@ mod tests {
         flush_items_to_disk(&disk_dir, &dirty, 64 * 1024 * 1024).unwrap();
         assert!(read_disk_entry(&disk_dir, "/root/a/sub/deep", false, 300, 120).is_some());
     }
+
+    #[test]
+    fn corrupt_disk_entries_never_panic_disk_trim_enforces_cap_and_2k_ram_ops_meet_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk_dir = dir.path().join("corrupt-cache");
+        std::fs::create_dir_all(&disk_dir).unwrap();
+
+        // Write corrupt bincode bytes to the exact hash file expected for /damaged.
+        let k = norm_key("/damaged");
+        let target = disk_file(&disk_dir, &k, false);
+        std::fs::write(&target, b"\x01\x00\x00\x00\x09\xffgarbage").unwrap();
+        assert!(crate::test_strict::strict_no_panic("foldercache.corrupt_disk", || {
+            read_disk_entry(&disk_dir, "/damaged", false, 300, 100)
+        })
+        .is_none());
+
+        // Verify disk trim deletes excess .bin files once cumulative size exceeds budget.
+        for i in 0..8 {
+            std::fs::write(disk_dir.join(format!("old_{i}.bin")), vec![7u8; 1024]).unwrap();
+        }
+        trim_disk_dir(&disk_dir, 3 * 1024);
+        let remaining_bins = std::fs::read_dir(&disk_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+            .count();
+        assert!(remaining_bins <= 3, "expected <= 3 .bin files after 3 KiB cap trim, got {remaining_bins}");
+
+        // Edge cases in norm_key & depth_from_any_norm_root across OS paths & remotes.
+        assert_eq!(norm_key(""), "/");
+        assert_eq!(norm_key("\\"), "/");
+        assert_eq!(norm_key("sftp://u@h/path/"), "sftp://u@h/path");
+        assert_eq!(depth_from_any_norm_root("/a/b", &["/a".into()]), Some(1));
+        assert_eq!(depth_from_any_norm_root("/", &["/a".into()]), Some(1));
+
+        // 2,000 RAM puts + lookups must complete cleanly inside 150ms.
+        let mut fc = FolderCache::new(512, 300, None, false, 0);
+        let batch = Arc::new(vec![mk_entry("item.txt", 128)]);
+        crate::test_strict::strict_budget_ms("foldercache.2k_ram_ops", 150, || {
+            for i in 0..2_000u64 {
+                let p = format!("/perf/dir_{i}");
+                fc.put_with(&p, batch.clone(), false, SourceKind::Local, i, false);
+                if i >= 512 {
+                    assert!(fc.get_ram(Path::new(&p), false, i).is_some());
+                }
+            }
+            assert!(fc.len() <= 512);
+        });
+    }
 }

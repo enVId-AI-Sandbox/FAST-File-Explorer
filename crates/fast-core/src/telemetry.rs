@@ -272,4 +272,31 @@ mod tests {
         set_active(false);
         assert!(snapshot().operations.is_empty());
     }
+
+    #[test]
+    fn concurrent_recording_respects_ring_caps_and_budget() {
+        let _lock = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        set_active(true);
+        reset();
+        crate::test_strict::strict_concurrent("telemetry.concurrent_record", 6, |tid| {
+            for i in 0..300u64 {
+                record_op("stat_batch", "concurrent", Duration::from_micros(100 + i + tid as u64), i % 5 != 0);
+                record_remote_io(1024, 512);
+            }
+        });
+        let snap = snapshot();
+        assert_eq!(snap.operations[0].count, 1800);
+        assert!(snap.operations[0].samples_ms.len() <= MAX_OP_SAMPLES);
+        assert!(snap.recent.len() <= MAX_RECENT_OPS);
+        let (r, w) = remote_io_totals();
+        assert_eq!(r, 1800 * 1024);
+        assert_eq!(w, 1800 * 512);
+
+        crate::test_strict::strict_budget_ms("telemetry.record_10k", 150, || {
+            for i in 0..10_000u64 {
+                record_op("dir_read", "fast", Duration::from_micros(i % 250), true);
+            }
+        });
+        set_active(false);
+    }
 }

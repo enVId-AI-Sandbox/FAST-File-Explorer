@@ -823,4 +823,43 @@ mod tests {
         let sym = list.iter().find(|e| e.name == "dangling").unwrap();
         assert!(sym.is_symlink);
     }
+
+    #[test]
+    fn unicode_empty_missing_and_count_dir_parity_within_latency_budget() {
+        let d = tempfile::tempdir().unwrap();
+        let empty = d.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(crate::test_strict::strict_ok("entry.empty", list_dir(&empty, true)).is_empty());
+        assert_eq!(crate::test_strict::strict_ok("entry.empty_count", count_dir(&empty)), 0);
+
+        let missing = d.path().join("does-not-exist");
+        let err = crate::test_strict::strict_err("entry.missing", list_dir(&missing, true));
+        assert!(matches!(err, CoreError::NotFound(_)), "expected NotFound, got {err:?}");
+
+        // Unicode / emoji / RTL names must survive roundtrip without truncation or panic.
+        let uni = d.path().join("unicode");
+        fs::create_dir(&uni).unwrap();
+        let names = ["日本語_テスト.txt", "résumé_é\u{0301}.md", "🚀_rocket.bin"];
+        for n in &names {
+            fs::write(uni.join(n), b"data").unwrap();
+        }
+        let listed = crate::test_strict::strict_ok("entry.unicode", list_dir(&uni, true));
+        assert_eq!(listed.len(), names.len());
+        assert_eq!(count_dir(&uni).unwrap(), names.len() as u64);
+
+        // Parallel threshold (>512 files) listing speed + count_dir parity.
+        let perf = d.path().join("fast-2k");
+        fs::create_dir(&perf).unwrap();
+        for i in 0..1_200 {
+            fs::write(perf.join(format!("item_{i:04}.dat")), b"12").unwrap();
+        }
+        let counted = crate::test_strict::strict_budget_ms("entry.count_1200", 250, || {
+            crate::test_strict::strict_ok("entry.count_1200_res", count_dir(&perf))
+        });
+        assert_eq!(counted, 1_200);
+        let listed_perf = crate::test_strict::strict_budget_ms("entry.list_1200", 500, || {
+            crate::test_strict::strict_ok("entry.list_1200_res", list_dir(&perf, true))
+        });
+        assert_eq!(listed_perf.len(), 1_200);
+    }
 }

@@ -1319,4 +1319,57 @@ pub(crate) mod tests {
         let cancel = AtomicBool::new(true);
         assert!(reader.find_path_cancel_with(&p.join("docs/reports"), Some(&cancel), None).is_none());
     }
+
+    #[test]
+    fn corrupt_fastidx2_headers_never_panic_and_utf8_search_hits_strict_latency_budget() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = d.path().join("corrupt.fastidx2");
+
+        // 1. Truncated FASTIDX2 header and invalid UTF-8 / truncated payloads must return Err, never panic.
+        for payload in [
+            b"FASTIDX2\x00\x01".as_slice(),
+            b"NOTMAGIC_AND_NOT_BINCODE_PAYLOAD".as_slice(),
+            b"".as_slice(),
+        ] {
+            fs::write(&bad, payload).unwrap();
+            let loaded = crate::test_strict::strict_no_panic("index.load_corrupt", || Index::load(&bad).map(|idx| idx.len()));
+            let _ = crate::test_strict::strict_err("index.corrupt_err", loaded);
+        }
+
+        // Valid FASTIDX2 header pointing at truncated / invalid UTF-8 names bytes must fail safely.
+        let mut bad_utf8 = Vec::new();
+        bad_utf8.extend_from_slice(FASTIDX_MAGIC);
+        bad_utf8.extend_from_slice(&0i64.to_le_bytes()); // built_at
+        bad_utf8.push(0); // truncated
+        bad_utf8.extend_from_slice(&1u32.to_le_bytes()); // roots_len
+        bad_utf8.extend_from_slice(&1u64.to_le_bytes()); // nodes_len
+        bad_utf8.extend_from_slice(&3u64.to_le_bytes()); // names_len
+        bad_utf8.extend_from_slice(&3u64.to_le_bytes()); // lower_len
+        bad_utf8.extend_from_slice(&0u32.to_le_bytes()); // root id
+        bad_utf8.extend_from_slice(b"abc"); // lower
+        bad_utf8.extend_from_slice(&[0xff, 0xfe, 0xfd]); // invalid UTF-8
+        bad_utf8.extend_from_slice(&[0u8; DISK_NODE_BYTES]);
+        fs::write(&bad, bad_utf8).unwrap();
+        let _ = crate::test_strict::strict_err("index.bad_utf8_err", Index::load(&bad).map(|idx| idx.len()));
+
+        // 2. Scan 600 Unicode + nested files and run 50 searches within tight latency ceiling.
+        let root = d.path().join("corpus");
+        for b in 0..20 {
+            let sub = root.join(format!("branch_{b:02}_résumé"));
+            fs::create_dir_all(&sub).unwrap();
+            for j in 0..30 {
+                fs::write(sub.join(format!("note_{j:02}_日.txt")), b"hi").unwrap();
+            }
+        }
+        let idx = Index::scan(&[root], &ScanOptions { threads: 2, ..Default::default() });
+        assert!(idx.len() >= 620);
+        crate::test_strict::strict_budget_ms("index.50_searches", 120, || {
+            let q = crate::search::Query::parse("résumé");
+            let q_ext = crate::search::Query::parse("note_15 ext:txt");
+            for _ in 0..25 {
+                assert_eq!(idx.search(&q, None, true, 50).len(), 20);
+                assert_eq!(idx.search(&q_ext, None, true, 50).len(), 20);
+            }
+        });
+    }
 }

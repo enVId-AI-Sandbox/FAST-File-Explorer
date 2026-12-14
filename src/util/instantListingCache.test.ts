@@ -14,6 +14,7 @@ import {
   setInstantListingCap,
 } from "./instantListingCache";
 import { patchListingRemove } from "./listingPatch";
+import { assertPerformanceTarget } from "../test/strictHarness";
 
 const makeListing = (path: string, count = 20): Listing => ({
   path,
@@ -39,11 +40,10 @@ describe("instantListingCache", () => {
   it("switches directories synchronously in sub-millisecond time when warm", () => {
     const folder = "C:\\Work\\Projects";
     putInstantListing(makeListing(folder, 500), false);
-    const t0 = performance.now();
-    const hit = peekInstantListing("c:/work/projects/", false);
-    const elapsedMs = performance.now() - t0;
+    const hit = assertPerformanceTarget("instantListingCache.warm_hit", 5, () =>
+      peekInstantListing("c:/work/projects/", false),
+    );
     expect(hit?.entries.length).toBe(500);
-    expect(elapsedMs).toBeLessThan(5);
   });
 
   it("evicts LRU past cap and drops forced-refresh or compacted entries", () => {

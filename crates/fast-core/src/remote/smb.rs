@@ -482,5 +482,8 @@ mod tests {
             split_smb_path("/Media/Photos/2026"),
             ("Media".into(), "Photos\\2026".into())
         );
+        // Dot-segments and redundant slashes normalize before backslash conversion.
+        assert_eq!(split_smb_path("/../../Media/./Photos/../2026/"), ("Media".into(), "2026".into()));
+        assert_eq!(split_smb_path("///Docs///"), ("Docs".into(), String::new()));
     }
 }

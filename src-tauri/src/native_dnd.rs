@@ -545,6 +545,24 @@ mod tests {
             assert!(existing_paths_in_text("hello").is_empty());
         }
     }
+
+    #[test]
+    fn network_drag_detection_and_local_stage_passthrough_behave_safely() {
+        use super::network::{is_network, stage};
+        assert!(is_network(std::path::Path::new(r"\\fileserver\share\clip.mp4")));
+        assert!(!is_network(std::path::Path::new(r"\\?\C:\Users\me\doc.txt")));
+
+        let root = tempfile::tempdir().unwrap();
+        let local_a = root.path().join("local_a.txt");
+        std::fs::write(&local_a, b"ok").unwrap();
+        let staged = stage(
+            vec![local_a.to_string_lossy().into_owned()],
+            root.path(),
+            64,
+        )
+        .expect("local path staging must succeed without copying");
+        assert_eq!(staged, vec![local_a.to_string_lossy().into_owned()]);
+    }
 }
 
 /// Put these files on the system clipboard.

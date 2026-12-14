@@ -402,7 +402,7 @@ fn build_with_end(kind: &str, message: &str, location: Option<&str>, started: u6
     s.push_str(&INFO.get().cloned().or_else(saved).unwrap_or_else(|| quick_info(version, webview)));
     if !ctx.trim().is_empty() {
         s.push_str("\n--- Window state (last known) ---\n");
-        s.push_str(ctx.trim());
+        s.push_str(&redact(ctx.trim()));
         s.push('\n');
     }
     let pending = pending_commands(&trail);
@@ -685,6 +685,39 @@ mod tests {
         assert!(b.exists());
         assert_eq!(list(&dir).len(), 1);
         assert!(!delete_one(&dir, "crash-2026-01-01-00-00-99.txt").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clock_skew_redaction_utf8_boundaries_and_log_cap_never_panic() {
+        // Reversed timestamps (`ended_at < started`) must saturate cleanly rather than wrapping around.
+        let report = crate::test_strict::strict_no_panic("crashlog.clock_skew", || {
+            build_with_end(
+                "Crash",
+                "bad clock test from admin@example.com with 日本語",
+                Some("src/main.rs:1:1"),
+                1_700_000_500,
+                Some(1_700_000_100),
+                "44.10.0",
+                "120",
+                "tab=/é/テスト email=user@domain.org",
+                vec!["00:00:01.000 -> open_dir".into()],
+            )
+        });
+        assert!(report.contains("<email>"));
+        assert!(!report.contains("admin@example.com"));
+        assert!(!report.contains("user@domain.org"));
+        assert!(report.contains("up 0 s"));
+
+        // Prune enforces KEEP_LOGS ceiling so reports never grow unbounded.
+        let dir = std::env::temp_dir().join(format!("fast-crash-prune-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..(KEEP_LOGS + 5) {
+            std::fs::write(dir.join(format!("crash-2026-01-01-00-00-{i:02}.txt")), "entry").unwrap();
+        }
+        prune(&dir);
+        assert_eq!(list(&dir).len(), KEEP_LOGS);
+        assert!(delete_one(&dir, "crash-..\\evil.txt").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

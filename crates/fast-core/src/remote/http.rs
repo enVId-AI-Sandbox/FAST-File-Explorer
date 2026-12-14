@@ -460,4 +460,26 @@ mod tests {
         // the person gets a sentence that names the server, not a bare system error.
         assert!(err.contains("Could not connect") || err.contains("Lost the connection to 127.0.0.1"), "{err}");
     }
+
+    #[test]
+    fn rejects_excessive_redirects_and_malformed_http_headers_without_panicking() {
+        let bad_port = serve(vec!["NOT_HTTP_AT_ALL\r\n\r\n"]);
+        let mut c = Client::new("127.0.0.1", bad_port, false, "", "");
+        let err = crate::test_strict::strict_err("http.malformed_status", c.call("GET", "/", &[], b"").map(|r| r.status));
+        assert!(!err.to_string().is_empty());
+
+        let loop_replies = vec![
+            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\n\r\n",
+        ];
+        let loop_port = serve(loop_replies);
+        let mut c2 = Client::new("127.0.0.1", loop_port, false, "", "");
+        let loop_err = crate::test_strict::strict_err("http.redirect_loop", c2.call("GET", "/loop", &[], b"").map(|r| r.status));
+        assert!(loop_err.to_string().contains("redirecting"));
+    }
 }

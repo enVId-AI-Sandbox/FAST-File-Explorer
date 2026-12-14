@@ -748,4 +748,30 @@ mod tests {
         let (disk_single, _, _) = Index::search_disk(&file, &q_single, None, true, 3, &cancel).unwrap();
         assert_eq!(names(&disk_single), names(&idx.search(&q_single, None, true, 3)));
     }
+
+    #[test]
+    fn pathological_globs_edge_sizes_and_unicode_ranking_stay_fast_and_safe() {
+        // Adversarial multi-wildcard pattern must finish in linear/polynomial sub-ms time (zero ReDoS).
+        let haystack = vec![b'a'; 512];
+        let mut pat = b"a*a*a*a*a*a*a*a*".to_vec();
+        pat.push(b'b');
+        crate::test_strict::strict_budget_ms("search.anti_redos_glob", 20, || {
+            for _ in 0..500 {
+                assert!(!glob_match(&pat, &haystack));
+            }
+        });
+
+        // parse_size & query edge cases never panic on malformed or overflowing inputs.
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("..."), None);
+        assert_eq!(parse_size("12xb"), None);
+        let _ = crate::test_strict::strict_no_panic("search.huge_size", || parse_size("999999999999999999999tb"));
+
+        let q = crate::test_strict::strict_no_panic("search.unicode_query", || {
+            Query::parse("résumé size:>bad type:invalid")
+        });
+        assert_eq!(q.terms, vec!["résumé"]);
+        assert_eq!(q.want_dir, None);
+        assert_eq!(q.min_size, None);
+    }
 }

@@ -1495,12 +1495,17 @@ pub fn save_metrics_file_sync(folder: &str, filename: &str, content: &str, appen
     if !dir.is_dir() {
         return Err(format!("'{}' is not a folder.", dir.display()));
     }
-    let leaf = Path::new(filename)
+    let trimmed = filename.trim();
+    let leaf = Path::new(trimmed)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| filename.to_string());
+        .ok_or_else(|| "Invalid metrics log filename.".to_string())?;
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        return Err("Invalid metrics log filename.".into());
+    }
     let clean = fast_core::remote::safe_name(&leaf);
-    if clean.is_empty() {
+    let clean_s = clean.to_string_lossy();
+    if clean_s.is_empty() || clean_s == "." || clean_s == ".." {
         return Err("Invalid metrics log filename.".into());
     }
     let target = dir.join(clean);
@@ -1564,5 +1569,20 @@ mod tests {
         let raw = std::fs::read_to_string(&out).unwrap();
         let parsed: PrivilegedMetrics = serde_json::from_str(&raw).unwrap();
         assert!(parsed.collected_at_ms > 0);
+    }
+
+    #[test]
+    fn metrics_file_sync_rejects_empty_and_dot_filenames_and_flattens_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        for bad in ["", ".", "..", "///"] {
+            assert!(
+                save_metrics_file_sync(&root, bad, "x", false).is_err(),
+                "must reject invalid metrics filename {bad:?}"
+            );
+        }
+        let saved = save_metrics_file_sync(&root, "../../../outside/report.jsonl", "line1\n", false).unwrap();
+        assert_eq!(Path::new(&saved).parent().unwrap(), dir.path());
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "line1\n");
     }
 }

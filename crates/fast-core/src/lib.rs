@@ -72,6 +72,8 @@ pub mod watch;
 
 #[cfg(test)]
 mod perf_tests;
+#[cfg(test)]
+pub(crate) mod test_strict;
 
 pub use error::{CoreError, Result};
 

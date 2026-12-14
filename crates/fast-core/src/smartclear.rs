@@ -877,4 +877,23 @@ mod tests {
         assert!(p.skip.contains(&own[0]));
         assert!(!p.temp.is_empty());
     }
+
+    #[test]
+    fn empty_places_zero_byte_files_and_200_item_scan_meet_budget() {
+        let empty_r = crate::test_strict::strict_no_panic("smartclear.empty", || {
+            run(&Places::default(), &Options::default())
+        });
+        assert!(empty_r.items.is_empty());
+
+        let d = tempfile::tempdir().unwrap();
+        let dl = d.path().join("Downloads");
+        for i in 0..200 {
+            file(&dl.join(format!("item_{i:03}.tmp")), if i == 0 { 0 } else { 1024 }, 400);
+        }
+        let places = Places { downloads: vec![dl], walk: vec![d.path().to_path_buf()], ..Default::default() };
+        let res = crate::test_strict::strict_budget_ms("smartclear.scan_200", 300, || {
+            run(&places, &Options { duplicates: false, ..Default::default() })
+        });
+        assert!(!res.cancelled);
+    }
 }

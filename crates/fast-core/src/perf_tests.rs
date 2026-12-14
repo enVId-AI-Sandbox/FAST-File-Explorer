@@ -284,3 +284,100 @@ fn local_perf_rwlock_writes_never_block_behind_disk_stats_or_listing_io() {
     }
     assert!(writer_ms < 250, "RwLock writes stalled behind concurrent readers ({writer_ms}ms)");
 }
+
+#[test]
+fn ci_safe_algorithmic_latency_and_cache_invalidation_budgets() {
+    crate::test_strict::strict_budget_ms("perf.2k_query_parse", 40, || {
+        for i in 0..2_000 {
+            let q = crate::search::Query::parse(&format!("report_{i} ext:pdf size:>10kb type:file"));
+            assert!(!q.is_empty());
+        }
+    });
+
+    crate::test_strict::strict_budget_ms("perf.4k_stats_cache_ops", 60, || {
+        let mut cache = FolderStatsCache::with_capacity(256);
+        let sample = crate::details::FolderStats {
+            files: 10,
+            folders: 2,
+            total_bytes: 4096,
+            max_depth: 1,
+            largest: Vec::new(),
+            by_type: Vec::new(),
+            newest: None,
+            oldest: None,
+            empty_folders: 0,
+            complete: true,
+        };
+        for i in 0..2_000u64 {
+            let p = std::path::PathBuf::from(format!("/root/dir_{i}"));
+            cache.put(&p, sample.clone(), i);
+            let _ = cache.get(&p, i + 1, 60);
+        }
+        cache.invalidate_affecting(std::path::Path::new("/root/dir_1999"));
+    });
+}
+
+#[test]
+fn local_perf_sniff_and_media_headers_throughput_budget() {
+    if ci_env() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut paths = Vec::with_capacity(240);
+    let ts_xml = b"<?xml version=\"1.0\"?><!DOCTYPE TS><TS version=\"2.1\"></TS>";
+    let mkv_hdr = [0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81, 0x01];
+    for i in 0..120 {
+        let ts_p = tmp.path().join(format!("trans_{i:03}.ts"));
+        fs::write(&ts_p, ts_xml).unwrap();
+        paths.push(ts_p);
+
+        let mkv_p = tmp.path().join(format!("clip_{i:03}.mkv"));
+        fs::write(&mkv_p, mkv_hdr).unwrap();
+        paths.push(mkv_p);
+    }
+
+    crate::test_strict::strict_budget_ms("perf.240_sniff_and_media_headers", 250, || {
+        for p in &paths {
+            let _ = crate::test_strict::strict_ok("perf.sniff_path", crate::sniff::sniff_path(p));
+            let _ = crate::media::read(p);
+        }
+    });
+}
+
+#[test]
+fn ci_safe_aggressive_throughput_ceilings_across_subsystems() {
+    crate::test_strict::strict_budget_ms("perf.10k_remote_url_parses", 80, || {
+        for i in 0..10_000 {
+            let url = format!("sftp://user{i}@files.example.com:22/home/user/dir_{i}/item.tar.gz");
+            let loc = crate::test_strict::strict_ok("perf.parse_url", crate::remote::Location::parse(&url));
+            assert_eq!(loc.protocol, crate::remote::Protocol::Sftp);
+        }
+    });
+
+    crate::test_strict::strict_budget_ms("perf.10k_cache_policy_evals", 80, || {
+        let mut settings = crate::settings::Settings::default();
+        settings.advanced.insert(
+            crate::cachepolicy::KEY.into(),
+            serde_json::json!(["/mnt/nas", "/tmp/scratch"]),
+        );
+        let rules = crate::cachepolicy::rules(&settings);
+        let p = std::path::Path::new("/mnt/nas/projects/sub/file.bin");
+        for _ in 0..10_000 {
+            assert!(crate::cachepolicy::excluded(&rules, p));
+        }
+    });
+
+    crate::test_strict::strict_budget_ms("perf.6_thread_query_and_sizecache_contention", 250, || {
+        let size_cache = Arc::new(parking_lot::Mutex::new(crate::sizecache::SizeCache::default()));
+        crate::test_strict::strict_concurrent("perf.concurrent_ops", 6, move |tid| {
+            for i in 0..500u64 {
+                let q = crate::search::Query::parse(&format!("asset_{tid}_{i} ext:png"));
+                assert!(!q.is_empty());
+                let dir = std::path::PathBuf::from(format!("/work/t{tid}/d{i}"));
+                let mut guard = size_cache.lock();
+                guard.put(&dir, i * 1024, i, 100 + i);
+                assert!(guard.get(&dir).is_some());
+            }
+        });
+    });
+}

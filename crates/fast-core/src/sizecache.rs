@@ -295,4 +295,31 @@ mod tests {
         c.save(&file).unwrap();
         assert_eq!(super::SizeCache::load(&file).get(std::path::Path::new("/a")).unwrap().bytes, 99);
     }
+
+    #[test]
+    fn rejects_unknown_version_handles_invalidate_and_hits_5k_perf_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("badver.json");
+        std::fs::write(&file, br#"{"version":99,"entries":[["/a",{"bytes":1,"files":1,"at":1}]]}"#).unwrap();
+        assert!(SizeCache::load(&file).is_empty(), "unknown on-disk version must be ignored");
+
+        let mut c = SizeCache::default();
+        c.put(Path::new("/work/docs/"), 42, 3, 100);
+        c.invalidate(Path::new("/work/docs"));
+        assert!(c.get(Path::new("/work/docs/")).is_none());
+        assert_eq!(c.memory_bytes(), 0);
+
+        crate::test_strict::strict_budget_ms("sizecache.5k_ops", 250, || {
+            for i in 0..5_000u64 {
+                c.put(Path::new(&format!("/bulk/dir_{i}")), i * 1024, i % 100, i);
+            }
+            let (dir_items, _, total_items, _) = c.stats_under(Path::new("/bulk"));
+            assert_eq!(dir_items, 5_000);
+            assert_eq!(total_items, 5_000);
+            c.trim(128);
+            assert_eq!(c.len(), 128);
+            c.trim(0);
+            assert!(c.is_empty());
+        });
+    }
 }

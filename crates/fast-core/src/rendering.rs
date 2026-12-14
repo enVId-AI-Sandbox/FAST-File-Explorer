@@ -420,4 +420,16 @@ mod tests {
         assert!(backends.contains(&"software".to_string()));
         let _ = detect_adapters();
     }
+
+    #[test]
+    fn unknown_requested_backend_falls_back_cleanly_within_budget() {
+        let avail: Vec<String> = ["auto", "vulkan", "software"].iter().map(|s| (*s).into()).collect();
+        crate::test_strict::strict_budget_ms("rendering.fallback_10k", 80, || {
+            for _ in 0..10_000 {
+                let b = resolve_backend("nonexistent_gpu", true, Tier::Balanced, 50, &avail);
+                assert!(!b.is_empty());
+                assert!(avail.contains(&b) || b == "software");
+            }
+        });
+    }
 }

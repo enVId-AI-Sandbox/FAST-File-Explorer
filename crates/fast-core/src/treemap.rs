@@ -202,4 +202,29 @@ mod tests {
         assert!(a.tree.children[0].children.is_empty());
         assert_eq!(a.largest.len(), 2);
     }
+
+    #[test]
+    fn handles_zero_byte_trees_extreme_bounds_and_analyzes_1k_files_fast() {
+        let empty = tempfile::tempdir().unwrap();
+        let e_idx = Index::scan(&[empty.path().to_path_buf()], &ScanOptions::default());
+        let zero = analyze(&e_idx, 0, &TreeOptions { max_depth: 0, max_children: 0, min_fraction: 1.0, largest_files: 0 });
+        assert_eq!(zero.total_bytes, 0);
+        assert!(zero.tree.children.is_empty());
+        assert!(zero.largest.is_empty());
+
+        let big = tempfile::tempdir().unwrap();
+        for f in 0..20 {
+            let sub = big.path().join(format!("dir_{f:02}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for j in 0..50 {
+                std::fs::write(sub.join(format!("item_{j:02}.bin")), b"123456").unwrap();
+            }
+        }
+        let idx = Index::scan(&[big.path().to_path_buf()], &ScanOptions { threads: 2, ..Default::default() });
+        let analyzed = crate::test_strict::strict_budget_ms("treemap.analyze_1k", 80, || {
+            analyze(&idx, 0, &TreeOptions::default())
+        });
+        assert_eq!(analyzed.file_count, 1_000);
+        assert_eq!(analyzed.total_bytes, 6_000);
+    }
 }

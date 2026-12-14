@@ -815,4 +815,36 @@ mod tests {
         assert_eq!(fs::read_dir(&work).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("fast-edit")).count(), 0);
         let _ = fs::remove_dir_all(work);
     }
+
+    #[test]
+    fn rejects_traversal_names_and_leaves_archive_unchanged() {
+        let work = tmp("guard");
+        let root = work.join("base");
+        base_tree(&root);
+        let archive = work.join("t.zip");
+        crate::archive::compress(&[root.join("docs")], &archive, &no()).unwrap();
+        let snapshot = fs::read(&archive).unwrap();
+
+        for bad_name in ["../escape.txt", "..\\escape.txt", "sub/nested", ""] {
+            let r_rename = crate::test_strict::strict_no_panic("edit.bad_rename", || {
+                rename(&archive, "docs/a.txt", bad_name, &no())
+            });
+            let _ = crate::test_strict::strict_err("edit.bad_rename_err", r_rename);
+            let r_create = crate::test_strict::strict_no_panic("edit.bad_create", || {
+                create(&archive, "docs", bad_name, false, &no())
+            });
+            let _ = crate::test_strict::strict_err("edit.bad_create_err", r_create);
+        }
+
+        assert_eq!(fs::read(&archive).unwrap(), snapshot);
+        assert_eq!(
+            fs::read_dir(&work)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().contains("fast-edit"))
+                .count(),
+            0
+        );
+        let _ = fs::remove_dir_all(work);
+    }
 }

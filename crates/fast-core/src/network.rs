@@ -427,4 +427,19 @@ mod tests {
         assert_eq!(port_kind("Wi-Fi"), ConnectionKind::Wifi);
         assert_eq!(port_kind("USB 10/100/1000 LAN"), ConnectionKind::Wired);
     }
+
+    #[test]
+    fn parses_malformed_routes_and_classifies_at_high_rate_without_panicking() {
+        assert_eq!(default_route_interface(""), None);
+        assert_eq!(default_route_interface("header\ngarbage_row_short\neth0 00000000 0 0 0 0 not_a_num 0\n"), Some("eth0".into()));
+        assert_eq!(port_of_device("", "en0"), None);
+        assert_eq!(default_interface("no interface line"), None);
+
+        crate::test_strict::strict_budget_ms("network.classify_10k", 80, || {
+            for i in 0..10_000 {
+                let kind = classify_windows_adapter(if i % 2 == 0 { 6 } else { 71 }, "Intel Wi-Fi");
+                assert_ne!(kind, ConnectionKind::Cellular);
+            }
+        });
+    }
 }

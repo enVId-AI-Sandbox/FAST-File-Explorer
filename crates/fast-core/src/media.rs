@@ -495,4 +495,35 @@ mod tests {
         let mf = read(&mkv_path);
         assert_eq!(mf.iter().find(|f| f.label == "Frame size").map(|f| f.value.as_str()), Some("1920 × 1080"));
     }
+
+    #[test]
+    fn corrupt_zero_division_and_truncated_media_never_panic_within_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let payloads: &[(&str, &[u8])] = &[
+            ("empty.mp4", b""),
+            ("trunc.mp4", b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"),
+            ("huge_atom.mp4", b"\xff\xff\xff\xffmoov\xff\xff\xff\xffmvhd"),
+            ("zero_dim.avi", b"RIFF\x40\x00\x00\x00AVI avih\x00\x00\x00\x00"),
+            ("bad_ebml.mkv", &[0x1A, 0x45, 0xDF, 0xA3, 0xFF, 0xFF, 0xFF, 0xFF]),
+            ("bad.jpg", b"\xff\xd8\xff\xe1\xff\xffgarbage"),
+            ("bad.mp3", b"ID3\x04\x00\x00\x7f\x7f\x7f\x7f"),
+        ];
+        for (name, data) in payloads {
+            let p = tmp.path().join(name);
+            std::fs::write(&p, data).unwrap();
+            let _ = crate::test_strict::strict_no_panic("media.corrupt_read", || read(&p));
+        }
+
+        // Batch header probe across 100 files finishes well below 150ms.
+        let batch_dir = tmp.path().join("batch");
+        std::fs::create_dir_all(&batch_dir).unwrap();
+        for i in 0..100 {
+            std::fs::write(batch_dir.join(format!("clip_{i:02}.mkv")), [0x1A, 0x45, 0xDF, 0xA3, 0x00]).unwrap();
+        }
+        crate::test_strict::strict_budget_ms("media.read_100_headers", 150, || {
+            for i in 0..100 {
+                let _ = read(&batch_dir.join(format!("clip_{i:02}.mkv")));
+            }
+        });
+    }
 }

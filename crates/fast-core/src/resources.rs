@@ -748,4 +748,24 @@ mod tests {
         assert_eq!(auto_low.tier, Tier::Saver);
         assert_eq!(auto_low.io_threads, 1);
     }
+
+    #[test]
+    fn zero_core_zero_ram_degenerate_hardware_clamps_safely_within_budget() {
+        let extreme = sys(0, 0, true, Some(0.0));
+        let budget = crate::test_strict::strict_no_panic("resources.zero_hw", || {
+            compute(&Performance::default(), &extreme)
+        });
+        assert!(budget.io_threads >= 1);
+        assert!(budget.index_threads >= 1);
+        assert_eq!(budget.tier, Tier::Saver);
+
+        crate::test_strict::strict_budget_ms("resources.5k_compute", 60, || {
+            let perf = Performance::default();
+            let hw = sys(16, 32, false, Some(100.0));
+            for _ in 0..5_000 {
+                let b = compute(&perf, &hw);
+                assert!(b.io_threads >= 1);
+            }
+        });
+    }
 }

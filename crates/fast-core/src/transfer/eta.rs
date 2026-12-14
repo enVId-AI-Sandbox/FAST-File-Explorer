@@ -454,7 +454,7 @@ impl EtaTracker {
     /// `done` the finished share of the job (0..=1); `copying` seconds spent copying.
     /// Returns the smoothed estimate and the confidence.
     pub fn update(&mut self, raw: Option<f64>, dt: f64, done: f64, copying: f64) -> (Option<f64>, f64) {
-        let Some(raw) = raw.filter(|r| r.is_finite()) else {
+        let Some(raw) = raw.filter(|r| r.is_finite() && *r >= 0.0) else {
             self.finishes.clear();
             self.shown = None;
             self.trusted = false;
@@ -716,6 +716,28 @@ mod scale_tests {
             }
             let moved = (shown - (start - 3.0)) / (left * 1.1 - (start - 3.0));
             assert!((0.0..=1.0).contains(&moved), "{left}: moved {moved}");
+        }
+    }
+
+    #[test]
+    fn ignores_nan_inf_and_negative_samples_without_poisoning_estimates() {
+        let mut model = EtaModel::new(None);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            model.observe_file(1024 * 1024, bad);
+            model.observe_chunk(1024 * 1024, bad);
+        }
+        assert!(model.params().is_none(), "poisoned samples must not synthesize bogus params");
+
+        model.observe_file(0, 0.01);
+        model.observe_file(2 * 1024 * 1024, 0.05);
+        let p = model.params().expect("valid observations recover model");
+        assert!(p.per_file_secs.is_finite() && p.per_file_secs >= 0.0);
+        assert!(p.per_mb_secs.is_finite() && p.per_mb_secs >= 0.0);
+
+        let mut tracker = EtaTracker::default();
+        for invalid in [Some(f64::NAN), Some(f64::INFINITY), Some(-5.0), None] {
+            let (shown, _) = tracker.update(invalid, 0.5, 0.5, 10.0);
+            assert!(shown.is_none_or(|v| v.is_finite() && v >= 0.0));
         }
     }
 }

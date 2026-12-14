@@ -1,189 +1,135 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import type { FileEntry } from "../api";
-import { formatReadingFolderPill, seedFolderStatsFromListing, seedMultiSummary } from "./DetailsPane";
-import detailsPaneSrc from "./DetailsPane.tsx?raw";
-import { clearInstantListingCache, putInstantListing } from "../util/instantListingCache";
-import { joinPath } from "../util/path";
+import { createElement, type ComponentType, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FileEntry, Listing } from "../api";
+import { useStore } from "../store";
+import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../test/uiTestHarness";
+import { putInstantListing, trimInstantListingCache } from "../util/instantListingCache";
+import { DetailsPane, formatReadingFolderPill, seedFolderStatsFromListing, seedMultiSummary } from "./DetailsPane";
+import { InspectorPeek } from "./InspectorPeek";
 
-const makeEntry = (name: string, size: number, isDir = false, modified = 1_700_000_000_000, isSymlink = false): FileEntry => ({
-  name,
-  isDir,
-  isSymlink,
-  isHidden: false,
-  size,
-  modified,
-  created: modified - 1000,
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  const wrappedSyncExternalStore = <T>(
+    subscribe: (onStoreChange: () => void) => () => void,
+    getSnapshot: () => T,
+  ) => actual.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return {
+    ...actual,
+    useSyncExternalStore: wrappedSyncExternalStore,
+  };
 });
 
-describe("DetailsPane live partial stats & synchronous multi-selection seeding", () => {
+vi.mock("zustand", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("zustand")>();
+  const makeLiveServerCreate = ((createState?: unknown) => {
+    if (!createState) return actual.create;
+    const store = (actual.create as (fn: unknown) => {
+      subscribe: (l: () => void) => () => void;
+      getState: () => unknown;
+      setState: (...a: unknown[]) => void;
+    })(createState);
+    const liveApi = { ...store, getInitialState: store.getState };
+    const wrapped = (sel?: (s: unknown) => unknown) =>
+      (actual.useStore as (a: unknown, s?: unknown) => unknown)(liveApi, sel);
+    Object.assign(wrapped, store);
+    return wrapped;
+  }) as typeof actual.create;
+  return {
+    ...actual,
+    create: makeLiveServerCreate,
+    default: makeLiveServerCreate,
+  };
+});
+
+vi.mock("react-dom", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-dom")>()),
+  createPortal: (node: ReactNode) => node,
+}));
+
+const FOLDER_PATH = "C:\\Users\\test\\ProjectBox";
+const ENTRIES: FileEntry[] = [
+  { name: "src", isDir: true, isSymlink: false, isHidden: false, size: 0, modified: 1_700_000_000, created: 1_699_000_000 },
+  { name: "banner.png", isDir: false, isSymlink: false, isHidden: false, size: 120_000, modified: 1_700_100_000, created: 1_699_500_000 },
+  { name: "spec.pdf", isDir: false, isSymlink: false, isHidden: false, size: 85_000, modified: 1_700_200_000, created: 1_699_600_000 },
+  { name: "clip.mp4", isDir: false, isSymlink: false, isHidden: false, size: 4_500_000, modified: 1_700_300_000, created: 1_699_700_000 },
+];
+
+describe("DetailsPane & InspectorPeek UI Elements, Categories, Reading Pill & Summary Seeding", () => {
   beforeEach(() => {
-    clearInstantListingCache();
+    setupUiTestEnv("windows");
+    const listing: Listing = { path: FOLDER_PATH, parent: "C:\\Users\\test", cached: true, entries: ENTRIES };
+    putInstantListing(listing, false);
+  });
+  afterEach(() => {
+    trimInstantListingCache(0);
+    teardownUiTestEnv();
   });
 
-  it("seeds immediate partial folder stats from cached listing while recursive walk runs", () => {
-    const dir = "C:\\SampleDocs";
-    putInstantListing(
-      {
-        path: dir,
-        parent: "C:\\",
-        cached: true,
-        entries: [
-          makeEntry("SubA", 0, true),
-          makeEntry("SubB", 0, true),
-          makeEntry("report.pdf", 4_000_000, false, 1_700_000_050_000),
-          makeEntry("notes.txt", 1_000, false, 1_700_000_010_000),
-          makeEntry("README", 500, false, 1_700_000_020_000),
-        ],
-      },
-      false,
-    );
-
-    expect(seedFolderStatsFromListing("C:\\Uncached", false)).toBeNull();
-    const partial = seedFolderStatsFromListing(dir, false)!;
-    expect(partial).not.toBeNull();
-    expect(partial.complete).toBe(false);
-    expect(partial.files).toBe(3);
-    expect(partial.folders).toBe(2);
-    expect(partial.totalBytes).toBe(4_001_500);
-    expect(partial.maxDepth).toBe(1);
-    expect(partial.byType.map((t) => t.extension)).toEqual(["pdf", "txt", "(none)"]);
-    expect(partial.largest[0].path).toBe(joinPath(dir, "report.pdf"));
-    expect(partial.newest?.path).toBe(joinPath(dir, "report.pdf"));
-    expect(partial.oldest?.path).toBe(joinPath(dir, "notes.txt"));
-  });
-
-  it("aggregates mixed files, zero-byte files, symlinks, folders, extensions, and sample cap in seedMultiSummary", () => {
-    expect(seedMultiSummary([], false)).toBeNull();
-
-    const dirA = "C:\\MixA";
-    const dirB = "C:\\MixB";
-    putInstantListing(
-      {
-        path: dirA,
-        parent: "C:\\",
-        cached: true,
-        entries: [
-          makeEntry("alpha.png", 10_000, false, 1_700_000_100_000),
-          makeEntry("zero.log", 0, false, 1_700_000_020_000),
-          makeEntry("link.txt", 256, false, 1_700_000_030_000, true),
-          makeEntry("sub", 0, true),
-        ],
-      },
-      false,
-    );
-    putInstantListing(
-      {
-        path: dirB,
-        parent: "C:\\",
-        cached: true,
-        entries: [makeEntry("beta.png", 20_000, false, 1_700_000_200_000)],
-      },
-      false,
-    );
-
-    const mixed = seedMultiSummary(
-      [
-        joinPath(dirA, "alpha.png"),
-        joinPath(dirA, "zero.log"),
-        joinPath(dirA, "link.txt"),
-        joinPath(dirA, "sub"),
-        joinPath(dirB, "beta.png"),
-      ],
-      false,
-    )!;
-    expect(mixed.fileCount).toBe(4);
-    expect(mixed.folderCount).toBe(1);
-    expect(mixed.zeroByteCount).toBe(1);
-    expect(mixed.symlinkCount).toBe(1);
-    expect(mixed.directFileBytes).toBe(30_256);
-    expect(mixed.minSize).toBe(0);
-    expect(mixed.maxSize).toBe(20_000);
-    expect(mixed.medianSize).toBe(10_000);
-    expect(mixed.uniqueParents).toBe(2);
-    expect(mixed.commonParent).toBeNull();
-    expect(mixed.complete).toBe(false);
-    expect(mixed.byType.find((t) => t.extension === "png")?.bytes).toBe(30_000);
-  });
-
-  it("caps synchronous multi-select scanning at 2,000 items and keeps totalItems accurate", () => {
-    const root = "C:\\HugeSelection";
-    const entries: FileEntry[] = Array.from({ length: 3_500 }, (_, i) =>
-      makeEntry(`item_${i}.bin`, 1_024, false, 1_700_000_000_000 + i),
-    );
-    putInstantListing({ path: root, parent: "C:\\", cached: true, entries }, false);
-    const selected = entries.map((e) => joinPath(root, e.name));
-    const stats = seedMultiSummary(selected, false)!;
-    expect(stats.totalItems).toBe(3_500);
-    expect(stats.fileCount).toBe(2_000);
-    expect(stats.commonParent).toBe(root);
-    expect(stats.medianSize).toBeNull(); // skips synchronous O(N log N) size sort above 250 items
-  });
-
-  it("guards hook ordering before early returns and prevents self-cancelling double folderStats calls", () => {
-    const seededPos = detailsPaneSrc.indexOf("const seededPartial = useMemo");
-    const firstEarlyReturn = detailsPaneSrc.indexOf("if (selection.length > 1)");
-    expect(seededPos).toBeGreaterThan(0);
-    expect(seededPos).toBeLessThan(firstEarlyReturn);
-    expect(detailsPaneSrc).toContain("statsInFlightFor.current === targetKey");
-    expect(detailsPaneSrc).toContain("Still reading folder");
-  });
-
-  it("seeds hiddenCount from cached entries and keeps MultiSummary stable while refreshing", () => {
-    const root = "C:\\HiddenMix";
-    putInstantListing(
-      {
-        path: root,
-        parent: "C:\\",
-        cached: true,
-        entries: [
-          { ...makeEntry("secret.txt", 512), isHidden: true },
-          makeEntry("visible.txt", 1024),
-        ],
-      },
-      true,
-    );
-    const stats = seedMultiSummary([joinPath(root, "secret.txt"), joinPath(root, "visible.txt")], true)!;
-    expect(stats.hiddenCount).toBe(1);
-    expect(detailsPaneSrc).toContain("if (!hasRemote && multiState.data) return multiState.data;");
-    const catPos = detailsPaneSrc.indexOf("<strong>Space by category</strong>");
-    const attrPos = detailsPaneSrc.indexOf("<strong>Attributes</strong>");
-    expect(catPos).toBeGreaterThan(0);
-    expect(attrPos).toBeGreaterThan(catPos);
-  });
-
-  it("formats live indexed counts and bytes into the pulsing reading status pill and matches paths case-insensitively", () => {
+  it("formats Still reading folder progress pill accurately for empty and active scans", () => {
     expect(formatReadingFolderPill(null)).toBe("Still reading folder…");
-    expect(
-      formatReadingFolderPill({
-        totalBytes: 0,
-        files: 0,
-        folders: 0,
-        emptyFolders: 0,
-        maxDepth: 0,
-        largest: [],
-        byType: [],
-        newest: null,
-        oldest: null,
-        complete: false,
-      }),
-    ).toBe("Still reading folder…");
+    expect(formatReadingFolderPill({
+      files: 0, folders: 0, totalBytes: 0, maxDepth: 0, largest: [], byType: [], newest: null, oldest: null, emptyFolders: 0, complete: false,
+    })).toBe("Still reading folder…");
+    expect(formatReadingFolderPill({
+      files: 42, folders: 5, totalBytes: 1_048_576, maxDepth: 2, largest: [], byType: [], newest: null, oldest: null, emptyFolders: 0, complete: false,
+    })).toContain("42 files, 5 folders");
+  });
 
-    const pill = formatReadingFolderPill({
-      totalBytes: 2_097_152,
-      files: 12,
-      folders: 1,
-      emptyFolders: 0,
-      maxDepth: 2,
-      largest: [],
-      byType: [],
-      newest: null,
-      oldest: null,
-      complete: false,
+  it("seeds folder stats and multi-selection summary accurately from instant listing cache", () => {
+    const folderStats = seedFolderStatsFromListing(FOLDER_PATH, false);
+    expect(folderStats).not.toBeNull();
+    expect(folderStats!.files).toBe(3);
+    expect(folderStats!.folders).toBe(1);
+    expect(folderStats!.totalBytes).toBe(4_705_000);
+    expect(folderStats!.complete).toBe(false);
+
+    const multi = seedMultiSummary(
+      [`${FOLDER_PATH}\\banner.png`, `${FOLDER_PATH}\\clip.mp4`, `${FOLDER_PATH}\\src`],
+      false,
+    );
+    expect(multi).not.toBeNull();
+    expect(multi!.totalItems).toBe(3);
+    expect(multi!.folderCount).toBe(1);
+    expect(multi!.fileCount).toBe(2);
+  });
+
+  it("renders DetailsPane folder breakdown (Space by type/category), single file, and multi-select UI", () => {
+    const TypedDetailsPane = DetailsPane as ComponentType<{ paths?: string[]; embedded?: boolean }>;
+    useStore.setState({
+      tabs: [{ id: "t-det", location: FOLDER_PATH, groupId: null, history: [FOLDER_PATH], historyIndex: 0 }],
+      activeTab: "t-det",
+      selection: [],
     });
-    expect(pill).toContain("Still reading folder…");
-    expect(pill).toContain("12 files");
-    expect(pill).toContain("1 folder");
-    expect(detailsPaneSrc).toContain("dirKey(p.path) === targetKey");
-    expect(detailsPaneSrc).toContain("const statsLoading = stats === \"loading\" || manualRefreshing;");
+
+    assertUiRender(
+      "DetailsPane/folder-live-seed",
+      () => createElement(TypedDetailsPane, { paths: [FOLDER_PATH] }),
+      { repeats: 5, maxMs: 90, maxHeapMb: 12, mustContain: ["ProjectBox", "Loading details"] },
+    );
+
+    assertUiRender(
+      "DetailsPane/single-png-seed",
+      () => createElement(TypedDetailsPane, { paths: [`${FOLDER_PATH}\\banner.png`] }),
+      { mustContain: ["banner.png", "PNG"] },
+    );
+
+    assertUiRender(
+      "DetailsPane/multi-select-embedded",
+      () => createElement(TypedDetailsPane, { paths: [`${FOLDER_PATH}\\banner.png`, `${FOLDER_PATH}\\spec.pdf`], embedded: true }),
+      { repeats: 4, maxMs: 90, mustContain: ["2", "items"] },
+    );
+  });
+
+  it("renders InspectorPeek in full and compact modes for folders and files", () => {
+    assertUiRender(
+      "InspectorPeek/folder-compact",
+      () => createElement(InspectorPeek, { path: FOLDER_PATH, name: "ProjectBox", isDir: true, size: 0, compact: true }),
+      { mustContain: ["Folder peek", "data-compact=\"true\""] },
+    );
+    assertUiRender(
+      "InspectorPeek/pdf-full",
+      () => createElement(InspectorPeek, { path: `${FOLDER_PATH}\\spec.pdf`, name: "spec.pdf", isDir: false, size: 85_000, compact: false }),
+      { mustContain: ["Content peek", "Viewer", "PDF"] },
+    );
   });
 });

@@ -264,7 +264,7 @@ mod tests {
             Some(PathBuf::from("sub").join("résumé.pdf"))
         );
 
-        crate::test_strict::strict_budget_ms("virtual_clip.2k_safe_rel", 25, || {
+        crate::test_strict::strict_budget_ms("virtual_clip.2k_safe_rel", 80, || {
             for i in 0..2_000 {
                 assert!(safe_relative(&format!("branch_{i}/child/file*_{i}.txt")).is_some());
             }

@@ -859,4 +859,37 @@ mod tests {
         };
         assert_eq!(job.touched_dirs(), vec![PathBuf::from("/x"), PathBuf::from("/y"), PathBuf::from("/z")]);
     }
+
+    #[test]
+    fn helper_rejects_malformed_args_and_bulk_delete_meets_budget() {
+        // Missing flags, unknown job kind, and truncated UTF-8 base64 must return exit code 2 without panicking.
+        assert_eq!(helper_main(&[]), 2);
+        let bad_json_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"{\"kind\":\"unknown\"}");
+        let code = crate::test_strict::strict_no_panic("ops.helper_bad_kind", || {
+            helper_main(&["--job-b64".into(), bad_json_b64, "--progress".into(), "ignored".into()])
+        });
+        assert_eq!(code, 2);
+
+        // Bulk delete of 250 files across 10 subfolders completes fast with zero errors.
+        let d = tempfile::tempdir().unwrap();
+        let bulk = d.path().join("bulk-del");
+        for b in 0..10 {
+            let sub = bulk.join(format!("s_{b}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for i in 0..25 {
+                std::fs::write(sub.join(format!("f_{i}.tmp")), b"data").unwrap();
+            }
+        }
+        let reports = Mutex::new(Vec::new());
+        let phase = crate::test_strict::strict_budget_ms("ops.delete_250", 600, || {
+            delete_with_progress(42, std::slice::from_ref(&bulk), true, 4, Arc::new(AtomicBool::new(false)), |p| {
+                reports.lock().push(p);
+            })
+        });
+        assert_eq!(phase, DeletePhase::Done);
+        assert!(!bulk.exists());
+        let last = reports.into_inner().pop().unwrap();
+        assert_eq!(last.error_count, 0);
+        assert!(last.items_done >= 260);
+    }
 }

@@ -1203,4 +1203,42 @@ mod tests {
             Some((900, 600, EstimateSource::BytesRatio))
         );
     }
+
+    #[test]
+    fn concurrent_live_dir_freeze_zero_bytes_edge_and_600_file_scan_budget() {
+        // Zero-byte ratio edge cases must never divide by zero or panic.
+        assert_eq!(estimate_remaining(500, 600, 0, None, None, None, Some(100_000)), None);
+        assert_eq!(estimate_remaining(500, 600, 10_000, None, None, None, Some(0)), None);
+
+        // Concurrent LiveDir mutations + freeze() readers across 6 threads.
+        let root = std::sync::Arc::new(LiveDir::new("root".into()));
+        let r2 = root.clone();
+        crate::test_strict::strict_concurrent("usage.livedir_race", 6, move |tid| {
+            let sub = std::sync::Arc::new(LiveDir::new(format!("w_{tid}")));
+            sub.file_count.store(10, Ordering::Relaxed);
+            sub.files_bytes.store(1024, Ordering::Relaxed);
+            r2.dirs.lock().push(sub);
+            let _ = totals(&r2.freeze());
+        });
+        let (b, f) = totals(&root.freeze());
+        assert_eq!((b, f), (6 * 1024, 6 * 10));
+
+        // 600-file disk usage scan + snapshot save completes fast.
+        let d = tempfile::tempdir().unwrap();
+        for folder in 0..12 {
+            let sub = d.path().join(format!("pkg_{folder:02}"));
+            fs::create_dir_all(&sub).unwrap();
+            for item in 0..50 {
+                fs::write(sub.join(format!("f_{item:02}.dat")), b"abcd").unwrap();
+            }
+        }
+        let analyzed = crate::test_strict::strict_budget_ms("usage.scan_600", 500, || {
+            scan(d.path(), &full()).unwrap_or_else(|| {
+                crate::test_strict::log_error("usage.scan_600_res", "scan returned None unexpectedly");
+                panic!("scan returned None")
+            })
+        });
+        assert_eq!(analyzed.file_count, 600);
+        assert_eq!(analyzed.total_bytes, 2_400);
+    }
 }

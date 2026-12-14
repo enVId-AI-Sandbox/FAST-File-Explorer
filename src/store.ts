@@ -12,6 +12,7 @@ import {
   ownsJob,
   type AppInfo,
   type Budget,
+  type ConnectionKind,
   type Conflict,
   type ConflictInfo,
   type DeleteProgress,
@@ -74,6 +75,8 @@ import {
   type DeviceSnapshot,
 } from "./util/deviceConnection";
 import { navigatorConnectionKind } from "./util/network";
+
+let lastSentNetworkHint: ConnectionKind | null | undefined;
 
 /** The columns shown by default: what was chosen last, or the widths saved before columns could be chosen. */
 function loadColumnSet(): ColumnSet {
@@ -1404,7 +1407,13 @@ export const useStore = create<State>((set, get) => ({
 
   refreshLink: () => {
     const hint = navigatorConnectionKind();
-    void api.networkHintSet(hint).catch(() => {});
+    if (hint !== lastSentNetworkHint) {
+      const prev = lastSentNetworkHint;
+      lastSentNetworkHint = hint;
+      void api.networkHintSet(hint).catch(() => {
+        if (lastSentNetworkHint === hint) lastSentNetworkHint = prev;
+      });
+    }
     void api
       .networkLink()
       .then((link) => {

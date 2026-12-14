@@ -317,13 +317,20 @@ function AppInner() {
     s.init().catch((e) => setFatal(String(e)));
     const firstLink = whenIdle(() => useStore.getState().refreshLink(), 1500);
     // A cable plugged in or Wi-Fi taking over changes what thumbnails of network shares do in automatic mode.
+    const onNetChange = () => {
+      if (!document.hidden && !isSuspended()) useStore.getState().refreshLink();
+    };
+    window.addEventListener("online", onNetChange);
+    window.addEventListener("offline", onNetChange);
+    const navConn = (navigator as Navigator & { connection?: { addEventListener?: (type: string, fn: () => void) => void; removeEventListener?: (type: string, fn: () => void) => void } }).connection;
+    navConn?.addEventListener?.("change", onNetChange);
     let linkTick = 0;
     const linkTimer = setInterval(() => {
       if (document.hidden || isSuspended()) return;
       const intensity = useStore.getState().budget?.intensity ?? 50;
       if (intensity <= 20 && linkTick++ % 3 !== 0) return;
       useStore.getState().refreshLink();
-    }, 10_000);
+    }, 30_000);
     const subscriptions = [
       on("transfer-progress", (p) => useStore.getState().onProgress(p)),
       on("delete-progress", (p) => useStore.getState().onDeleteProgress(p)),
@@ -425,6 +432,9 @@ function AppInner() {
     return () => {
       firstLink();
       clearInterval(linkTimer);
+      window.removeEventListener("online", onNetChange);
+      window.removeEventListener("offline", onNetChange);
+      navConn?.removeEventListener?.("change", onNetChange);
       subscriptions.forEach((p) => void p.then((off) => off()));
     };
   }, []);

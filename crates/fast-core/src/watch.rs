@@ -313,4 +313,36 @@ mod tests {
             assert_eq!(imp::owner(std::path::Path::new("/other/item"), &dirs), None);
         }
     }
+
+    #[test]
+    fn rapid_concurrent_set_dirs_and_drop_never_deadlock_or_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d1 = tmp.path().join("w1");
+        let d2 = tmp.path().join("w2");
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+
+        let (tx, _rx) = mpsc::channel();
+        let watcher = std::sync::Arc::new(Watcher::new(move |batch| {
+            let _ = tx.send(batch);
+        }));
+
+        crate::test_strict::strict_budget_ms("watch.set_dirs_race", 5_000, || {
+            let w_clone = watcher.clone();
+            let p1 = d1.clone();
+            let p2 = d2.clone();
+            crate::test_strict::strict_concurrent("watch.concurrent_retarget", 4, move |tid| {
+                for step in 0..10 {
+                    if (tid + step) % 3 == 0 {
+                        w_clone.set_dirs(vec![]);
+                    } else {
+                        w_clone.set_dirs(vec![p1.clone(), p2.clone()]);
+                    }
+                    let _ = std::fs::write(p1.join(format!("race_{tid}_{step}.tmp")), b"ok");
+                }
+            });
+            watcher.set_dirs(vec![]);
+            assert_eq!(watcher.watching(), 0);
+        });
+    }
 }

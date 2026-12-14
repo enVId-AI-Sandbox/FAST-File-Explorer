@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CP437, binaryRow, decode, hexRow, lineStarts, lineText, looksLikeText, needleFor, parseOffset, resolveEnc, viewKindOf } from "./util/viewerCore";
+import { assertPerformanceTarget } from "./test/strictHarness";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 
@@ -65,5 +66,21 @@ describe("viewer encodings", () => {
     expect(looksLikeText(bytes("hello\n"))).toBe(true);
     expect(looksLikeText(Uint8Array.of(1, 2, 0, 3))).toBe(false);
     expect(looksLikeText(Uint8Array.of(0xff, 0xfe, 0x41, 0))).toBe(true);
+  });
+
+  it("handles empty buffers, odd UTF-16 byte lengths, and indexes 10k lines within budget", () => {
+    expect(resolveEnc(Uint8Array.of(), "auto")).toEqual({ enc: "utf-8", bom: 0 });
+    expect(lineStarts(Uint8Array.of(), "utf-8")).toEqual([0]);
+    expect(decode(Uint8Array.of(0xff, 0xfe, 0x41), "utf-16le")).toBeTypeOf("string");
+    expect(lineStarts(Uint8Array.of(0x41, 0x0a, 0x42), "utf-16le")).toEqual([0]);
+    expect(parseOffset("")).toBeNull();
+    expect(parseOffset("0xNOTHEX")).toBeNull();
+
+    const bigLines = new TextEncoder().encode("line payload\n".repeat(10_000));
+    assertPerformanceTarget("viewerCore.10k_lines", 35, () => {
+      const starts = lineStarts(bigLines, "utf-8");
+      expect(starts.length).toBe(10_000);
+      expect(lineText(bigLines, starts[9999], bigLines.length, "utf-8")).toBe("line payload");
+    });
   });
 });

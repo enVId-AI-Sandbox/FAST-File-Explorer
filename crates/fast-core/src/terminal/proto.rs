@@ -168,4 +168,27 @@ mod tests {
         assert_eq!(osc7_cwd(&mut carry, b"plain text\r\n"), None);
         assert!(carry.is_empty());
     }
+
+    #[test]
+    fn handles_incomplete_escapes_invalid_utf8_and_caps_carry_buffer() {
+        // Broken percent sequences and raw non-UTF8 bytes must lossy-decode cleanly without panicking.
+        let mut carry = Vec::new();
+        let got = crate::test_strict::strict_no_panic("proto.osc7_bad_pct", || {
+            osc7_cwd(&mut carry, b"\x1b]7;file://box/dir/%ZZ%2%FF%FE/end\x07")
+        });
+        assert!(got.is_some());
+
+        // Oversized unterminated ESC carry (>4096 bytes) must drop rather than growing unboundedly.
+        let mut big = Vec::new();
+        let mut noisy = vec![b'\x1b'];
+        noisy.resize(5000, b'x');
+        assert_eq!(osc7_cwd(&mut big, &noisy), None);
+        assert!(big.is_empty(), "oversized carry buffer exceeded cap: {}", big.len());
+
+        // Malformed JSON frames must fail deserialization cleanly.
+        let _ = crate::test_strict::strict_err(
+            "proto.bad_frame",
+            serde_json::from_str::<Frame>(r#"{"id":1,"cmd":"nonexistent"}"#),
+        );
+    }
 }

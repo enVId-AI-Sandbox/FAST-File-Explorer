@@ -253,7 +253,7 @@ export function setupUiTestEnv(os: "windows" | "macos" | "linux" | "android" = "
   };
 
   const makeEl = (): Record<string, unknown> => ({
-    style: { setProperty: () => {}, removeProperty: () => {} },
+    style: { setProperty: () => {}, removeProperty: () => {}, getPropertyValue: () => "", zoom: "" },
     dataset: {},
     classList: { add: () => {}, remove: () => {}, toggle: () => {}, contains: () => false },
     setAttribute: () => {},

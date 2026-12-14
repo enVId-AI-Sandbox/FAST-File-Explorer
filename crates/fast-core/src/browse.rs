@@ -1147,4 +1147,81 @@ mod tests {
             let _ = fs::remove_dir_all(work);
         }
     }
+
+    #[test]
+    fn corrupt_archives_adversarial_urls_backslash_traversal_and_concurrent_indexing() {
+        // 1. Adversarial Loc::parse cases (exclamation marks in path, uppercase extensions, invalid shapes).
+        let with_bang = Loc::parse("archive:///Users/wow!folder/bundle.ZIP!/sub/file.txt").unwrap();
+        assert_eq!(with_bang.archive, PathBuf::from("/Users/wow!folder/bundle.ZIP"));
+        assert_eq!(with_bang.inner, "sub/file.txt");
+        assert!(Loc::parse("archive:///tmp/notanarchive!/x").is_none());
+        assert!(Loc::parse("/plain/path/a.zip").is_none());
+
+        // 2. Corrupt zip/tar.gz payloads never panic and always return Err.
+        let work = tmp("corrupt");
+        for (name, bytes) in [
+            ("broken.zip", b"PK\x03\x04corrupt_zip_payload".as_slice()),
+            ("broken.tar.gz", b"\x1f\x8b\x08\x00not_valid_gzip".as_slice()),
+            ("empty.zip", b"".as_slice()),
+        ] {
+            let p = work.join(name);
+            fs::write(&p, bytes).unwrap();
+            let res = crate::test_strict::strict_no_panic("browse.corrupt", || index(&p));
+            let _ = crate::test_strict::strict_err("browse.corrupt_err", res);
+        }
+
+        // 3. Backslash and Windows drive-letter traversal entries must be neutralized when unpacking.
+        let escape_tar = work.join("win_escape.tar");
+        let mut tar_buf = Vec::new();
+        for bad_name in [b"..\\..\\win_pwn.txt".as_slice(), b"C:\\abs_pwn.txt".as_slice()] {
+            let mut hdr = [0u8; 512];
+            hdr[..bad_name.len()].copy_from_slice(bad_name);
+            hdr[100..107].copy_from_slice(b"0000644");
+            hdr[108..115].copy_from_slice(b"0000000");
+            hdr[116..123].copy_from_slice(b"0000000");
+            hdr[124..135].copy_from_slice(b"00000000003");
+            hdr[136..147].copy_from_slice(b"00000000000");
+            hdr[156] = b'0';
+            hdr[257..262].copy_from_slice(b"ustar");
+            hdr[148..156].copy_from_slice(b"        ");
+            let sum: u32 = hdr.iter().map(|b| *b as u32).sum();
+            hdr[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            tar_buf.extend_from_slice(&hdr);
+            let mut body = [0u8; 512];
+            body[..3].copy_from_slice(b"bad");
+            tar_buf.extend_from_slice(&body);
+        }
+        tar_buf.extend_from_slice(&[0u8; 1024]);
+        fs::write(&escape_tar, tar_buf).unwrap();
+        let dest = work.join("safe-out");
+        let out = crate::test_strict::strict_ok(
+            "browse.win_traversal_extract",
+            extract_items(&escape_tar, &[String::new()], &dest, &AtomicBool::new(false), &mut |_, _, _| {}),
+        );
+        assert_eq!(out.files, 0);
+        assert!(!work.join("win_pwn.txt").exists());
+        assert!(!dest.join("win_pwn.txt").exists());
+
+        // 4. Build a 250-entry zip archive and hammer index() concurrently within strict latency budget.
+        let src_tree = work.join("many");
+        fs::create_dir_all(&src_tree).unwrap();
+        for i in 0..250 {
+            fs::write(src_tree.join(format!("item_{i:03}.txt")), b"payload").unwrap();
+        }
+        let fast_zip = work.join("many.zip");
+        crate::archive::compress(&[src_tree], &fast_zip, &AtomicBool::new(false)).unwrap();
+        clear_cache();
+        let z_arc = Arc::new(fast_zip);
+        crate::test_strict::strict_budget_ms("browse.concurrent_zip_index", 500, || {
+            let z2 = z_arc.clone();
+            crate::test_strict::strict_concurrent("browse.index_workers", 4, move |_| {
+                let items = crate::test_strict::strict_ok("browse.index", index(&z2));
+                assert!(items.len() >= 250);
+                let entries = entries_in(&items, "many", true);
+                assert_eq!(entries.len(), 250);
+            });
+        });
+
+        let _ = fs::remove_dir_all(work);
+    }
 }

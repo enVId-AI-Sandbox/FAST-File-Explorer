@@ -133,6 +133,50 @@ function rememberSize(m: FolderSize & { dir: string }) {
 }
 
 const EMPTY_SEL = new Set<string>();
+const MAX_LIVE_DIFF_ENTRIES = 50_000;
+const MAX_SIZE_IPC_NAMES = 4_000;
+
+export interface StreamAccumulator {
+  entries: FileEntry[];
+  foldersDone: number;
+  filesDone: number;
+}
+
+export function createStreamAccumulator(): StreamAccumulator {
+  return { entries: [], foldersDone: 0, filesDone: 0 };
+}
+
+/** O(batch) incremental stream accumulation (avoids O(N^2) scans and argument-spread stack limits). */
+export function pushStreamEntries(acc: StreamAccumulator, batch: FileEntry[], restart: boolean): void {
+  if (restart) {
+    acc.entries = batch.slice();
+    let folders = 0;
+    let files = 0;
+    for (let i = 0; i < acc.entries.length; i++) {
+      if (acc.entries[i].isDir) folders++;
+      else files++;
+    }
+    acc.foldersDone = folders;
+    acc.filesDone = files;
+    return;
+  }
+  for (let i = 0; i < batch.length; i++) {
+    const e = batch[i];
+    acc.entries.push(e);
+    if (e.isDir) acc.foldersDone++;
+    else acc.filesDone++;
+  }
+}
+
+/** Cap initial folder-size IPC probes on massive directories so 1M folders open without JSON IPC stalls. */
+export function capFolderSizeRequestNames(entries: FileEntry[], limit = MAX_SIZE_IPC_NAMES): string[] {
+  const names: string[] = [];
+  for (let i = 0; i < entries.length && names.length < limit; i++) {
+    const e = entries[i];
+    if (e.isDir && !e.isSymlink) names.push(e.name);
+  }
+  return names;
+}
 
 let listTickets = 0;
 
@@ -347,22 +391,13 @@ export function FileView({ path }: { path: string }) {
       if (ticket !== undefined) {
         try {
           // Listen before asking, so the first batch cannot be missed.
-          let seen: FileEntry[] = [];
+          const streamAcc = createStreamAccumulator();
+          let paintedInitialLargeStream = false;
           const un = await on("dir-chunk", (c) => {
             if (!alive || c.ticket !== ticket) return;
-            if (c.restart) {
-              seen = [...c.entries];
-            } else if (c.entries.length > 0) {
-              seen.push(...c.entries);
-            }
+            pushStreamEntries(streamAcc, c.entries, !!c.restart);
             const fromSystem = c.total > 0;
             const total = fromSystem ? c.total : visit && visit.count > c.done ? visit.count : 0;
-            let foldersDone = 0;
-            let filesDone = 0;
-            for (const e of seen) {
-              if (e.isDir) foldersDone++;
-              else filesDone++;
-            }
             if (c.entries.length === 0) {
               if (!over && total > 0) {
                 setLoading(true);
@@ -370,8 +405,8 @@ export function FileView({ path }: { path: string }) {
                   loadingDir: {
                     path,
                     done: c.done,
-                    foldersDone,
-                    filesDone,
+                    foldersDone: streamAcc.foldersDone,
+                    filesDone: streamAcc.filesDone,
                     total,
                     totalFrom: fromSystem ? "system" : "last-visit",
                     lastMs: visit?.ms,
@@ -382,25 +417,25 @@ export function FileView({ path }: { path: string }) {
               return;
             }
             // Batches are drawn at a steady pace, the latest one standing for those skipped, so a fast device cannot
-            // keep a slow computer busy redrawing.
+            // keep a slow computer busy redrawing. Past 50k items, paint initial rows immediately then keep updating
+            // the progress counter in O(1) without repeatedly re-sorting huge partial arrays mid-flight.
             pacer.push(() => {
               if (!alive || over) return;
               const t = performance.now();
-              let fCount = 0;
-              let fileCount = 0;
-              for (const e of seen) {
-                if (e.isDir) fCount++;
-                else fileCount++;
-              }
               partialStreamRef.current = true;
-              setListing({ path, parent: parentPath(path), entries: [...seen], cached: false });
+              if (streamAcc.entries.length <= MAX_LIVE_DIFF_ENTRIES || !paintedInitialLargeStream) {
+                const capPreview = streamAcc.entries.length > MAX_LIVE_DIFF_ENTRIES;
+                paintedInitialLargeStream = capPreview;
+                const snapshot = capPreview ? streamAcc.entries.slice(0, MAX_LIVE_DIFF_ENTRIES) : streamAcc.entries.slice();
+                setListing({ path, parent: parentPath(path), entries: snapshot, cached: false });
+              }
               setLoading(true);
               useStore.setState({
                 loadingDir: {
                   path,
                   done: c.done,
-                  foldersDone: fCount,
-                  filesDone: fileCount,
+                  foldersDone: streamAcc.foldersDone,
+                  filesDone: streamAcc.filesDone,
                   total,
                   totalFrom: total ? (fromSystem ? "system" : "last-visit") : undefined,
                   lastMs: visit?.ms,
@@ -422,7 +457,7 @@ export function FileView({ path }: { path: string }) {
           pacer.cancel();
           if (alive) {
             partialStreamRef.current = false;
-            const finalEntries = l.streamed ? seen : l.entries;
+            const finalEntries = l.streamed ? streamAcc.entries : l.entries;
             applyReconciledListing({ ...l, entries: finalEntries });
             if (isSshLoc(l.path)) void useTerminal.getState().openForSsh(l.path);
             if (Date.now() - startedAt > 800) rememberVisit(path, finalEntries.length, Date.now() - startedAt);
@@ -553,7 +588,7 @@ export function FileView({ path }: { path: string }) {
     const same = sizedPath.current === current.path;
     sizedPath.current = current.path;
     if (!same) setFolderSizes(remember ? { ...(sizesThisSession.get(current.path) ?? {}) } : {});
-    const names = current.entries.filter((e) => e.isDir && !e.isSymlink).map((e) => e.name);
+    const names = capFolderSizeRequestNames(current.entries);
     if (names.length) {
       const policy = {
         remember: adv<boolean>(settings, "files.sizeCache"),
@@ -658,6 +693,10 @@ export function FileView({ path }: { path: string }) {
   const lastListing = useRef<{ path: string; seen: Map<string, { size: number; modified: number | null }> } | null>(null);
   useEffect(() => {
     if (!current || loading || !liveEnabled || isRemote(path) || isArchiveLoc(path)) return;
+    if (current.entries.length > MAX_LIVE_DIFF_ENTRIES) {
+      lastListing.current = null;
+      return;
+    }
     const before = lastListing.current?.path === path ? lastListing.current.seen : null;
     const recentMs = Math.max(1, adv<number>(settings, "live.recentSeconds")) * 1000;
     const follow = changedSince(path, current.entries, before, recentMs);
@@ -736,7 +775,7 @@ export function FileView({ path }: { path: string }) {
 
   // Items that were moved, deleted or renamed away are no longer selected (wait until complete listing finishes).
   useEffect(() => {
-    if (!current || loading || partialStreamRef.current) return;
+    if (!current || loading || partialStreamRef.current || selected.size === 0) return;
     const names = new Set(current.entries.map((e) => e.name));
     setSelected((prev) => {
       const next = new Set([...prev].filter((n) => names.has(n)));

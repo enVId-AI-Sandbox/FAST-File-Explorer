@@ -189,18 +189,27 @@ fn scan_dir(path: &Path, ctx: &Ctx) -> Vec<Raw> {
 impl Index {
     /// Walk `roots` in parallel and build an index of everything below them.
     pub fn scan(roots: &[PathBuf], opts: &ScanOptions) -> Index {
-        let threads = if opts.threads == 0 {
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
-        } else {
-            opts.threads
-        };
+        // Reuse a single bounded scan pool for default parallelism (`threads == 0`) instead of
+        // spawning and tearing down up to 32 OS threads on every incremental refresh or test scan.
+        static DEFAULT_POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
         let ctx = Ctx { opts, count: AtomicUsize::new(0), truncated: AtomicBool::new(false) };
         let run = || -> Vec<(PathBuf, Vec<Raw>)> {
             roots.par_iter().map(|r| (r.clone(), scan_dir(r, &ctx))).collect()
         };
-        let scanned = match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
-            Ok(pool) => pool.install(run),
-            Err(_) => run(),
+        let scanned = if opts.threads == 0 {
+            let pool = DEFAULT_POOL.get_or_init(|| {
+                let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
+                rayon::ThreadPoolBuilder::new().num_threads(n).build().ok()
+            });
+            match pool {
+                Some(p) => p.install(run),
+                None => run(),
+            }
+        } else {
+            match rayon::ThreadPoolBuilder::new().num_threads(opts.threads).build() {
+                Ok(pool) => pool.install(run),
+                Err(_) => run(),
+            }
         };
 
         let mut idx = Index::default();

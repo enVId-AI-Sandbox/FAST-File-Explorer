@@ -190,11 +190,11 @@ pub(crate) fn scan_dir_stats(
 }
 
 /// Ultra-fast directory scan for folder size totals: skips extension/mtime/filename parsing
-/// completely, only allocating a subdir name for non-symlink child directories.
-pub(crate) fn scan_dir_sizes(
+/// completely, only allocating an `OsString` subdir name for non-symlink child directories (zero UTF-8 transcoding).
+pub(crate) fn scan_dir_sizes_raw(
     path: &Path,
     cancel: Option<&std::sync::atomic::AtomicBool>,
-    on_subdir: &mut dyn FnMut(String),
+    on_subdir: &mut dyn FnMut(std::ffi::OsString),
     on_file: &mut dyn FnMut(u64),
 ) -> Result<()> {
     use std::sync::atomic::Ordering;
@@ -203,6 +203,7 @@ pub(crate) fn scan_dir_sizes(
     }
     #[cfg(windows)]
     {
+        use std::os::windows::ffi::OsStringExt;
         use windows_sys::Win32::Storage::FileSystem::{FindNextFileW, FILE_ATTRIBUTE_DIRECTORY};
         let Some((handle, mut data)) = open_find_ex(path)? else {
             return Ok(());
@@ -223,7 +224,7 @@ pub(crate) fn scan_dir_sizes(
                             .iter()
                             .position(|&c| c == 0)
                             .unwrap_or(data.cFileName.len());
-                        on_subdir(String::from_utf16_lossy(&data.cFileName[..end]));
+                        on_subdir(std::ffi::OsString::from_wide(&data.cFileName[..end]));
                     }
                 } else {
                     let size = ((data.nFileSizeHigh as u64) << 32) | (data.nFileSizeLow as u64);
@@ -250,13 +251,29 @@ pub(crate) fn scan_dir_sizes(
                 continue;
             }
             if ft.is_dir() {
-                on_subdir(e.file_name().to_string_lossy().into_owned());
+                on_subdir(e.file_name());
             } else {
                 on_file(e.metadata().map(|m| m.len()).unwrap_or(0));
             }
         }
         Ok(())
     }
+}
+
+/// String-based wrapper over [`scan_dir_sizes_raw`].
+#[allow(dead_code)]
+pub(crate) fn scan_dir_sizes(
+    path: &Path,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    on_subdir: &mut dyn FnMut(String),
+    on_file: &mut dyn FnMut(u64),
+) -> Result<()> {
+    scan_dir_sizes_raw(
+        path,
+        cancel,
+        &mut |os_name| on_subdir(os_name.to_string_lossy().into_owned()),
+        on_file,
+    )
 }
 
 #[doc(hidden)]
@@ -861,5 +878,25 @@ mod tests {
             crate::test_strict::strict_ok("entry.list_1200_res", list_dir(&perf, true))
         });
         assert_eq!(listed_perf.len(), 1_200);
+
+        fs::create_dir(perf.join("nested_日本語")).unwrap();
+        let mut raw_bytes = 0u64;
+        let mut raw_files = 0u64;
+        let mut raw_subdirs = Vec::new();
+        crate::test_strict::strict_budget_ms("entry.scan_dir_sizes_raw_1200", 200, || {
+            scan_dir_sizes_raw(
+                &perf,
+                None,
+                &mut |name| raw_subdirs.push(name),
+                &mut |sz| {
+                    raw_files += 1;
+                    raw_bytes += sz;
+                },
+            )
+            .unwrap();
+        });
+        assert_eq!(raw_files, 1_200);
+        assert_eq!(raw_bytes, 2_400);
+        assert_eq!(raw_subdirs.len(), 1);
     }
 }

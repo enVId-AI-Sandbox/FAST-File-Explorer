@@ -1556,6 +1556,7 @@ export interface BackendEvents {
   "fs-activity": { dirs: string[]; files: string[] };
   "index-status": IndexStatus;
   "budget-changed": Budget;
+  "tray-dormant": boolean;
   "rendering-changed": RenderingStatus;
   /** A drive was connected or removed, or the free space moved. */
   "drives-changed": { drives: Drive[]; devices: Device[]; added: string[]; removed: string[] };

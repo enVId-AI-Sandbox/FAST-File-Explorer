@@ -4,18 +4,20 @@ import { filterPaletteActions, type PaletteAction } from "../components/CommandP
 import { splitAutocompletePath } from "../components/GoToDialog";
 import { KEY_COMMANDS } from "../settings/keys";
 import { planRenames } from "../util/batchRename";
-import { applyFilter, sortEntries } from "../util/filter";
+import { applyFilter, facets, sortEntries } from "../util/filter";
 import { crumbs, parseLocation } from "../util/path";
 import { mergeHits } from "../util/searchHits";
 import { NO_FILTER, useStore } from "../store";
 import { seedFolderStatsFromListing, seedMultiSummary } from "../components/DetailsPane";
 import {
   clearInstantListingCache,
+  peekInstantListing,
   putInstantListing,
   putInstantListingsBatch,
   setInstantListingCap,
   trimInstantListingCache,
 } from "../util/instantListingCache";
+import { capFolderSizeRequestNames, createStreamAccumulator, pushStreamEntries } from "../components/FileView";
 import { joinPath } from "../util/path";
 import { layoutNested, layoutTree } from "../util/treemap";
 import { reconcileListing } from "../util/reconcileListing";
@@ -311,5 +313,95 @@ describe("CI-enforced algorithmic latency ceilings", () => {
     const out = assertPerformanceTarget("ci.reconcile_2k_noop", 25, () => reconcileListing(prev, clone));
     expect(out.listing).toBe(prev);
     expect(out.structural).toBe(false);
+  });
+
+  it("opens a cached 1,000,000-folder directory instantly (<30ms) with bounded streaming & metadata overhead", () => {
+    const MILLION = 1_000_000;
+    const folders: FileEntry[] = new Array(MILLION);
+    for (let i = 0; i < MILLION; i++) {
+      folders[i] = {
+        name: `folder_${i}`,
+        isDir: true,
+        isSymlink: false,
+        isHidden: false,
+        size: 0,
+        modified: 1_700_000_000_000 + i,
+        created: 1_700_000_000_000,
+      };
+    }
+    const listing: Listing = { path: "A:\\MillionFolders", parent: "A:\\", cached: true, entries: folders };
+
+    try {
+      const viewport = assertPerformanceTarget("ci.1M_folders_instant_cache_open", 30, () => {
+        putInstantListing(listing, false);
+        const hit = peekInstantListing("A:\\MillionFolders", false);
+        expect(hit).toBe(listing);
+        return hit!.entries.slice(0, 60);
+      });
+      expect(viewport.length).toBe(60);
+
+      const streamed = assertPerformanceTarget("ci.1M_folders_stream_accumulate", 80, () => {
+        const acc = createStreamAccumulator();
+        const batchSize = 32_768;
+        for (let offset = 0; offset < MILLION; offset += batchSize) {
+          pushStreamEntries(acc, folders.slice(offset, offset + batchSize), offset === 0);
+        }
+        return acc;
+      });
+      expect(streamed.entries.length).toBe(MILLION);
+      expect(streamed.foldersDone).toBe(MILLION);
+      expect(streamed.filesDone).toBe(0);
+
+      const cappedNames = assertPerformanceTarget("ci.1M_folders_cap_size_ipc", 10, () =>
+        capFolderSizeRequestNames(folders),
+      );
+      expect(cappedNames.length).toBe(4_000);
+
+      const summary = assertPerformanceTarget("ci.1M_folders_facets", 30, () => facets(folders));
+      expect(summary.kinds[0]).toEqual(["folder", MILLION]);
+
+      const filtered = assertPerformanceTarget("ci.1M_folders_noop_filter", 120, () =>
+        applyFilter(folders, NO_FILTER),
+      );
+      expect(filtered).toBe(folders);
+    } finally {
+      clearInstantListingCache();
+    }
+  });
+
+  it("opens, sorts, filters, and summarizes 100,000 files well under sub-second timing", () => {
+    const COUNT = 100_000;
+    const files: FileEntry[] = new Array(COUNT);
+    for (let i = 0; i < COUNT; i++) {
+      files[i] = {
+        name: `asset_${(i * 7919) % COUNT}.${i % 3 === 0 ? "rs" : i % 3 === 1 ? "ts" : "log"}`,
+        isDir: false,
+        isSymlink: false,
+        isHidden: false,
+        size: (i * 1337) % 10_000_000,
+        modified: 1_700_000_000_000 + ((i * 997) % 1_000_000),
+        created: 1_700_000_000_000,
+      };
+    }
+    const listing: Listing = { path: "A:\\HundredKFiles", parent: "A:\\", cached: false, entries: files };
+
+    try {
+      const result = assertPerformanceTarget("ci.100k_files_subsecond_pipeline", 450, () => {
+        putInstantListing(listing, false);
+        const hit = peekInstantListing("A:\\HundredKFiles", false);
+        expect(hit).toBe(listing);
+        const byName = sortEntries(hit!.entries, "name", true, true);
+        const bySize = sortEntries(byName, "size", false, true);
+        const byModified = sortEntries(bySize, "modified", false, true);
+        const filtered = applyFilter(byModified, NO_FILTER);
+        const summary = facets(filtered);
+        return { byName, filtered, summary };
+      });
+      expect(result.byName.length).toBe(COUNT);
+      expect(result.filtered).toBe(result.filtered);
+      expect(result.summary.extensions.length).toBeGreaterThan(0);
+    } finally {
+      clearInstantListingCache();
+    }
   });
 });

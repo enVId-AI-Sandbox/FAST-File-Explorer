@@ -868,6 +868,20 @@ function seedDetailsFromListing(
   };
 }
 
+export function mergeFolderProgressStats(prev: FolderStats | null | undefined, next: FolderStats): FolderStats {
+  if (!prev) return next;
+  return {
+    ...next,
+    totalBytes: next.complete ? next.totalBytes : Math.max(prev.totalBytes, next.totalBytes),
+    files: next.complete ? next.files : Math.max(prev.files, next.files),
+    folders: next.complete ? next.folders : Math.max(prev.folders, next.folders),
+    byType: next.byType.length > 0 ? next.byType : prev.byType,
+    largest: next.largest.length > 0 ? next.largest : prev.largest,
+    newest: next.newest ?? prev.newest,
+    oldest: next.oldest ?? prev.oldest,
+  };
+}
+
 export function formatReadingFolderPill(s: FolderStats | null | undefined): string {
   if (!s) return "Still reading folder…";
   const hasProgress = s.files > 0 || s.folders > 0 || s.totalBytes > 0;
@@ -1012,7 +1026,12 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     }
     let alive = true;
     const unlisten = on("folder-stats-progress", (p) => {
-      if (alive && dirKey(p.path) === targetKey) setLiveProgress(p);
+      if (alive && dirKey(p.path) === targetKey) {
+        setLiveProgress((prev) => ({
+          path: p.path,
+          stats: prev && dirKey(prev.path) === targetKey ? mergeFolderProgressStats(prev.stats, p.stats) : p.stats,
+        }));
+      }
     });
     return () => {
       alive = false;

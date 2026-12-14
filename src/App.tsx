@@ -6,6 +6,7 @@ import { forgetSniffed, trimSniffed } from "./util/sniffCache";
 import { clearOpenerCache, trimOpenerCache } from "./util/opener";
 import { Component, Suspense, lazy, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { adoptJobs, api, on } from "./api";
+import { isTrayDormant, setTrayDormant } from "./util/crashTrail";
 import { adv } from "./settings/advanced";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { CaptionStrip, CommandBar, FilterPanel, Sidebar, TabBar, Toolbar } from "./components/Chrome";
@@ -318,7 +319,7 @@ function AppInner() {
     const firstLink = whenIdle(() => useStore.getState().refreshLink(), 1500);
     // A cable plugged in or Wi-Fi taking over changes what thumbnails of network shares do in automatic mode.
     const onNetChange = () => {
-      if (!document.hidden && !isSuspended()) useStore.getState().refreshLink();
+      if (!document.hidden && !isSuspended() && !isTrayDormant()) useStore.getState().refreshLink();
     };
     window.addEventListener("online", onNetChange);
     window.addEventListener("offline", onNetChange);
@@ -326,7 +327,7 @@ function AppInner() {
     navConn?.addEventListener?.("change", onNetChange);
     let linkTick = 0;
     const linkTimer = setInterval(() => {
-      if (document.hidden || isSuspended()) return;
+      if (document.hidden || isSuspended() || isTrayDormant()) return;
       const intensity = useStore.getState().budget?.intensity ?? 50;
       if (intensity <= 20 && linkTick++ % 3 !== 0) return;
       useStore.getState().refreshLink();
@@ -351,6 +352,9 @@ function AppInner() {
         document.documentElement.toggleAttribute("data-background", !!budget.background);
         document.documentElement.toggleAttribute("data-low-fx", budget.intensity <= 20);
         useStore.setState({ budget });
+      }),
+      on("tray-dormant", (dormant) => {
+        setTrayDormant(dormant);
       }),
       on("rendering-changed", (rendering) => {
         useStore.setState((s) => (s.info ? { info: { ...s.info, rendering } } : {}));

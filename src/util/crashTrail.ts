@@ -5,6 +5,18 @@ import { invoke as rawInvoke } from "@tauri-apps/api/core";
 let queue: string[] = [];
 let timer: ReturnType<typeof setTimeout> | undefined;
 let enabled = true;
+let trayDormant = false;
+
+export function setTrayDormant(dormant: boolean) {
+  trayDormant = dormant;
+  if (dormant) {
+    flushTrail();
+  }
+}
+
+export function isTrayDormant(): boolean {
+  return trayDormant;
+}
 
 /** Commands that run constantly; leaving them out keeps the trail about what matters. */
 export const NOISY_COMMANDS = new Set([
@@ -111,8 +123,10 @@ export function installTrail(state: () => string, report: (kind: string, message
   const onFocus = () => crumb("window focused");
   const onBlur = () => crumb("window lost focus");
   const onVis = () => {
+    const visible = document.visibilityState === "visible" && !trayDormant;
     crumb(`page ${document.visibilityState}`);
-    if (document.visibilityState === "hidden") flushTrail();
+    void rawInvoke("crash_heartbeat", { visible }).catch(() => {});
+    if (!visible) flushTrail();
   };
   const onPageHide = () => {
     crumb("page hidden (unload)");
@@ -122,10 +136,14 @@ export function installTrail(state: () => string, report: (kind: string, message
   window.addEventListener("blur", onBlur);
   document.addEventListener("visibilitychange", onVis);
   window.addEventListener("pagehide", onPageHide);
-  // Once a second the page says it is still alive; when that stops the backend saves a report and closes.
-  const beat = setInterval(() => void rawInvoke("crash_heartbeat", { visible: document.visibilityState === "visible" }).catch(() => {}), 1000);
+  // Report once per second ONLY while visible/active; when hidden or dormant in tray, zero IPCs fire.
+  const beat = setInterval(() => {
+    if (trayDormant || document.visibilityState !== "visible") return;
+    void rawInvoke("crash_heartbeat", { visible: true }).catch(() => {});
+  }, 1000);
   let last = "";
   const poll = setInterval(() => {
+    if (trayDormant || document.visibilityState !== "visible") return;
     gate();
     const s = state();
     if (s !== last) {

@@ -165,12 +165,13 @@ pub fn flush() {
     let _ = std::fs::write(dir.join("last-events.log"), text);
 }
 
-/// Keeps a background thread flushing the trail.
+/// Keeps a background thread flushing the trail cleanly with longer sleeps while hidden.
 pub fn start_flusher() {
     std::thread::Builder::new()
         .name("crashlog-flush".into())
         .spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            let secs = if VISIBLE.load(Ordering::Relaxed) { 2 } else { 5 };
+            std::thread::sleep(std::time::Duration::from_secs(secs));
             flush();
         })
         .ok();
@@ -460,6 +461,14 @@ pub fn heartbeat(visible: bool, close_on_freeze: bool, freeze_secs: u64) {
     FREEZE_MS.store(freeze_secs.clamp(5, 600) * 1000, Ordering::Relaxed);
 }
 
+/// Update window visibility immediately (e.g. when hiding to or restoring from tray).
+pub fn set_visible(visible: bool) {
+    if visible {
+        LAST_BEAT.store(now_ms() as u64, Ordering::Relaxed);
+    }
+    VISIBLE.store(visible, Ordering::Relaxed);
+}
+
 /// Has the page been silent for too long? (`seen`: it has reported at least once, so start-up is not a freeze.)
 pub fn is_frozen(now: u64, last: u64, visible: bool, seen: bool, limit_ms: u64) -> bool {
     seen && visible && now.saturating_sub(last) > limit_ms
@@ -473,9 +482,10 @@ pub fn start_watchdog() {
             let mut tick = now_ms() as u64;
             let mut reported = false;
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(1000));
+                let secs = if VISIBLE.load(Ordering::Relaxed) { 1000 } else { 5000 };
+                std::thread::sleep(std::time::Duration::from_millis(secs));
                 let now = now_ms() as u64;
-                let slept = now.saturating_sub(tick) > 5000;
+                let slept = now.saturating_sub(tick) > secs + 5000;
                 tick = now;
                 if slept {
                     LAST_BEAT.store(now, Ordering::Relaxed);
@@ -719,5 +729,16 @@ mod tests {
         assert_eq!(list(&dir).len(), KEEP_LOGS);
         assert!(delete_one(&dir, "crash-..\\evil.txt").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_visible_false_suppresses_frozen_detection_while_hidden_in_tray() {
+        heartbeat(true, false, 5);
+        assert!(is_frozen(100_000, 1_000, VISIBLE.load(Ordering::Relaxed), true, 5_000));
+        set_visible(false);
+        assert!(!is_frozen(100_000, 1_000, VISIBLE.load(Ordering::Relaxed), true, 5_000));
+        set_visible(true);
+        assert!(VISIBLE.load(Ordering::Relaxed));
+        assert!(!is_frozen(LAST_BEAT.load(Ordering::Relaxed) + 100, LAST_BEAT.load(Ordering::Relaxed), true, true, 5_000));
     }
 }

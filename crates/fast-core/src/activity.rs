@@ -324,8 +324,11 @@ fn start_watchdog() {
         return;
     }
     let _ = std::thread::Builder::new().name("activity-watch".into()).spawn(|| loop {
-        std::thread::sleep(Duration::from_secs(1));
-        with(|l| l.check_hung(Instant::now()));
+        let has_running = with(|l| !l.running.is_empty()).unwrap_or(false);
+        std::thread::sleep(Duration::from_secs(if has_running { 1 } else { 5 }));
+        if with(|l| !l.running.is_empty()).unwrap_or(false) {
+            with(|l| l.check_hung(Instant::now()));
+        }
     });
 }
 

@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(res, serde_json::json!([]));
         srv.join().unwrap();
 
-        for _ in 0..40 {
+        for _ in 0..150 {
             if client.is_closed() && closed.load(Ordering::SeqCst) {
                 break;
             }

@@ -45,4 +45,45 @@ describe("crashTrail noisy command filtering", () => {
       expect(lines.some((l) => l.includes(cmd))).toBe(false);
     }
   });
+
+  it("emits zero heartbeat or context IPC calls while dormant in tray or hidden", async () => {
+    vi.useFakeTimers();
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    vi.doMock("@tauri-apps/api/core", () => ({
+      invoke: vi.fn((cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        return Promise.resolve(null);
+      }),
+    }));
+
+    const { setupUiTestEnv, teardownUiTestEnv } = await import("../test/uiTestHarness");
+    setupUiTestEnv("windows");
+    const doc = globalThis.document as unknown as { visibilityState: string };
+    Object.defineProperty(doc, "visibilityState", { value: "visible", configurable: true });
+
+    const { installTrail, setTrayDormant, isTrayDormant } = await import("./crashTrail");
+    const stop = installTrail(() => "tab=/test", () => {}, () => true);
+
+    vi.advanceTimersByTime(3100);
+    const activeBeats = calls.filter((c) => c.cmd === "crash_heartbeat").length;
+    const activeCtx = calls.filter((c) => c.cmd === "crash_context").length;
+    expect(activeBeats).toBeGreaterThanOrEqual(3);
+    expect(activeCtx).toBeGreaterThanOrEqual(1);
+
+    calls.length = 0;
+    setTrayDormant(true);
+    expect(isTrayDormant()).toBe(true);
+    vi.advanceTimersByTime(10_000);
+    expect(calls.filter((c) => c.cmd === "crash_heartbeat" || c.cmd === "crash_context")).toHaveLength(0);
+
+    setTrayDormant(false);
+    expect(isTrayDormant()).toBe(false);
+    Object.defineProperty(doc, "visibilityState", { value: "hidden", configurable: true });
+    vi.advanceTimersByTime(10_000);
+    expect(calls.filter((c) => c.cmd === "crash_heartbeat" || c.cmd === "crash_context")).toHaveLength(0);
+
+    stop();
+    teardownUiTestEnv();
+    vi.useRealTimers();
+  });
 });

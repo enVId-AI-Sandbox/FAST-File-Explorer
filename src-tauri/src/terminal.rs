@@ -499,4 +499,17 @@ mod tests {
         assert_eq!(split_command(r#""C:\Program Files\Git\bin\bash.exe" --login -i"#), vec![r"C:\Program Files\Git\bin\bash.exe", "--login", "-i"]);
         assert!(split_command("   ").is_empty());
     }
+
+    #[test]
+    fn split_command_handles_double_quotes_apostrophes_and_5k_perf() {
+        assert_eq!(split_command("\"echo hi\" -c \"a b\" it's"), vec!["echo hi", "-c", "a b", "it's"]);
+        assert_eq!(split_command("\"unclosed arg"), vec!["unclosed arg"]);
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..5_000 {
+            let parts = split_command(r#""/usr/bin/env bash" --rcfile "/tmp/my rc" -i"#);
+            assert_eq!(parts.len(), 4);
+        }
+        assert!(t0.elapsed().as_millis() < 80, "split_command 5k exceeded budget");
+    }
 }

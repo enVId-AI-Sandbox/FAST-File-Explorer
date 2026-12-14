@@ -213,6 +213,7 @@ impl SizeCache {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn put_full(
         &mut self,
         path: &Path,

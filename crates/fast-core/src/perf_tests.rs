@@ -396,7 +396,8 @@ fn million_entry_two_phase_scan_and_immediate_size_cache_hits_strict_budget() {
     let total_entries = dir_count * (files_per_dir + 1);
     assert!(total_entries >= 1_000_000);
 
-    let mut folder_entries: Vec<(PathBuf, Vec<(u64, &'static str, i64)>)> = Vec::with_capacity(dir_count);
+    type SimFolderFiles = (PathBuf, Vec<(u64, &'static str, i64)>);
+    let mut folder_entries: Vec<SimFolderFiles> = Vec::with_capacity(dir_count);
     for d in 0..dir_count {
         let mut files = Vec::with_capacity(files_per_dir);
         let base_sz = match d % 6 {

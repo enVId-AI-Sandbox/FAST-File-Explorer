@@ -1371,4 +1371,27 @@ mod tests {
         assert_eq!(view_find(&g, b"abcdef", 0, false, false, &no()).unwrap(), Some((1 << 20) - 3));
         assert_eq!(view_find(&g, b"abcdef", 2 << 20, true, false, &no()).unwrap(), Some((1 << 20) - 3));
     }
+
+    #[test]
+    fn view_read_past_eof_zero_needle_and_300_file_dedupe_meet_budget() {
+        let d = tempfile::tempdir().unwrap();
+        let small = d.path().join("small.txt");
+        fs::write(&small, b"hello").unwrap();
+        assert!(crate::test_strict::strict_ok("ft.past_eof", view_read(&small, 10_000, 64)).is_empty());
+        assert_eq!(crate::test_strict::strict_ok("ft.empty_needle", view_find(&small, b"", 0, false, false, &no())), None);
+
+        let corpus = d.path().join("dedupe");
+        fs::create_dir_all(&corpus).unwrap();
+        for i in 0..300 {
+            let body = format!("payload-group-{}", i % 30);
+            fs::write(corpus.join(format!("item_{i:03}.dat")), body).unwrap();
+        }
+        let groups = crate::test_strict::strict_budget_ms("ft.dedupe_300", 400, || {
+            crate::test_strict::strict_ok(
+                "ft.dedupe_300_run",
+                find_duplicates(&[corpus], &DupOpts { min_size: 1, ..DupOpts::default() }, &no(), &quiet),
+            )
+        });
+        assert_eq!(groups.len(), 30);
+    }
 }

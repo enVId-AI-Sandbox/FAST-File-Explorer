@@ -634,6 +634,24 @@ mod tests {
     #[test]
     fn missing_path_errors() {
         let d = tempfile::tempdir().unwrap();
-        assert!(permissions(&d.path().join("does-not-exist")).is_err());
+        let err = crate::test_strict::strict_err("permissions.missing", permissions(&d.path().join("does-not-exist")));
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn parallel_permissions_reads_are_race_free_and_fast() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("concurrent.txt");
+        fs::write(&file, b"perm-check").unwrap();
+        let p = std::sync::Arc::new(file);
+
+        crate::test_strict::strict_budget_ms("permissions.concurrent_24_reads", 800, || {
+            crate::test_strict::strict_concurrent("permissions.read", 6, move |_| {
+                for _ in 0..4 {
+                    let info = crate::test_strict::strict_ok("permissions.read", permissions(&p));
+                    assert!(!info.is_dir);
+                }
+            });
+        });
     }
 }

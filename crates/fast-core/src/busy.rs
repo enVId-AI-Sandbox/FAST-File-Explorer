@@ -45,4 +45,33 @@ mod tests {
         drop(h);
         assert!(!is_busy(Path::new("/mnt/card-test-a/videos/clip.ts")));
     }
+
+    #[test]
+    fn overlapping_holds_and_unwinds_release_cleanly_under_concurrency() {
+        let base_id = 991_000u64;
+        let place = PathBuf::from("/mnt/race-card-shared");
+        let h_long = hold(base_id, [place.clone()]);
+        assert!(is_busy(&place.join("a.bin")));
+
+        // Panic inside a nested scope must still release the inner Hold via Drop without breaking h_long.
+        let unwound = std::panic::catch_unwind(|| {
+            let _h_inner = hold(base_id + 1, [place.clone()]);
+            panic!("simulated worker unwind");
+        });
+        assert!(unwound.is_err());
+        assert!(is_busy(&place.join("a.bin")), "long hold must stay active across sibling Drop/unwind");
+
+        crate::test_strict::strict_concurrent("busy.concurrent_holds", 8, move |tid| {
+            let sub = PathBuf::from(format!("/mnt/race-card-worker-{tid}"));
+            for iter in 0..50u64 {
+                let h = hold(base_id + 100 + (tid as u64) * 100 + iter, [sub.clone()]);
+                assert!(is_busy(&sub.join("file.tmp")));
+                drop(h);
+                assert!(!is_busy(&sub.join("file.tmp")));
+            }
+        });
+
+        drop(h_long);
+        assert!(!is_busy(&place.join("a.bin")));
+    }
 }

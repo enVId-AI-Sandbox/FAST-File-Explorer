@@ -41,6 +41,8 @@ pub fn receiver_label(app: &AppHandle) -> Option<String> {
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn deliver(app: &AppHandle, launches: Vec<Launch>) {
     PENDING.lock().extend(launches);
+    #[cfg(desktop)]
+    crate::tray::exit_tray(app);
     let Some(window) = receiver(app) else { return };
     #[cfg(desktop)]
     {

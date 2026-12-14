@@ -110,6 +110,40 @@ pub fn set_window_suspended(app: &AppHandle, label: &str, suspend: bool) {
     let _ = (app, label, suspend);
 }
 
+/// Suspend the embedded WebView2 cleanly while hidden in the system tray (`SW_HIDE`):
+/// lowers Chromium/V8 memory target, hides the DirectComposition visual host, and calls
+/// `ICoreWebView2_3::TrySuspend` so Chromium JS timers, GPU compositing, and network tasks halt (~0% CPU).
+pub fn hibernate_for_tray(app: &AppHandle, label: &str) {
+    BACKGROUND_UNLOADED.store(true, std::sync::atomic::Ordering::Release);
+    set_memory_target(app, true);
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        use windows_core::Interface;
+
+        let Some(w) = app.get_webview_window(label) else {
+            return;
+        };
+        let _ = w.with_webview(|wv| unsafe {
+            let ctrl = wv.controller();
+            let _ = ctrl.SetIsVisible(false);
+            if let Ok(core) = ctrl.CoreWebView2() {
+                if let Ok(wv3) = core.cast::<ICoreWebView2_3>() {
+                    let _ = wv3.TrySuspend(None);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = label;
+}
+
+/// Wake a hibernated tray WebView2 back to interactive rendering (`Resume` + visible + normal memory target).
+pub fn wake_from_tray(app: &AppHandle, label: &str) {
+    set_window_suspended(app, label, false);
+    set_memory_target(app, false);
+}
+
 #[cfg(test)]
 mod tests {
     use super::BACKGROUND_UNLOADED;

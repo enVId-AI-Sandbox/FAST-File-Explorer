@@ -1346,7 +1346,7 @@ pub(crate) mod tests {
         bad_utf8.extend_from_slice(&3u64.to_le_bytes()); // names_len
         bad_utf8.extend_from_slice(&3u64.to_le_bytes()); // lower_len
         bad_utf8.extend_from_slice(&0u32.to_le_bytes()); // root id
-        bad_utf8.extend_from_slice(&[b'a', b'b', b'c']); // lower
+        bad_utf8.extend_from_slice(b"abc"); // lower
         bad_utf8.extend_from_slice(&[0xff, 0xfe, 0xfd]); // invalid UTF-8
         bad_utf8.extend_from_slice(&[0u8; DISK_NODE_BYTES]);
         fs::write(&bad, bad_utf8).unwrap();

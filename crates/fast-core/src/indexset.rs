@@ -222,7 +222,7 @@ mod tests {
             crate::test_strict::strict_concurrent("indexset.workers", 6, move |tid| {
                 for step in 0..20 {
                     if tid == 0 && step % 5 == 0 {
-                        let next = Arc::new((*l2.read()).with_part(Arc::new(Index::scan(&[pa.clone()], &ScanOptions::default()))));
+                        let next = Arc::new((*l2.read()).with_part(Arc::new(Index::scan(std::slice::from_ref(&pa), &ScanOptions::default()))));
                         *l2.write() = next;
                     } else {
                         let snap = l2.read().clone();

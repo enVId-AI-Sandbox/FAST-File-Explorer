@@ -165,13 +165,15 @@ mod tests {
         let file = std::sync::Arc::new(d.path().join("race-session.json"));
         let f_clone = file.clone();
         crate::test_strict::strict_concurrent("session.concurrent_save", 4, move |tid| {
-            let mut s = Session::default();
-            s.pins = Some(vec![Pin {
-                path: format!("/worker/{tid}"),
-                label: format!("W{tid}"),
-                builtin: false,
-                is_file: false,
-            }]);
+            let mut s = Session {
+                pins: Some(vec![Pin {
+                    path: format!("/worker/{tid}"),
+                    label: format!("W{tid}"),
+                    builtin: false,
+                    is_file: false,
+                }]),
+                ..Default::default()
+            };
             s.tabs.push(Tab {
                 id: format!("tab-{tid}"),
                 location: format!("/worker/{tid}"),

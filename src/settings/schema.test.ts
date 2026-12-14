@@ -46,15 +46,16 @@ describe("Settings schema & advanced setting invariants", () => {
     expect(adv(s, "notify.showBadge")).toBe(false);
   });
 
-  it("reads 10,000 settings within 75ms strict performance target", () => {
+  it("reads 10,000 settings within 60ms strict performance target", () => {
     const s = makeTestSettings();
+    let ok = 0;
     runStrict("schema.bulk_read", () => {
-      assertPerformanceTarget("schema.10k_getSetting", 75, () => {
+      assertPerformanceTarget("schema.10k_getSetting", 60, () => {
         for (let i = 0; i < 10_000; i++) {
-          expect(getSetting(s, "advanced.notify.seconds")).toBe(5);
-          expect(getSetting(s, "general.showExtensions")).toBe(true);
+          if (getSetting(s, "advanced.notify.seconds") === 5 && getSetting(s, "general.showExtensions") === true) ok++;
         }
       });
     });
+    expect(ok).toBe(10_000);
   });
 });

@@ -2176,4 +2176,34 @@ mod credential_tests {
         let mtp = Server { protocol: Protocol::Mtp, ..srv };
         assert!(rclone_env_spec("fastremote", &mtp, None).is_none());
     }
+
+    #[test]
+    fn sweep_staging_respects_prefix_age_and_concurrent_cleanups() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let clip_a = root.join("clip-100");
+        let clip_b = root.join("clip-200");
+        let keep_dir = root.join("keep-999");
+        std::fs::create_dir_all(&clip_a).unwrap();
+        std::fs::create_dir_all(&clip_b).unwrap();
+        std::fs::create_dir_all(&keep_dir).unwrap();
+        std::fs::write(clip_a.join("part.bin"), b"1").unwrap();
+
+        // Active (just created) folders must survive a TTL sweep.
+        sweep_staging(root, "clip-", Some(std::time::Duration::from_secs(3600)));
+        assert!(clip_a.exists() && clip_b.exists() && keep_dir.exists());
+
+        // Startup unconditional sweep (`None`) removes matching prefix concurrently without panicking, keeping other prefixes intact.
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let r = root.to_path_buf();
+                std::thread::spawn(move || sweep_staging(&r, "clip-", None))
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("concurrent sweep must not panic");
+        }
+        assert!(!clip_a.exists() && !clip_b.exists());
+        assert!(keep_dir.exists());
+    }
 }

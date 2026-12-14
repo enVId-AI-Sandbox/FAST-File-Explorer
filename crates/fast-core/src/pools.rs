@@ -238,4 +238,30 @@ mod tests {
         pools.resize(&b);
         assert_eq!(pools.counts(), (1, 4, 0, 0));
     }
+
+    #[test]
+    fn concurrent_resize_and_dispatch_under_contention_never_panics() {
+        let mut b = Budget::minimal();
+        b.io_threads = 2;
+        let pools = Arc::new(WorkerPools::new(&b));
+        let completed = Arc::new(AtomicUsize::new(0));
+        let done_ctr = completed.clone();
+        let pools_ref = pools.clone();
+
+        crate::test_strict::strict_concurrent("worker_pools.resize_dispatch", 6, move |tid| {
+            let mut local_b = Budget::minimal();
+            local_b.io_threads = (tid % 4) + 1;
+            local_b.thumbnails = tid % 2 == 0;
+            pools_ref.resize(&local_b);
+            let counter = done_ctr.clone();
+            pools_ref.metrics().install(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+            let counter2 = done_ctr.clone();
+            pools_ref.stats().install(move || {
+                counter2.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+        assert_eq!(completed.load(Ordering::Relaxed), 12);
+    }
 }

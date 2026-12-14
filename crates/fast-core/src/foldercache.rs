@@ -139,10 +139,24 @@ struct RamEntry {
 }
 
 fn estimate_entry_bytes(entries: &[FileEntry]) -> usize {
-    let items: usize = entries
-        .iter()
-        .map(|e| std::mem::size_of_val(e) + e.name.len() + 32)
-        .sum();
+    let n = entries.len();
+    let items: usize = if n > 4_096 {
+        let step = (n / 256).max(1);
+        let (mut sum, mut count) = (0usize, 0usize);
+        let mut i = 0;
+        while i < n {
+            let e = &entries[i];
+            sum += std::mem::size_of_val(e) + e.name.len() + 32;
+            count += 1;
+            i += step;
+        }
+        (sum / count.max(1)).saturating_mul(n)
+    } else {
+        entries
+            .iter()
+            .map(|e| std::mem::size_of_val(e) + e.name.len() + 32)
+            .sum()
+    };
     items + std::mem::size_of::<RamEntry>() + 64
 }
 

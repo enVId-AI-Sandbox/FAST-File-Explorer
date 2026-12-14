@@ -399,7 +399,7 @@ fn list_dir_win32(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
         return Ok(Vec::new());
     };
     let _guard = FindCloseGuard(handle);
-    let mut out = Vec::with_capacity(64);
+    let mut out = Vec::with_capacity(256);
     loop {
         if let Some(entry) = entry_from_find_data(&data, show_hidden) {
             out.push(entry);
@@ -469,18 +469,19 @@ pub fn list_dir_streaming_with(
             if raw_batch.is_empty() {
                 break;
             }
-            let converted: Vec<FileEntry> = if raw_batch.len() >= parallel_threshold {
+            let mut converted: Vec<FileEntry> = if raw_batch.len() >= parallel_threshold {
                 raw_batch.par_iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
             } else {
                 raw_batch.iter().filter_map(|e| convert_entry(e, show_hidden)).collect()
             };
             done += raw_batch.len();
-            sink(&converted, ListProgress { done, total: 0, restart: false });
-            all.extend(converted);
+            let start = all.len();
+            all.append(&mut converted);
+            sink(&all[start..], ListProgress { done, total: 0, restart: false });
             if raw_batch.len() < chunk_limit {
                 break;
             }
-            chunk_limit = (chunk_limit * 2).min(max_chunk);
+            chunk_limit = (chunk_limit * 4).min(max_chunk);
         }
         Ok(all)
     }
@@ -529,10 +530,11 @@ fn list_dir_streaming_win32(
             }
         }
         if !chunk.is_empty() {
-            sink(&chunk, ListProgress { done, total: 0, restart: false });
-            all.extend(chunk.iter().cloned());
+            let start = all.len();
+            all.append(&mut chunk);
+            sink(&all[start..], ListProgress { done, total: 0, restart: false });
         }
-        chunk_limit = (chunk_limit * 2).min(max_chunk);
+        chunk_limit = (chunk_limit * 4).min(max_chunk);
     }
     Ok(all)
 }
@@ -568,18 +570,20 @@ pub(crate) fn is_hidden(name: &str, _meta: Option<&fs::Metadata>) -> bool {
     name.starts_with('.')
 }
 
-/// Cheap fingerprint of a listing, used to decide whether a cached listing
-/// shown to the user needs replacing after a background refresh.
+/// Cheap order-independent fingerprint of a listing using inline zero-allocation hashing,
+/// scaling cleanly across 100k-1M+ entries.
 pub fn fingerprint(entries: &[FileEntry]) -> u64 {
-    use std::hash::{Hash, Hasher};
     let mut total: u64 = entries.len() as u64;
     for e in entries {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        e.name.hash(&mut h);
-        e.size.hash(&mut h);
-        e.modified.hash(&mut h);
-        // Order-independent combine: listings come back in arbitrary order.
-        total = total.wrapping_add(h.finish());
+        let mut h: u64 = 0xcbf29ce484222325 ^ e.size ^ (e.modified.unwrap_or(0) as u64);
+        for &b in e.name.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51afd7ed558ccd);
+        h ^= h >> 33;
+        total = total.wrapping_add(h);
     }
     total
 }

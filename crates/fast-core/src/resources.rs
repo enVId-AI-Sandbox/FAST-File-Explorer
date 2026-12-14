@@ -445,15 +445,15 @@ pub fn compute(perf: &Performance, sys: &SystemSnapshot) -> Budget {
             }
         },
         dir_batch_max: if base_intensity >= 95 {
-            16_384
+            32_768
         } else if base_intensity >= 75 {
-            8_192
+            16_384
         } else if base_intensity >= 45 {
-            2_048
+            4_096
         } else if base_intensity <= 15 {
             256
         } else {
-            512
+            1_024
         },
         intensity: base_intensity,
         background: false,

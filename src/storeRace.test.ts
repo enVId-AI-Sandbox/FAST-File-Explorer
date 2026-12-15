@@ -60,12 +60,12 @@ describe("store history bounds, network hint race guards, and tab lifecycle", ()
     }
     await Promise.resolve();
     expect(hintSpy).toHaveBeenCalledTimes(1);
-    expect(hintSpy).toHaveBeenCalledWith("wired");
+    expect(hintSpy).toHaveBeenCalledWith("wired", false, false);
 
     // Flip connection type and inject rejection: cached hint rolls back so retry succeeds.
     vi.stubGlobal("navigator", {
       onLine: true,
-      connection: { type: "wifi", effectiveType: "4g" },
+      connection: { type: "wifi", effectiveType: "4g", saveData: true },
     });
     hintSpy.mockRejectedValueOnce(new Error("transient"));
     hintSpy.mockResolvedValueOnce(undefined);
@@ -75,7 +75,7 @@ describe("store history bounds, network hint race guards, and tab lifecycle", ()
     useStore.getState().refreshLink();
     await Promise.resolve();
     expect(hintSpy).toHaveBeenCalledTimes(3);
-    expect(hintSpy).toHaveBeenLastCalledWith("wifi");
+    expect(hintSpy).toHaveBeenLastCalledWith("wifi", true, false);
   });
 
   it("handles unknown closeTab IDs cleanly and restores closed last tab via reopenTab", () => {

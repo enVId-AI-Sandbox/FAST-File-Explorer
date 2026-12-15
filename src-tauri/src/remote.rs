@@ -523,6 +523,140 @@ pub fn analyze_remote(
     res
 }
 
+/// Measure full folder statistics (bytes, files, folders, and content distribution by type) on
+/// a remote server or connected mobile device (`sftp://`, `ftp://`, `dav://`, `mtp://`).
+pub fn folder_stats(
+    st: &Shared,
+    url: &str,
+    cancel: Option<&AtomicBool>,
+    on_progress: Option<&dyn Fn(&fast_core::details::FolderStats)>,
+) -> CmdResult<fast_core::details::FolderStats> {
+    let loc = Location::parse(url).map_err(err)?;
+    with_session(st, &loc.key(), |s| {
+        fast_core::details::folder_stats_remote_with(
+            &loc.url(),
+            &loc.path,
+            |rp| s.list(rp),
+            cancel,
+            on_progress,
+        )
+    })
+}
+
+/// Build normalized multi-selection items for remote server or mobile URLs from cached listings,
+/// cached folder statistics, size hints, and optional live subfolder measurement.
+pub fn multi_selection_items(
+    st: &Shared,
+    urls: &[String],
+    size_hints: &std::collections::HashMap<PathBuf, fast_core::sizecache::SizeEntry>,
+    cached_stats: &std::collections::HashMap<PathBuf, fast_core::details::FolderStats>,
+    measure_uncached: bool,
+    force_live: bool,
+    cancel: Option<&AtomicBool>,
+) -> Vec<fast_core::details::MultiItem> {
+    use fast_core::details::{FolderStats, MultiItem};
+    let show_hidden = st.settings.read().general.show_hidden;
+    let mut parent_entries: std::collections::HashMap<String, Vec<FileEntry>> = std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(urls.len());
+
+    for raw in urls {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            break;
+        }
+        let Ok(loc) = Location::parse(raw) else { continue };
+        let url = loc.url();
+        let parent_url = loc.parent().map(|p| p.url());
+        let name = if loc.path == "/" { device_label(st, &url) } else { loc.name().to_string() };
+        let entry_opt = if loc.path == "/" {
+            Some(FileEntry { name: name.clone(), is_dir: true, is_symlink: false, size: 0, modified: None, created: None, is_hidden: false })
+        } else if let Some(parent_loc) = loc.parent() {
+            let p_url = parent_loc.url();
+            let list_vec = if let Some(v) = parent_entries.get(&p_url) {
+                v
+            } else {
+                let from_cache = st.listings.lock().get(Path::new(&p_url), show_hidden).map(|a| (*a).clone());
+                let fetched = from_cache.or_else(|| {
+                    with_session(st, &loc.key(), |s| s.list(&parent_loc.path))
+                        .ok()
+                        .map(|raw_entries| raw_entries.into_iter().map(file_entry).filter(|e| show_hidden || !e.is_hidden).collect())
+                });
+                if let Some(entries) = fetched {
+                    parent_entries.insert(p_url.clone(), entries);
+                    parent_entries.get(&p_url).expect("just inserted")
+                } else {
+                    continue;
+                }
+            };
+            list_vec.iter().find(|e| e.name == name).cloned()
+        } else {
+            None
+        };
+
+        let Some(entry) = entry_opt else { continue };
+        if entry.is_dir {
+            let key_pb = PathBuf::from(&url);
+            let (stats, from_cache) = if !force_live {
+                if let Some(cached) = cached_stats.get(&key_pb) {
+                    (Some(cached.clone()), true)
+                } else if measure_uncached {
+                    (folder_stats(st, &url, cancel, None).ok(), false)
+                } else if let Some(hint) = size_hints.get(&key_pb) {
+                    (
+                        Some(FolderStats {
+                            files: hint.files,
+                            folders: 0,
+                            total_bytes: hint.bytes,
+                            max_depth: 0,
+                            largest: Vec::new(),
+                            by_type: Vec::new(),
+                            newest: None,
+                            oldest: None,
+                            empty_folders: 0,
+                            complete: true,
+                        }),
+                        true,
+                    )
+                } else {
+                    (None, false)
+                }
+            } else {
+                (folder_stats(st, &url, cancel, None).ok(), false)
+            };
+            out.push(MultiItem::Dir {
+                path: url,
+                parent: parent_url,
+                modified: entry.modified,
+                created: entry.created,
+                hidden: entry.is_hidden,
+                readonly: false,
+                symlink: entry.is_symlink,
+                attrs: Vec::new(),
+                stats,
+                from_cache,
+            });
+        } else {
+            let ext = match entry.name.rfind('.') {
+                Some(i) if i > 0 && i + 1 < entry.name.len() => entry.name[i + 1..].to_ascii_lowercase(),
+                _ => "(none)".to_string(),
+            };
+            out.push(MultiItem::File {
+                path: url,
+                parent: parent_url,
+                ext,
+                size: entry.size,
+                on_disk: entry.size,
+                modified: entry.modified,
+                created: entry.created,
+                hidden: entry.is_hidden,
+                readonly: false,
+                symlink: entry.is_symlink,
+                attrs: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
 /// Copy a file from a server into a scratch file, for making a thumbnail. Stops (and removes
 /// the partial copy) once more than `max_bytes` have arrived.
 pub fn fetch_for_thumbnail(st: &Shared, url: &str, max_bytes: u64) -> CmdResult<PathBuf> {

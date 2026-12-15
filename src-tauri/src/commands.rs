@@ -1436,10 +1436,15 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
     let pool = st.pools.stats();
     blocking_on_pool(pool.clone(), "folder_stats", move |span| {
         let target = Path::new(&path);
-        // Never auto-walk recursive subtrees over network shares (can freeze multi-TB shares & saturate I/O)
-        // or protected macOS locations unless the user explicitly clicked Calculate/Refresh.
-        if auto.unwrap_or(false) && (!bg_ok(&st, target) || on_network(&st, target)) {
-            return Err("Not measured automatically on network or protected locations.".to_string());
+        let is_remote_target = fast_core::remote::is_remote(&path);
+        let is_net_or_remote = is_remote_target || on_network(&st, target);
+        if auto.unwrap_or(false) {
+            if !is_remote_target && !bg_ok(&st, target) {
+                return Err("Not measured automatically on protected locations.".to_string());
+            }
+            if is_net_or_remote && !remote_auto_sizing_allowed(&st) {
+                return Err("Automatic measurement paused on lower preset, setting, or metered/hotspot connection.".to_string());
+            }
         }
         let now_u64 = now_secs().max(0) as u64;
         let force = force_live.unwrap_or(false);
@@ -1452,6 +1457,30 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
             {
                 return Ok(cached);
             }
+        }
+        if is_remote_target {
+            let beat = span.beat_handle();
+            let app_prog = app.clone();
+            let path_prog = path.clone();
+            let on_prog = |partial: &FolderStats| {
+                beat.beat();
+                let _ = app_prog.emit(
+                    "folder-stats-progress",
+                    FolderStatsProgressEvent {
+                        path: path_prog.clone(),
+                        stats: partial.clone(),
+                    },
+                );
+            };
+            let stats = crate::remote::folder_stats(&st, &path, Some(&cancel), Some(&on_prog))?;
+            if stats.complete && !cache_off(&st, target) {
+                st.folder_stats_cache.lock().put_with_meta(target, stats.clone(), 0, now_u64);
+                st.folder_sizes.lock().put_full(target, stats.total_bytes, stats.files, stats.folders, 0, true, now_u64);
+                flush_size_and_stats_disk(&st);
+            }
+            return Ok(stats);
+        }
+        if !force {
             let beat_top = span.beat_handle();
             let beat_fn = || beat_top.beat();
             // Never hold `st.index.read()` across disk index I/O, or writers block every folder list & metric!
@@ -1804,10 +1833,15 @@ pub async fn multi_selection_stats(
     let pool = st.pools.stats();
     blocking_on_pool(pool.clone(), "multi_selection_stats", move |span| {
         span.beat();
-        let pbufs: Vec<PathBuf> = paths.into_iter().take(2000).map(PathBuf::from).collect();
+        let capped: Vec<String> = paths.into_iter().take(2000).collect();
+        let (remote_urls, local_strs): (Vec<String>, Vec<String>) = capped
+            .into_iter()
+            .partition(|p| fast_core::remote::is_remote(p));
+        let pbufs: Vec<PathBuf> = local_strs.iter().map(PathBuf::from).collect();
+        let all_bufs: Vec<PathBuf> = remote_urls.iter().map(PathBuf::from).chain(pbufs.iter().cloned()).collect();
         let hints = {
             let cache = st.folder_sizes.lock();
-            pbufs
+            all_bufs
                 .iter()
                 .filter_map(|p| cache.get(p).map(|e| (p.clone(), e)))
                 .collect::<std::collections::HashMap<_, _>>()
@@ -1816,7 +1850,7 @@ pub async fn multi_selection_stats(
         let index = st.index.read().clone();
         let mut cached_stats = if !force {
             let mut cache = st.folder_stats_cache.lock();
-            pbufs
+            all_bufs
                 .iter()
                 .filter_map(|p| cache.get_or_load(p, now_u64, LONG_TERM_STATS_TTL_SECS).map(|s| (p.clone(), s)))
                 .collect::<std::collections::HashMap<_, _>>()
@@ -1845,23 +1879,61 @@ pub async fn multi_selection_stats(
             }
         }
         // Fast phase: never block on recursive folder walks during interactive selection!
-        // Return direct file stats + indexed/disk-indexed/cached folders within milliseconds,
+        // Return direct file stats + indexed/disk-indexed/cached folders + remote listings within milliseconds,
         // and measure any remaining uncached folders asynchronously in the background if requested.
-        let quick = details::multi_selection_stats(
-            &pbufs,
-            &index,
-            &hints,
-            &cached_stats,
-            force,
-            force,
-            &pool,
-            Some(&cancel),
-        );
+        let quick = if remote_urls.is_empty() {
+            details::multi_selection_stats(
+                &pbufs,
+                &index,
+                &hints,
+                &cached_stats,
+                force,
+                force,
+                &pool,
+                Some(&cancel),
+            )
+        } else {
+            let mut items = crate::remote::multi_selection_items(
+                &st,
+                &remote_urls,
+                &hints,
+                &cached_stats,
+                force,
+                force,
+                Some(&cancel),
+            );
+            if !pbufs.is_empty() {
+                for lp in &pbufs {
+                    if let Ok(m) = std::fs::symlink_metadata(lp) {
+                        if !m.is_dir() {
+                            let name = lp.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_else(|| "(none)".into());
+                            items.push(details::MultiItem::File {
+                                path: lp.to_string_lossy().into_owned(),
+                                parent: lp.parent().map(|pp| pp.to_string_lossy().into_owned()),
+                                ext,
+                                size: m.len(),
+                                on_disk: m.len(),
+                                modified: m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64),
+                                created: m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64),
+                                hidden: false,
+                                readonly: m.permissions().readonly(),
+                                symlink: m.file_type().is_symlink(),
+                                attrs: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+            details::summarize_multi_items(items)
+        };
         if measure_folders && !force && !quick.complete && !cancel.load(Ordering::Relaxed) {
+            let remote_allowed = remote_auto_sizing_allowed(&st);
             let st_bg = st.clone();
             let app_bg = app.clone();
             let cancel_bg = cancel.clone();
             let pbufs_bg = pbufs;
+            let remote_bg = remote_urls;
             let index_bg = index;
             let hints_bg = hints;
             let mut cached_bg = cached_stats;
@@ -1884,9 +1956,12 @@ pub async fn multi_selection_stats(
                     if index_bg.folder_stats(p).is_some() || cached_bg.contains_key(p) {
                         continue;
                     }
+                    if on_network(&st_bg, p) && !remote_allowed {
+                        continue;
+                    }
                     if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
                         beat_bg.beat();
-                        let s = details::folder_stats(p, threads, Some(&cancel_bg));
+                        let s = details::folder_stats(p, if on_network(&st_bg, p) { 1 } else { threads }, Some(&cancel_bg));
                         if s.complete && !cache_off(&st_bg, p) {
                             let now2 = now_secs().max(0) as u64;
                             let mtime = fast_core::sizecache::read_dir_mtime_ms(p).unwrap_or(0);
@@ -1896,18 +1971,63 @@ pub async fn multi_selection_stats(
                         cached_bg.insert(p.clone(), s);
                     }
                 }
-                if !cancel_bg.load(Ordering::Relaxed) {
-                    flush_size_and_stats_disk(&st_bg);
-                    let final_stats = details::multi_selection_stats(
-                        &pbufs_bg,
-                        &index_bg,
+                if remote_allowed && !remote_bg.is_empty() {
+                    let initial_items = crate::remote::multi_selection_items(
+                        &st_bg,
+                        &remote_bg,
                         &hints_bg,
                         &cached_bg,
                         false,
                         false,
-                        &pool_bg,
                         Some(&cancel_bg),
                     );
+                    for item in initial_items {
+                        if cancel_bg.load(Ordering::Relaxed) {
+                            bg_span.ok();
+                            return;
+                        }
+                        if let details::MultiItem::Dir { path: ref u, stats: None, .. } = item {
+                            let key_pb = PathBuf::from(u);
+                            if cached_bg.contains_key(&key_pb) {
+                                continue;
+                            }
+                            beat_bg.beat();
+                            if let Ok(s) = crate::remote::folder_stats(&st_bg, u, Some(&cancel_bg), None) {
+                                if s.complete && !cache_off(&st_bg, &key_pb) {
+                                    let now2 = now_secs().max(0) as u64;
+                                    st_bg.folder_stats_cache.lock().put_with_meta(&key_pb, s.clone(), 0, now2);
+                                    st_bg.folder_sizes.lock().put_full(&key_pb, s.total_bytes, s.files, s.folders, 0, true, now2);
+                                }
+                                cached_bg.insert(key_pb, s);
+                            }
+                        }
+                    }
+                }
+                if !cancel_bg.load(Ordering::Relaxed) {
+                    flush_size_and_stats_disk(&st_bg);
+                    let final_stats = if remote_bg.is_empty() {
+                        details::multi_selection_stats(
+                            &pbufs_bg,
+                            &index_bg,
+                            &hints_bg,
+                            &cached_bg,
+                            false,
+                            false,
+                            &pool_bg,
+                            Some(&cancel_bg),
+                        )
+                    } else {
+                        let items = crate::remote::multi_selection_items(
+                            &st_bg,
+                            &remote_bg,
+                            &hints_bg,
+                            &cached_bg,
+                            false,
+                            false,
+                            Some(&cancel_bg),
+                        );
+                        details::summarize_multi_items(items)
+                    };
                     if !cancel_bg.load(Ordering::Relaxed) {
                         let _ = app_bg.emit("multi-stats-updated", MultiStatsUpdatedEvent { key: raw_key, stats: final_stats });
                     }
@@ -1969,9 +2089,79 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
             }
         }
         let _busy_guard = SizesBusyGuard(st.clone());
+        let is_remote_dir = fast_core::remote::is_remote(&dir);
+        let mut todo: Vec<String> = Vec::new();
+        let save = |st: &crate::state::AppState| {
+            let bytes = {
+                let mut c = st.folder_sizes.lock();
+                c.trim(policy.max_entries.max(100));
+                c.take_save_bytes().ok().flatten()
+            };
+            if let Some(bytes) = bytes {
+                let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
+                st.mark_cache_write("sizes");
+            }
+        };
+        if is_remote_dir {
+            for name in names {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let child_url = format!("{}/{}", dir.trim_end_matches('/'), name);
+                let path = PathBuf::from(&child_url);
+                let remember = policy.remember && !cache_off(&st, &path);
+                let remembered = if remember { st.folder_sizes.lock().get(&path) } else { None };
+                if let Some(e) = remembered {
+                    let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes: e.bytes, files: e.files, complete: true, cached: true });
+                    if !refresh && (now_secs().max(0) as u64).saturating_sub(e.at) < policy.fresh_secs {
+                        continue;
+                    }
+                } else if let Some(cached_stats) = st.folder_stats_cache.lock().get_or_load(&path, now_secs().max(0) as u64, policy.fresh_secs.max(LONG_TERM_STATS_TTL_SECS)) {
+                    let _ = app.emit("folder-size", FolderSizeEvent { dir: dir.clone(), name: name.clone(), bytes: cached_stats.total_bytes, files: cached_stats.files, complete: cached_stats.complete, cached: true });
+                    if !refresh && cached_stats.complete {
+                        continue;
+                    }
+                }
+                todo.push(name);
+            }
+            if !todo.is_empty() && (refresh || remote_auto_sizing_allowed(&st)) {
+                let now_u64 = now_secs().max(0) as u64;
+                for name in todo {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let child_url = format!("{}/{}", dir.trim_end_matches('/'), name);
+                    let path = PathBuf::from(&child_url);
+                    if let Ok(stats) = crate::remote::folder_stats(&st, &child_url, Some(&cancel), None) {
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if stats.complete && !cache_off(&st, &path) {
+                            st.folder_stats_cache.lock().put_with_meta(&path, stats.clone(), 0, now_u64);
+                            if policy.remember {
+                                st.folder_sizes.lock().put_full(&path, stats.total_bytes, stats.files, stats.folders, 0, true, now_u64);
+                                st.mark_cache_write("sizes");
+                            }
+                        }
+                        let _ = app.emit("folder-size", FolderSizeEvent {
+                            dir: dir.clone(),
+                            name,
+                            bytes: stats.total_bytes,
+                            files: stats.files,
+                            complete: stats.complete,
+                            cached: false,
+                        });
+                    }
+                }
+                flush_size_and_stats_disk(&st);
+            }
+            if policy.remember {
+                save(&st);
+            }
+            return;
+        }
         // Remembered sizes are shown at once, with no waiting.
         let mut need_disk_lookup: Vec<String> = Vec::new();
-        let mut todo: Vec<String> = Vec::new();
         for name in names {
             if cancel.load(Ordering::Relaxed) {
                 return;
@@ -2044,28 +2234,18 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
                 }
             }
         }
-        if on_network(&st, Path::new(&dir)) {
+        let net_share = on_network(&st, Path::new(&dir));
+        if net_share && !refresh && !remote_auto_sizing_allowed(&st) {
             return;
         }
         let budget = st.budget.read().clone();
-        let threads = if budget.background { 1 } else { budget.io_threads.clamp(2, 6) };
-        let save = |st: &crate::state::AppState| {
-            let bytes = {
-                let mut c = st.folder_sizes.lock();
-                c.trim(policy.max_entries.max(100));
-                c.take_save_bytes().ok().flatten()
-            };
-            if let Some(bytes) = bytes {
-                let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
-                st.mark_cache_write("sizes");
-            }
-        };
+        let threads = if budget.background || net_share { 1 } else { budget.io_threads.clamp(2, 6) };
         if !todo.is_empty() && !cancel.load(Ordering::Relaxed) {
             use rayon::prelude::*;
             // Divide subfolders into SizeBuckets so the largest cached folder scans FIRST (highest priority).
             let todo_paths: Vec<PathBuf> = todo.iter().map(|n| Path::new(&dir).join(n)).collect();
             let prioritized = st.folder_sizes.lock().partition_by_size_bucket(&todo_paths);
-            let sub_threads = if prioritized.len() <= 2 { threads } else { 1 };
+            let sub_threads = if prioritized.len() <= 2 && !net_share { threads } else { 1 };
             let now_u64 = now_secs().max(0) as u64;
             prioritized.into_par_iter().for_each(|pf| {
                 if cancel.load(Ordering::Relaxed) {
@@ -5902,6 +6082,33 @@ fn cache_off(st: &crate::state::AppState, path: &Path) -> bool {
     !rules.is_empty() && fast_core::cachepolicy::excluded(&rules, path)
 }
 
+pub(crate) fn remote_auto_sizing_allowed_for(
+    settings: &fast_core::settings::Settings,
+    conn: &fast_core::network::ConnectionState,
+) -> bool {
+    let folder_sizes = settings
+        .advanced
+        .get("files.folderSizes")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let remote_sizes = settings
+        .advanced
+        .get("files.remoteFolderSizes")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let p = &settings.performance;
+    let low_preset = !p.metadata_caching
+        || (!p.predictive_prefetch
+            && ((p.max_cache_mb > 0 && p.max_cache_mb <= 128) || (p.max_threads > 0 && p.max_threads <= 2)));
+    folder_sizes && remote_sizes && !low_preset && !conn.is_metered_or_hotspot()
+}
+
+pub(crate) fn remote_auto_sizing_allowed(st: &crate::state::AppState) -> bool {
+    let settings = st.settings.read().clone();
+    let conn = fast_core::network::connection_state();
+    remote_auto_sizing_allowed_for(&settings, &conn)
+}
+
 pub(crate) fn advanced_bool(st: &crate::state::AppState, key: &str, default: bool) -> bool {
     st.settings.read().advanced.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
@@ -8492,5 +8699,40 @@ mod cache_activity_tests {
             .get_or_load(&work, 200, super::LONG_TERM_STATS_TTL_SECS)
             .unwrap();
         assert_eq!(loaded_work.total_bytes, 8192 + 128);
+    }
+
+    #[test]
+    fn remote_auto_sizing_policy_respects_settings_presets_and_metered_hotspot_links() {
+        use fast_core::network::{ConnectionKind, ConnectionState};
+        let mut settings = fast_core::settings::Settings::default();
+        settings.performance.predictive_prefetch = true;
+        settings.performance.metadata_caching = true;
+        settings.performance.max_cache_mb = 256;
+
+        let wifi_clean = ConnectionState::from_parts(ConnectionKind::Wifi, false, false);
+        let wifi_metered = ConnectionState::from_parts(ConnectionKind::Wifi, true, false);
+        let wifi_hotspot = ConnectionState::from_parts(ConnectionKind::Wifi, false, true);
+        let cellular = ConnectionState::from_parts(ConnectionKind::Cellular, true, false);
+        let wired = ConnectionState::from_parts(ConnectionKind::Wired, false, false);
+
+        assert!(super::remote_auto_sizing_allowed_for(&settings, &wifi_clean));
+        assert!(super::remote_auto_sizing_allowed_for(&settings, &wired));
+        assert!(!super::remote_auto_sizing_allowed_for(&settings, &wifi_metered));
+        assert!(!super::remote_auto_sizing_allowed_for(&settings, &wifi_hotspot));
+        assert!(!super::remote_auto_sizing_allowed_for(&settings, &cellular));
+
+        let mut off_remote = settings.clone();
+        off_remote.advanced.insert("files.remoteFolderSizes".into(), serde_json::Value::Bool(false));
+        assert!(!super::remote_auto_sizing_allowed_for(&off_remote, &wired));
+
+        let mut off_all = settings.clone();
+        off_all.advanced.insert("files.folderSizes".into(), serde_json::Value::Bool(false));
+        assert!(!super::remote_auto_sizing_allowed_for(&off_all, &wired));
+
+        let mut low_tier = settings.clone();
+        low_tier.performance.predictive_prefetch = false;
+        low_tier.performance.max_cache_mb = 48;
+        low_tier.performance.max_threads = 2;
+        assert!(!super::remote_auto_sizing_allowed_for(&low_tier, &wired));
     }
 }

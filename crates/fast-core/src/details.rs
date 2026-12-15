@@ -953,29 +953,33 @@ pub fn folder_stats_remote_with(
     cancel: Option<&AtomicBool>,
     on_progress: Option<&dyn Fn(&FolderStats)>,
 ) -> crate::Result<FolderStats> {
+    struct RemoteWalkCtx<'a> {
+        acc: StatsAccum,
+        list_fn: &'a mut dyn FnMut(&str) -> crate::Result<Vec<crate::remote::Entry>>,
+        cancel: Option<&'a AtomicBool>,
+        on_progress: Option<&'a dyn Fn(&FolderStats)>,
+        last_emit: std::time::Instant,
+    }
+
     fn walk_remote(
         dir_url: &str,
         remote_path: &str,
         depth: u32,
-        acc: &mut StatsAccum,
-        list_fn: &mut dyn FnMut(&str) -> crate::Result<Vec<crate::remote::Entry>>,
-        cancel: Option<&AtomicBool>,
-        on_progress: Option<&dyn Fn(&FolderStats)>,
-        last_emit: &mut std::time::Instant,
+        ctx: &mut RemoteWalkCtx<'_>,
     ) -> crate::Result<bool> {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            acc.cancelled = true;
+        if ctx.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            ctx.acc.cancelled = true;
             return Ok(false);
         }
         if depth > 64 {
             return Ok(true);
         }
-        let entries = list_fn(remote_path)?;
+        let entries = (ctx.list_fn)(remote_path)?;
         let mut is_empty = true;
         let mut subdirs: Vec<(String, String)> = Vec::new();
         for e in entries {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                acc.cancelled = true;
+            if ctx.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                ctx.acc.cancelled = true;
                 return Ok(false);
             }
             is_empty = false;
@@ -987,63 +991,59 @@ pub fn folder_stats_remote_with(
                 format!("{base_rp}/{}", e.name)
             };
             if e.is_dir {
-                acc.folders += 1;
+                ctx.acc.folders += 1;
                 subdirs.push((child_url, child_rp));
             } else {
-                acc.files += 1;
-                acc.total_bytes += e.size;
+                ctx.acc.files += 1;
+                ctx.acc.total_bytes += e.size;
                 let ext = match e.name.rfind('.') {
                     Some(i) if i > 0 && i + 1 < e.name.len() => e.name[i + 1..].to_ascii_lowercase(),
                     _ => "(none)".to_string(),
                 };
-                let slot = acc.by_ext.entry(ext).or_insert((0, 0));
+                let slot = ctx.acc.by_ext.entry(ext).or_insert((0, 0));
                 slot.0 += 1;
                 slot.1 += e.size;
                 if let Some(secs) = e.modified {
                     let ms = secs.saturating_mul(1000);
-                    update_max(&mut acc.newest, &child_url, ms);
-                    update_min(&mut acc.oldest, &child_url, ms);
+                    update_max(&mut ctx.acc.newest, &child_url, ms);
+                    update_min(&mut ctx.acc.oldest, &child_url, ms);
                 }
-                acc.push_largest(e.size, &mut || child_url.clone());
+                ctx.acc.push_largest(e.size, &mut || child_url.clone());
             }
         }
         if !is_empty {
-            acc.max_depth = acc.max_depth.max(depth + 1);
+            ctx.acc.max_depth = ctx.acc.max_depth.max(depth + 1);
         }
-        if let Some(cb) = on_progress {
-            if last_emit.elapsed() >= std::time::Duration::from_millis(80) {
-                *last_emit = std::time::Instant::now();
-                let mut partial = finalize_stats_accum(acc.clone());
+        if let Some(cb) = ctx.on_progress {
+            if ctx.last_emit.elapsed() >= std::time::Duration::from_millis(80) {
+                ctx.last_emit = std::time::Instant::now();
+                let mut partial = finalize_stats_accum(ctx.acc.clone());
                 partial.complete = false;
                 cb(&partial);
             }
         }
         for (child_url, child_rp) in subdirs {
-            let sub_empty = walk_remote(&child_url, &child_rp, depth + 1, acc, list_fn, cancel, on_progress, last_emit)?;
-            if acc.cancelled {
+            let sub_empty = walk_remote(&child_url, &child_rp, depth + 1, ctx)?;
+            if ctx.acc.cancelled {
                 return Ok(false);
             }
             if sub_empty {
-                acc.empty_folders += 1;
-                acc.max_depth = acc.max_depth.max(depth + 2);
+                ctx.acc.empty_folders += 1;
+                ctx.acc.max_depth = ctx.acc.max_depth.max(depth + 2);
             }
         }
         Ok(is_empty)
     }
 
-    let mut acc = StatsAccum::default();
-    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    let _ = walk_remote(
-        root_url,
-        root_remote_path,
-        0,
-        &mut acc,
-        &mut list_fn,
+    let mut ctx = RemoteWalkCtx {
+        acc: StatsAccum::default(),
+        list_fn: &mut list_fn,
         cancel,
         on_progress,
-        &mut last_emit,
-    )?;
-    Ok(finalize_stats_accum(acc))
+        last_emit: std::time::Instant::now() - std::time::Duration::from_secs(1),
+    };
+    let _ = walk_remote(root_url, root_remote_path, 0, &mut ctx)?;
+    Ok(finalize_stats_accum(ctx.acc))
 }
 
 /// Result of a Phase-1 fast folder size scan (`bytes`, `files`, `folders`, `dir_mtime_ms`, `complete`).

@@ -408,13 +408,21 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
     // Over the folder view of this window: the panes make room and show where the tab would go (split view).
     let splitting = false;
     const label = tabTitle(useStore.getState().tabs.find((t) => t.id === id)?.location ?? "");
+    let tabRaf = 0;
+    let pendingDrag: Parameters<typeof setDrag>[0] = null;
     const move = (ev: PointerEvent) => {
       if (!started && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
       started = true;
       const at = where(ev);
       splitting = !at.inside && hoverPanes(ev.clientX, ev.clientY, { slot: 0, tabId: id }, label);
       if (at.inside) endHover();
-      setDrag({ id, x: ev.clientX, y: ev.clientY, w, ...at, split: splitting });
+      pendingDrag = { id, x: ev.clientX, y: ev.clientY, w, ...at, split: splitting };
+      if (!tabRaf) {
+        tabRaf = requestAnimationFrame(() => {
+          tabRaf = 0;
+          if (pendingDrag) setDrag(pendingDrag);
+        });
+      }
       // Outside this window's tab strip: let the window underneath show where it would land.
       if (!at.inside && !splitting) {
         const t = performance.now();
@@ -430,6 +438,11 @@ export function TabBar({ controls = true, vertical = false }: { controls?: boole
     };
     const finish = (commit: boolean, ev?: PointerEvent) => {
       if (stopDragRef.current === cancelOnCleanup) stopDragRef.current = null;
+      if (tabRaf) {
+        cancelAnimationFrame(tabRaf);
+        tabRaf = 0;
+      }
+      pendingDrag = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
@@ -1886,14 +1899,24 @@ export function Sidebar({ horizontal = false }: { horizontal?: boolean }) {
     }
     document.documentElement.setAttribute("data-resizing", "");
     let latest = startW;
+    let raf = 0;
     let done = false;
     const move = (ev: PointerEvent) => {
       latest = startW + (ev.clientX - startX) / leftScale;
-      setDragWidth(Math.max(COLLAPSED_WIDTH, Math.min(MAX_WIDTH, latest)));
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          setDragWidth(Math.max(COLLAPSED_WIDTH, Math.min(MAX_WIDTH, latest)));
+        });
+      }
     };
     const up = () => {
       if (done) return;
       done = true;
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);

@@ -106,14 +106,24 @@ function Frame({ id, layout, setLayout, children, onGrab }: FrameProps) {
     const room = (el.closest(".shell") as HTMLElement | null)?.getBoundingClientRect();
     const roomAlong = (sideDock ? room?.width ?? 1200 : room?.height ?? 800) / z;
     let latest = start;
+    let raf = 0;
     let done = false;
     const move = (m: PointerEvent) => {
       latest = clampPanelSize(id, state.dock, start + sign * (((sideDock ? m.clientX : m.clientY) - at) / z), roomAlong);
-      setDragSize(latest);
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          setDragSize(latest);
+        });
+      }
     };
     const up = () => {
       if (done) return;
       done = true;
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);

@@ -1102,6 +1102,7 @@ export const api = {
   listDir: (path: string, ticket?: number, refresh?: boolean) => invoke<Listing>("list_dir", { path, ticket, refresh }),
   listDirCancel: (ticket: number) => invoke<void>("list_dir_cancel", { ticket }),
   listDirFrontierWarm: (path: string, maxChildren = 12) => invoke<Listing[]>("list_dir_frontier_warm", { path, maxChildren }),
+  folderSizesFrontierWarm: (path: string, maxChildren = 24) => invoke<FrontierWarmSizes>("folder_sizes_frontier_warm", { path, maxChildren }),
   remoteConnect: (server: Server, path?: string, saveLogin?: boolean, savePassphrase?: boolean) =>
     invoke<string>("remote_connect", { server, path: path ?? null, saveLogin: saveLogin ?? null, savePassphrase: savePassphrase ?? null }),
   remoteDisconnect: (location: string) => invoke<void>("remote_disconnect", { location }),
@@ -1388,6 +1389,16 @@ export interface SizePolicy {
   maxEntries: number;
 }
 
+export interface FrontierFolderStatsItem {
+  path: string;
+  stats: FolderStats;
+}
+
+export interface FrontierWarmSizes {
+  folderSizes: FolderSize[];
+  folderStats: FrontierFolderStatsItem[];
+}
+
 export interface FolderSize {
   /** A remembered size; a fresh measurement may follow. */
   cached?: boolean;
@@ -1554,6 +1565,7 @@ export interface BackendEvents {
   "dir-chunk": DirChunk;
   "folder-size": FolderSize;
   "folder-stats-progress": { path: string; stats: FolderStats };
+  "folder-stats-updated": { path: string; stats: FolderStats };
   "multi-stats-updated": { key: string; stats: MultiStats };
   "fs-changed": string[];
   "fs-activity": { dirs: string[]; files: string[] };

@@ -20,15 +20,37 @@ export function trimSessionSizes(keep: number): void {
   }
 }
 
+/** Merge incoming `folder-size` updates without letting partial (`!complete`) events regress cached totals to 0. */
+export function mergeFolderSizeEvent(prev: FolderSize | undefined, next: FolderSize): FolderSize {
+  if (!prev) return next;
+  if (next.complete) return next;
+  if (prev.complete || prev.bytes > next.bytes) {
+    return {
+      ...next,
+      bytes: Math.max(prev.bytes, next.bytes),
+      files: Math.max(prev.files, next.files),
+      complete: prev.complete,
+      cached: prev.complete ? prev.cached : next.cached,
+    };
+  }
+  return next;
+}
+
 export function rememberSessionFolderSize(m: FolderSize & { dir: string }): void {
   const key = dirKey(m.dir);
   const have = sizesByDir.get(key) ?? {};
-  have[m.name] = m;
+  have[m.name] = mergeFolderSizeEvent(have[m.name], m);
   sizesByDir.delete(key); // re-insert: most recently used last
   sizesByDir.set(key, have);
   if (sizesByDir.size > SESSION_FOLDERS) {
     const oldest = sizesByDir.keys().next().value;
     if (oldest !== undefined) sizesByDir.delete(oldest);
+  }
+}
+
+export function rememberSessionFolderSizesBatch(items: readonly (FolderSize & { dir: string })[]): void {
+  for (const item of items) {
+    rememberSessionFolderSize(item);
   }
 }
 

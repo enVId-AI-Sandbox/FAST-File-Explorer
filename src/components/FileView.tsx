@@ -48,6 +48,10 @@ import {
   rememberSessionFolderSize,
   trimSessionSizes,
 } from "../util/sessionFolderSizes";
+import {
+  canAutoCalculateRemoteFolderSizes,
+  isServerNetworkOrMobilePath,
+} from "../util/remoteSizingPolicy";
 import { adv } from "../settings/advanced";
 import { closestIndex, nextText } from "../util/typeFind";
 import { taskFromSelection } from "./tasksUtil";
@@ -180,6 +184,8 @@ export function FileView({ path }: { path: string }) {
   const clipboard = useStore((s) => s.clipboard);
   const pins = useStore((s) => s.pins);
   const drives = useStore((s) => s.drives);
+  const connectionState = useStore((s) => s.connectionState);
+  const allowRemoteSizes = canAutoCalculateRemoteFolderSizes(settings, connectionState);
   const places = useStore((s) => s.places);
   const sort = useStore((s) => s.sort);
   const filter = useStore((s) => s.filter);
@@ -570,10 +576,12 @@ export function FileView({ path }: { path: string }) {
     return () => void off.then((f) => f());
   }, [path, wantSizes, remember]);
   useEffect(() => {
-    if (!current || loading || !wantSizes || isRemote(current.path) || isArchiveLoc(current.path)) return;
+    if (!current || loading || !wantSizes || isArchiveLoc(current.path)) return;
+    const onNetOrRemote = isServerNetworkOrMobilePath(current.path, drives);
     const same = sizedPath.current === current.path;
     sizedPath.current = current.path;
     if (!same) setFolderSizes(remember ? { ...(peekSessionFolderSizes(current.path) ?? {}) } : {});
+    if (onNetOrRemote && !allowRemoteSizes && !remember) return;
     const names = capFolderSizeRequestNames(current.entries);
     if (names.length) {
       const policy = {
@@ -583,7 +591,7 @@ export function FileView({ path }: { path: string }) {
       };
       void listening.current.catch(() => {}).then(() => api.folderSizesStart(current.path, names, same, policy)).catch(() => {});
     }
-  }, [current, wantSizes, loading]);
+  }, [current, wantSizes, loading, allowRemoteSizes, drives]);
 
   const sized = useMemo(
     () =>

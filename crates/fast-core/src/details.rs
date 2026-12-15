@@ -244,6 +244,36 @@ fn update_min(slot: &mut Option<PathStat>, path: &str, ts: i64) {
     }
 }
 
+/// Normalized item representation shared by local and remote multi-selection statistics.
+#[derive(Clone, Debug)]
+pub enum MultiItem {
+    File {
+        path: String,
+        parent: Option<String>,
+        ext: String,
+        size: u64,
+        on_disk: u64,
+        modified: Option<i64>,
+        created: Option<i64>,
+        hidden: bool,
+        readonly: bool,
+        symlink: bool,
+        attrs: Vec<String>,
+    },
+    Dir {
+        path: String,
+        parent: Option<String>,
+        modified: Option<i64>,
+        created: Option<i64>,
+        hidden: bool,
+        readonly: bool,
+        symlink: bool,
+        attrs: Vec<String>,
+        stats: Option<FolderStats>,
+        from_cache: bool,
+    },
+}
+
 /// Compute collective multi-selection metrics using cached index/size data first and
 /// parallel filesystem stats on `pool`, honoring cooperative cancellation `cancel`.
 #[allow(clippy::too_many_arguments)]
@@ -259,35 +289,7 @@ pub fn multi_selection_stats(
 ) -> MultiStats {
     use rayon::prelude::*;
 
-    enum Item {
-        File {
-            path: String,
-            parent: Option<String>,
-            ext: String,
-            size: u64,
-            on_disk: u64,
-            modified: Option<i64>,
-            created: Option<i64>,
-            hidden: bool,
-            readonly: bool,
-            symlink: bool,
-            attrs: Vec<String>,
-        },
-        Dir {
-            path: String,
-            parent: Option<String>,
-            modified: Option<i64>,
-            created: Option<i64>,
-            hidden: bool,
-            readonly: bool,
-            symlink: bool,
-            attrs: Vec<String>,
-            stats: Option<FolderStats>,
-            from_cache: bool,
-        },
-    }
-
-    let items: Vec<Item> = pool.install(|| {
+    let items: Vec<MultiItem> = pool.install(|| {
         paths
             .par_iter()
             .filter_map(|p| {
@@ -337,7 +339,7 @@ pub fn multi_selection_stats(
                     } else {
                         (Some(folder_stats(p, 1, cancel)), false)
                     };
-                    Some(Item::Dir {
+                    Some(MultiItem::Dir {
                         path: p_str,
                         parent,
                         modified,
@@ -356,7 +358,7 @@ pub fn multi_selection_stats(
                         Some(i) if i > 0 && i + 1 < name.len() => name[i + 1..].to_ascii_lowercase(),
                         _ => "(none)".to_string(),
                     };
-                    Some(Item::File {
+                    Some(MultiItem::File {
                         path: p_str,
                         parent,
                         ext,
@@ -374,6 +376,11 @@ pub fn multi_selection_stats(
             .collect()
     });
 
+    summarize_multi_items(items)
+}
+
+/// Aggregate normalized local or remote items into [`MultiStats`].
+pub fn summarize_multi_items(items: Vec<MultiItem>) -> MultiStats {
     let mut file_count = 0usize;
     let mut folder_count = 0usize;
     let mut symlink_count = 0usize;
@@ -403,7 +410,7 @@ pub fn multi_selection_stats(
 
     for item in items {
         match item {
-            Item::File { path, parent, ext, size, on_disk, modified, created, hidden, readonly, symlink, attrs } => {
+            MultiItem::File { path, parent, ext, size, on_disk, modified, created, hidden, readonly, symlink, attrs } => {
                 file_count += 1;
                 if symlink { symlink_count += 1; }
                 if hidden { hidden_count += 1; }
@@ -432,7 +439,7 @@ pub fn multi_selection_stats(
                     update_min(&mut oldest_created, &path, c);
                 }
             }
-            Item::Dir { path, parent, modified, created, hidden, readonly, symlink, attrs, stats, from_cache } => {
+            MultiItem::Dir { path, parent, modified, created, hidden, readonly, symlink, attrs, stats, from_cache } => {
                 folder_count += 1;
                 if symlink { symlink_count += 1; }
                 if hidden { hidden_count += 1; }
@@ -934,6 +941,109 @@ pub fn folder_stats(path: &Path, threads: usize, cancel: Option<&AtomicBool>) ->
     let skip = crate::index::default_skip_list();
     let (acc, _) = walk_folder_stats(path, 0, threads.max(1), &skip, cancel, None);
     finalize_stats_accum(acc)
+}
+
+/// Walk a remote server (`sftp://`, `ftp://`, `dav://`) or mobile device (`mtp://`) folder tree
+/// via a caller-supplied listing callback to produce full `FolderStats` (size + content distribution),
+/// streaming partial snapshots via `on_progress` and honoring cooperative `cancel`.
+pub fn folder_stats_remote_with(
+    root_url: &str,
+    root_remote_path: &str,
+    mut list_fn: impl FnMut(&str) -> crate::Result<Vec<crate::remote::Entry>>,
+    cancel: Option<&AtomicBool>,
+    on_progress: Option<&dyn Fn(&FolderStats)>,
+) -> crate::Result<FolderStats> {
+    fn walk_remote(
+        dir_url: &str,
+        remote_path: &str,
+        depth: u32,
+        acc: &mut StatsAccum,
+        list_fn: &mut dyn FnMut(&str) -> crate::Result<Vec<crate::remote::Entry>>,
+        cancel: Option<&AtomicBool>,
+        on_progress: Option<&dyn Fn(&FolderStats)>,
+        last_emit: &mut std::time::Instant,
+    ) -> crate::Result<bool> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            acc.cancelled = true;
+            return Ok(false);
+        }
+        if depth > 64 {
+            return Ok(true);
+        }
+        let entries = list_fn(remote_path)?;
+        let mut is_empty = true;
+        let mut subdirs: Vec<(String, String)> = Vec::new();
+        for e in entries {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                acc.cancelled = true;
+                return Ok(false);
+            }
+            is_empty = false;
+            let child_url = format!("{}/{}", dir_url.trim_end_matches('/'), e.name);
+            let base_rp = remote_path.trim_end_matches('/');
+            let child_rp = if base_rp.is_empty() {
+                format!("/{}", e.name)
+            } else {
+                format!("{base_rp}/{}", e.name)
+            };
+            if e.is_dir {
+                acc.folders += 1;
+                subdirs.push((child_url, child_rp));
+            } else {
+                acc.files += 1;
+                acc.total_bytes += e.size;
+                let ext = match e.name.rfind('.') {
+                    Some(i) if i > 0 && i + 1 < e.name.len() => e.name[i + 1..].to_ascii_lowercase(),
+                    _ => "(none)".to_string(),
+                };
+                let slot = acc.by_ext.entry(ext).or_insert((0, 0));
+                slot.0 += 1;
+                slot.1 += e.size;
+                if let Some(secs) = e.modified {
+                    let ms = secs.saturating_mul(1000);
+                    update_max(&mut acc.newest, &child_url, ms);
+                    update_min(&mut acc.oldest, &child_url, ms);
+                }
+                acc.push_largest(e.size, &mut || child_url.clone());
+            }
+        }
+        if !is_empty {
+            acc.max_depth = acc.max_depth.max(depth + 1);
+        }
+        if let Some(cb) = on_progress {
+            if last_emit.elapsed() >= std::time::Duration::from_millis(80) {
+                *last_emit = std::time::Instant::now();
+                let mut partial = finalize_stats_accum(acc.clone());
+                partial.complete = false;
+                cb(&partial);
+            }
+        }
+        for (child_url, child_rp) in subdirs {
+            let sub_empty = walk_remote(&child_url, &child_rp, depth + 1, acc, list_fn, cancel, on_progress, last_emit)?;
+            if acc.cancelled {
+                return Ok(false);
+            }
+            if sub_empty {
+                acc.empty_folders += 1;
+                acc.max_depth = acc.max_depth.max(depth + 2);
+            }
+        }
+        Ok(is_empty)
+    }
+
+    let mut acc = StatsAccum::default();
+    let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let _ = walk_remote(
+        root_url,
+        root_remote_path,
+        0,
+        &mut acc,
+        &mut list_fn,
+        cancel,
+        on_progress,
+        &mut last_emit,
+    )?;
+    Ok(finalize_stats_accum(acc))
 }
 
 /// Result of a Phase-1 fast folder size scan (`bytes`, `files`, `folders`, `dir_mtime_ms`, `complete`).
@@ -2569,5 +2679,83 @@ mod tests {
         assert_eq!(p1_order.lock()[0], sub_big, "largest folder must execute FIRST in Phase 1");
         assert_eq!(phase2_children.lock()[0], sub_big, "largest folder must execute FIRST in Phase 2");
         assert_eq!(p1_order.lock().last().unwrap(), &sub_unk, "unknown size runs after known tiers");
+    }
+
+    #[test]
+    fn remote_folder_stats_and_multi_item_aggregation_compute_sizes_and_distribution() {
+        use crate::remote::Entry;
+        let tree = |rp: &str| -> crate::Result<Vec<Entry>> {
+            match rp {
+                "/root" => Ok(vec![
+                    Entry { name: "photos".into(), is_dir: true, size: 0, modified: None },
+                    Entry { name: "empty".into(), is_dir: true, size: 0, modified: None },
+                    Entry { name: "readme.md".into(), is_dir: false, size: 400, modified: Some(1_700_000_010) },
+                ]),
+                "/root/photos" => Ok(vec![
+                    Entry { name: "a.jpg".into(), is_dir: false, size: 1200, modified: Some(1_700_000_020) },
+                    Entry { name: "b.jpg".into(), is_dir: false, size: 800, modified: Some(1_700_000_005) },
+                ]),
+                "/root/empty" => Ok(vec![]),
+                _ => Ok(vec![]),
+            }
+        };
+
+        let progress_seen = std::sync::atomic::AtomicUsize::new(0);
+        let stats = folder_stats_remote_with(
+            "sftp://host/root",
+            "/root",
+            tree,
+            None,
+            Some(&|_| {
+                progress_seen.fetch_add(1, Ordering::Relaxed);
+            }),
+        )
+        .unwrap();
+        assert!(stats.complete);
+        assert_eq!(stats.files, 3);
+        assert_eq!(stats.folders, 2);
+        assert_eq!(stats.empty_folders, 1);
+        assert_eq!(stats.total_bytes, 2400);
+        assert_eq!(stats.max_depth, 2);
+        assert_eq!(stats.by_type[0].extension, "jpg");
+        assert_eq!(stats.by_type[0].bytes, 2000);
+        assert!(progress_seen.load(Ordering::Relaxed) >= 1);
+
+        let multi = summarize_multi_items(vec![
+            MultiItem::Dir {
+                path: "mtp://Pixel/DCIM".into(),
+                parent: Some("mtp://Pixel".into()),
+                modified: None,
+                created: None,
+                hidden: false,
+                readonly: false,
+                symlink: false,
+                attrs: vec![],
+                stats: Some(stats),
+                from_cache: false,
+            },
+            MultiItem::File {
+                path: "mtp://Pixel/notes.txt".into(),
+                parent: Some("mtp://Pixel".into()),
+                ext: "txt".into(),
+                size: 600,
+                on_disk: 600,
+                modified: Some(1_700_000_030_000),
+                created: None,
+                hidden: false,
+                readonly: false,
+                symlink: false,
+                attrs: vec![],
+            },
+        ]);
+        assert_eq!(multi.total_bytes, 3000);
+        assert_eq!(multi.nested_files, 3);
+        assert_eq!(multi.folders_measured, 1);
+        assert_eq!(multi.unique_extensions, 3);
+        assert!(!multi.categories.is_empty());
+
+        let cancel = AtomicBool::new(true);
+        let cancelled = folder_stats_remote_with("sftp://host/root", "/root", tree, Some(&cancel), None).unwrap();
+        assert!(!cancelled.complete);
     }
 }

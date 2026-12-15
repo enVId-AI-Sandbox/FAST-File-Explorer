@@ -46,6 +46,7 @@ struct ClientHint {
 
 static CLIENT_HINT: parking_lot::Mutex<ClientHint> = parking_lot::Mutex::new(ClientHint { kind: None, metered: false, hotspot: false });
 static LAST_STATE: parking_lot::Mutex<Option<(Instant, ConnectionState)>> = parking_lot::Mutex::new(None);
+static HINT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Allow the WebView host (e.g. Android Chromium NetworkInformation) to pass a transport hint when
 /// OS socket inspection is unavailable or sandboxed.
@@ -55,6 +56,7 @@ pub fn set_client_hint(kind: Option<ConnectionKind>) {
 
 /// Synchronize both transport kind and metered/hotspot hints from the WebView host.
 pub fn set_client_hints(kind: Option<ConnectionKind>, metered: bool, hotspot: bool) {
+    HINT_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     *CLIENT_HINT.lock() = ClientHint { kind, metered, hotspot };
     *LAST_STATE.lock() = None;
 }
@@ -135,12 +137,13 @@ pub fn link() -> Link {
 
 /// Detailed network transport status (wired, Wi-Fi, cellular, metered Wi-Fi, or mobile hotspot).
 pub fn connection_state() -> ConnectionState {
-    let mut last = LAST_STATE.lock();
-    if let Some((at, st)) = *last {
+    if let Some((at, st)) = *LAST_STATE.lock() {
         if at.elapsed() < Duration::from_secs(4) {
             return st;
         }
     }
+    let gen_before = HINT_GEN.load(std::sync::atomic::Ordering::Acquire);
+    // Probe OS/COM network interfaces without holding LAST_STATE so concurrent hint updates never stall.
     let detected = detect_state();
     let mut kind = detected.kind;
     let hint = *CLIENT_HINT.lock();
@@ -151,7 +154,9 @@ pub fn connection_state() -> ConnectionState {
         }
     }
     let st = ConnectionState::from_parts(kind, detected.metered || hint.metered, detected.hotspot || hint.hotspot);
-    *last = Some((Instant::now(), st));
+    if HINT_GEN.load(std::sync::atomic::Ordering::Acquire) == gen_before {
+        *LAST_STATE.lock() = Some((Instant::now(), st));
+    }
     st
 }
 
@@ -689,5 +694,19 @@ mod tests {
 
         let wired_clean = ConnectionState::from_parts(ConnectionKind::Wired, false, false);
         assert!(!wired_clean.is_metered_or_hotspot());
+    }
+
+    #[test]
+    fn client_hints_never_stall_behind_probe_and_update_cached_state() {
+        set_client_hints(None, false, false);
+        let _ = connection_state();
+        crate::test_strict::strict_budget_ms("network.hint_set_and_cached_read", 50, || {
+            for i in 0..200 {
+                set_client_hints(Some(ConnectionKind::Cellular), i % 2 == 0, false);
+            }
+            let st = connection_state();
+            assert!(st.metered);
+        });
+        set_client_hints(None, false, false);
     }
 }

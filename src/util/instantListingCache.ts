@@ -98,6 +98,7 @@ export function patchInstantListing(path: string, transform: (listing: Listing) 
 }
 
 export function evictInstantListing(path: string): void {
+  lastBootSig = "";
   const norm = normInstantPath(path);
   cache.delete(`${norm}\x000`);
   cache.delete(`${norm}\x001`);
@@ -116,6 +117,7 @@ export function evictInstantListing(path: string): void {
 
 /** Evict `path` and every cached descendant directory when subtrees are deleted or moved away. */
 export function evictInstantSubtrees(paths: string[]): void {
+  lastBootSig = "";
   if (!paths.length) return;
   const norms = paths.map(normInstantPath).filter(Boolean);
   if (!norms.length) return;
@@ -149,6 +151,8 @@ export function trimInstantListingCache(keep: number): void {
 }
 
 export function clearInstantListingCache(): void {
+  lastBootSig = "";
+  lastBootStorageRef = null;
   cache.clear();
 }
 
@@ -156,8 +160,17 @@ export function instantListingCount(): number {
   return cache.size;
 }
 
+let lastBootSig = "";
+let lastBootStorageRef: Storage | null = null;
+
 /** Save a tiny slice of the active folder listing so startup paints files on frame 0. */
 export function saveBootListing(listing: Listing, showHidden: boolean): void {
+  const first = listing.entries[0];
+  const sig = `${listing.path}\0${showHidden ? 1 : 0}\0${listing.entries.length}\0${first?.name ?? ""}\0${first?.size ?? 0}`;
+  const storage = typeof localStorage !== "undefined" ? localStorage : null;
+  if (sig === lastBootSig && storage === lastBootStorageRef) return;
+  lastBootSig = sig;
+  lastBootStorageRef = storage;
   try {
     const compact: Listing = {
       path: listing.path,

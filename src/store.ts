@@ -3321,10 +3321,22 @@ const isDefaultSort = (sort: { key: SortKey; asc: boolean }, settings: Settings 
 
 let appliedFor: string | null = null;
 let appliedScopes = "";
+let appliedTabsRef: unknown;
+let appliedActiveTab = "";
+let appliedSettingsRef: unknown;
+let appliedReady = false;
 function applyFolderView() {
   const s = useStore.getState();
+  if (!s.ready || !s.settings) return;
+  if (s.tabs === appliedTabsRef && s.activeTab === appliedActiveTab && s.settings === appliedSettingsRef && s.ready === appliedReady) {
+    return;
+  }
+  appliedTabsRef = s.tabs;
+  appliedActiveTab = s.activeTab;
+  appliedSettingsRef = s.settings;
+  appliedReady = s.ready;
   const loc = activeLocation();
-  if (!s.ready || !s.settings || !loc) return;
+  if (!loc) return;
   const scopes = scopesSignature(s.settings);
   if (loc === appliedFor && scopes === appliedScopes) return;
   appliedFor = loc;

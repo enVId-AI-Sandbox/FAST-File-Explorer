@@ -8,9 +8,14 @@ import { clearSessionSizes, rememberSessionFolderSize } from "../util/sessionFol
 import detailsPaneSrc from "./DetailsPane.tsx?raw";
 import fileViewSrc from "./FileView.tsx?raw";
 import {
+  clearDetailsStatsMemos,
   DetailsPane,
   formatReadingFolderPill,
   mergeFolderProgressStats,
+  peekFolderStatsSnapshot,
+  reconcileFolderStatsResult,
+  seedCachedFolderStats,
+  seedCachedFolderStatsBatch,
   seedFolderStatsFromListing,
   seedMultiSummary,
 } from "./DetailsPane";
@@ -70,6 +75,7 @@ describe("DetailsPane & InspectorPeek UI Elements, Categories, Reading Pill & Su
     putInstantListing(listing, false);
   });
   afterEach(() => {
+    clearDetailsStatsMemos();
     clearSessionSizes();
     trimInstantListingCache(0);
     teardownUiTestEnv();
@@ -242,5 +248,73 @@ describe("DetailsPane & InspectorPeek UI Elements, Categories, Reading Pill & Su
     // Lock down regression guards against freezing selection during drag or skipping remote folder sizes.
     expect(fileViewSrc).toContain("if (!bandActiveRef.current && selected.size > 2_000)");
     expect(detailsPaneSrc).not.toContain("if (!hasRemote && multiState.data) return multiState.data");
+  });
+
+  it("preserves cached and in-flight folder stats across select/deselect and 1-up/1-down navigation", () => {
+    const TypedDetailsPane = DetailsPane as ComponentType<{ paths?: string[]; embedded?: boolean }>;
+    const hundredGb = 100 * 1024 ** 3;
+    const partialStats = {
+      files: 14_000,
+      folders: 320,
+      totalBytes: 64 * 1024 ** 3,
+      maxDepth: 5,
+      largest: [],
+      byType: [{ extension: "pak", count: 120, bytes: 64 * 1024 ** 3 }],
+      newest: null,
+      oldest: null,
+      emptyFolders: 0,
+      complete: false,
+    };
+
+    // 1) In-progress folder scan stays at 64 GB (not 0) when user selects a child item and deselects back.
+    seedCachedFolderStats(FOLDER_PATH, partialStats);
+    expect(peekFolderStatsSnapshot(FOLDER_PATH)?.totalBytes).toBe(64 * 1024 ** 3);
+
+    // Selecting another item must keep the partial snapshot in memo, and cancelling must never overwrite with 0.
+    const canceledZero = {
+      files: 0,
+      folders: 0,
+      totalBytes: 0,
+      maxDepth: 0,
+      largest: [],
+      byType: [],
+      newest: null,
+      oldest: null,
+      emptyFolders: 0,
+      complete: false,
+    };
+    const kept = reconcileFolderStatsResult(peekFolderStatsSnapshot(FOLDER_PATH), canceledZero);
+    expect(kept.totalBytes).toBe(64 * 1024 ** 3);
+
+    // 2) Completed 100 GB folder (plus 1-up parent & 1-down child) renders immediately on deselect / Back navigation.
+    seedCachedFolderStatsBatch([
+      {
+        path: "C:\\Users\\test",
+        stats: { ...partialStats, totalBytes: 120 * 1024 ** 3, files: 18_000, complete: true },
+      },
+      {
+        path: FOLDER_PATH,
+        stats: { ...partialStats, totalBytes: hundredGb, files: 15_000, complete: true },
+      },
+      {
+        path: `${FOLDER_PATH}\\src`,
+        stats: { ...partialStats, totalBytes: 2 * 1024 ** 3, files: 400, complete: true },
+      },
+    ]);
+    expect(reconcileFolderStatsResult(peekFolderStatsSnapshot(FOLDER_PATH), canceledZero).totalBytes).toBe(hundredGb);
+
+    useStore.setState({
+      tabs: [{ id: "t-det", location: FOLDER_PATH, groupId: null, history: [FOLDER_PATH], historyIndex: 0 }],
+      activeTab: "t-det",
+      selection: [],
+    });
+    const html = assertUiRender(
+      "DetailsPane/cached-100gb-restored",
+      () => createElement(TypedDetailsPane),
+      { mustContain: ["ProjectBox", "107 GB", "15,000"] },
+    );
+    expect(html).not.toContain("Calculate folder size");
+    expect(detailsPaneSrc).toContain('on("folder-stats-updated"');
+    expect(detailsPaneSrc).toContain("reconcileFolderStatsResult");
   });
 });

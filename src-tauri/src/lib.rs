@@ -485,6 +485,7 @@ pub fn run() {
             commands::index_status,
             commands::index_memory_estimate,
             commands::list_dir_frontier_warm,
+            commands::folder_sizes_frontier_warm,
             commands::reindex,
             commands::search,
             commands::analysis_snapshot,

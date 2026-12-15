@@ -784,6 +784,44 @@ const MAX_DETAILS_CACHE = 96;
 const FRESH_STATS_MS = 30_000;
 const detailsMemo = new Map<string, { version: number; data: Details }>();
 const statsMemo = new Map<string, { version: number; at: number; data: FolderStats }>();
+const progressMemo = new Map<string, { version: number; at: number; data: FolderStats }>();
+
+export function clearDetailsStatsMemos(): void {
+  detailsMemo.clear();
+  statsMemo.clear();
+  progressMemo.clear();
+}
+
+export function seedCachedFolderStats(path: string, stats: FolderStats, version = 0): void {
+  const k = dirKey(path);
+  if (!k) return;
+  if (stats.complete) {
+    memoPut(statsMemo, k, { version, at: Date.now(), data: stats });
+    progressMemo.delete(k);
+  } else if (stats.totalBytes > 0 || stats.files > 0) {
+    const prev = progressMemo.get(k)?.data;
+    memoPut(progressMemo, k, { version, at: Date.now(), data: mergeFolderProgressStats(prev, stats) });
+  }
+}
+
+export function seedCachedFolderStatsBatch(items: readonly { path: string; stats: FolderStats }[]): void {
+  for (const item of items) {
+    seedCachedFolderStats(item.path, item.stats);
+  }
+}
+
+export function peekFolderStatsSnapshot(path: string): FolderStats | null {
+  const k = dirKey(path);
+  if (!k) return null;
+  return statsMemo.get(k)?.data ?? progressMemo.get(k)?.data ?? null;
+}
+
+/** Never let an incomplete/cancelled folder read overwrite a cached 100GB result or higher progress back down to 0. */
+export function reconcileFolderStatsResult(prev: FolderStats | null | undefined, incoming: FolderStats): FolderStats {
+  if (incoming.complete) return incoming;
+  if (prev && (prev.complete || prev.totalBytes >= incoming.totalBytes)) return prev;
+  return incoming;
+}
 
 function memoPut<V>(map: Map<string, V>, key: string, val: V): void {
   map.delete(key);
@@ -900,7 +938,9 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const parentKey = target ? dirKey(parentPath(target) ?? "") : "";
 
   // Refetch silently when the item's folder (or the folder itself) changes on disk.
-  const version = useStore((s) => (targetKey ? s.dirVersion[targetKey] ?? 0 : 0) + (parentKey ? s.dirVersion[parentKey] ?? 0 : 0));
+  const selfVersion = useStore((s) => (targetKey ? s.dirVersion[targetKey] ?? 0 : 0));
+  const parentVersion = useStore((s) => (parentKey ? s.dirVersion[parentKey] ?? 0 : 0));
+  const version = selfVersion + parentVersion;
   const settings = useStore((st) => st.settings);
   const showHidden = settings?.general.showHidden ?? false;
   const devices = useStore((s) => s.devices);
@@ -989,11 +1029,12 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selection, devices, drives, os, devicesLoaded, drivesLoaded]);
 
-  // A different item: seed synchronously from memory cache/listing on frame 0 without flashing empty.
+  // A different item: seed synchronously from memory cache/listing/progress without flashing empty or restarting from 0.
   useEffect(() => {
     statsInFlightFor.current = "";
     const memoD = targetKey ? detailsMemo.get(targetKey) : undefined;
     const memoS = targetKey ? statsMemo.get(targetKey) : undefined;
+    const progS = targetKey ? progressMemo.get(targetKey) : undefined;
     const seed =
       target && !memoD
         ? seedDetailsFromListing(target, loc.kind, loc.kind === "folder" ? loc.path : "", showHidden, drives)
@@ -1002,7 +1043,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     setDetailsError(null);
     setMissingTarget(null);
     setStatsState({ key: targetKey, data: memoS?.data ?? null });
-    setLiveProgress(null);
+    setLiveProgress(memoS ? null : progS && target ? { path: target, stats: progS.data } : null);
     setHash(null);
     setManualNonce(0);
     seenManualNonce.current = 0;
@@ -1017,24 +1058,42 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const autoPath = details?.path;
   const statsLoading = stats === "loading" || manualRefreshing;
   useEffect(() => {
-    if (!statsLoading || !target || !targetKey) {
-      setLiveProgress(null);
-      return;
-    }
     let alive = true;
-    const unlisten = on("folder-stats-progress", (p) => {
-      if (alive && dirKey(p.path) === targetKey) {
-        setLiveProgress((prev) => ({
-          path: p.path,
-          stats: prev && dirKey(prev.path) === targetKey ? mergeFolderProgressStats(prev.stats, p.stats) : p.stats,
-        }));
+    const unlistenProg = statsLoading && target && targetKey
+      ? on("folder-stats-progress", (p) => {
+          if (!alive) return;
+          const k = dirKey(p.path);
+          const merged = mergeFolderProgressStats(progressMemo.get(k)?.data, p.stats);
+          if (merged.totalBytes > 0 || merged.files > 0) {
+            memoPut(progressMemo, k, { version: selfVersion, at: Date.now(), data: merged });
+          }
+          if (k === targetKey) {
+            setLiveProgress((prev) => ({
+              path: p.path,
+              stats: prev && dirKey(prev.path) === targetKey ? mergeFolderProgressStats(prev.stats, p.stats) : merged,
+            }));
+          }
+        })
+      : null;
+    const unlistenUpd = on("folder-stats-updated", (p) => {
+      if (!alive || !p.stats.complete) return;
+      const k = dirKey(p.path);
+      memoPut(statsMemo, k, { version: k === targetKey ? selfVersion : (statsMemo.get(k)?.version ?? 0), at: Date.now(), data: p.stats });
+      progressMemo.delete(k);
+      if (k === targetKey) {
+        setStatsState({ key: targetKey, data: p.stats });
+        setLiveProgress(null);
       }
     });
+    if (!statsLoading || !target || !targetKey) {
+      setLiveProgress(null);
+    }
     return () => {
       alive = false;
-      void unlisten.then((off) => off());
+      void unlistenProg?.then((off) => off());
+      void unlistenUpd.then((off) => off());
     };
-  }, [statsLoading, target, targetKey]);
+  }, [statsLoading, target, targetKey, selfVersion]);
 
   // Handle enabling "Show folder sizes" or network/remote policy changes while viewing an unmeasured folder.
   useEffect(() => {
@@ -1043,22 +1102,52 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     if (stats !== null || statsInFlightFor.current === targetKey) return;
     let alive = true;
     statsInFlightFor.current = targetKey;
+    const seedProg = progressMemo.get(targetKey)?.data;
+    if (seedProg) setLiveProgress({ path: target, stats: seedProg });
     setStatsState({ key: targetKey, data: "loading" });
-    api
-      .folderStats(target, true)
+    let offEarly: (() => void) | undefined;
+    void on("folder-stats-progress", (p) => {
+      if (!alive || dirKey(p.path) !== targetKey) return;
+      const merged = mergeFolderProgressStats(progressMemo.get(targetKey)?.data, p.stats);
+      if (merged.totalBytes > 0 || merged.files > 0) {
+        memoPut(progressMemo, targetKey, { version: selfVersion, at: Date.now(), data: merged });
+      }
+      setLiveProgress({ path: p.path, stats: merged });
+    })
+      .then((off) => {
+        if (!alive) {
+          off();
+          return Promise.reject(new Error("unmounted"));
+        }
+        offEarly = off;
+        return api.folderStats(target, true);
+      })
       .then((r) => {
         if (!alive) return;
-        if (r.complete) memoPut(statsMemo, targetKey, { version, at: Date.now(), data: r });
-        setStatsState({ key: targetKey, data: r });
+        const prevSnap = statsMemo.get(targetKey)?.data ?? progressMemo.get(targetKey)?.data ?? null;
+        const nextStats = reconcileFolderStatsResult(prevSnap, r);
+        if (nextStats.complete) {
+          memoPut(statsMemo, targetKey, { version: selfVersion, at: Date.now(), data: nextStats });
+          progressMemo.delete(targetKey);
+        } else if (nextStats.totalBytes > 0) {
+          memoPut(progressMemo, targetKey, { version: selfVersion, at: Date.now(), data: nextStats });
+        }
+        setStatsState({ key: targetKey, data: nextStats.complete ? nextStats : (prevSnap ? nextStats : null) });
       })
-      .catch(() => alive && setStatsState({ key: targetKey, data: null }))
+      .catch(() => {
+        if (!alive) return;
+        const keep = statsMemo.get(targetKey)?.data ?? null;
+        setStatsState({ key: targetKey, data: keep });
+      })
       .finally(() => {
+        offEarly?.();
         if (statsInFlightFor.current === targetKey) statsInFlightFor.current = "";
       });
     return () => {
       alive = false;
+      offEarly?.();
     };
-  }, [autoSizes, target, targetKey, autoPath, autoKind, version, stats, drives, settings, connectionState, details?.volume?.media]);
+  }, [autoSizes, target, targetKey, autoPath, autoKind, selfVersion, stats, drives, settings, connectionState, details?.volume?.media]);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
   const growing = useGrowing(target ? [target] : [], liveOn);
   const live = growing[0];
@@ -1099,6 +1188,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
 
     const memoD = detailsMemo.get(targetKey);
     const memoS = statsMemo.get(targetKey);
+    const progS = progressMemo.get(targetKey);
     const seed = !memoD
       ? seedDetailsFromListing(target, loc.kind, loc.kind === "folder" ? loc.path : "", showHidden, drives)
       : null;
@@ -1106,7 +1196,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     const statsFreshEnough =
       !isManual &&
       !!memoS &&
-      memoS.version === version &&
+      memoS.version === selfVersion &&
       now - memoS.at < FRESH_STATS_MS;
 
     // Zero wait on folder switches, manual refresh, or single clicks; only micro-debounce rapid keyboard bursts.
@@ -1114,23 +1204,51 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     const delay = isBurst ? 20 : 0;
 
     const launchStats = (folderPath: string) => {
-      if (!isManual && ((statsFreshEnough) || statsInFlightFor.current === targetKey)) return;
+      if (!isManual && (statsFreshEnough || statsInFlightFor.current === targetKey)) return;
       statsInFlightFor.current = targetKey;
-      if (!memoS) setStatsState({ key: targetKey, data: "loading" });
-      void api
-        .folderStats(folderPath, !isManual && autoSizes, isManual)
+      if (!memoS) {
+        if (progS) setLiveProgress({ path: folderPath, stats: progS.data });
+        setStatsState({ key: targetKey, data: "loading" });
+      }
+      let offEarly: (() => void) | undefined;
+      void on("folder-stats-progress", (p) => {
+        if (!alive || dirKey(p.path) !== targetKey) return;
+        const merged = mergeFolderProgressStats(progressMemo.get(targetKey)?.data, p.stats);
+        if (merged.totalBytes > 0 || merged.files > 0) {
+          memoPut(progressMemo, targetKey, { version: selfVersion, at: Date.now(), data: merged });
+        }
+        setLiveProgress({ path: p.path, stats: merged });
+      })
+        .then((off) => {
+          if (!alive) {
+            off();
+            return Promise.reject(new Error("unmounted"));
+          }
+          offEarly = off;
+          return api.folderStats(folderPath, !isManual && autoSizes, isManual);
+        })
         .then((r) => {
           if (!alive) return;
-          if (r.complete) memoPut(statsMemo, targetKey, { version, at: Date.now(), data: r });
-          setStatsState({ key: targetKey, data: r });
+          const prevSnap = statsMemo.get(targetKey)?.data ?? progressMemo.get(targetKey)?.data ?? null;
+          const nextStats = reconcileFolderStatsResult(prevSnap, r);
+          if (nextStats.complete) {
+            memoPut(statsMemo, targetKey, { version: selfVersion, at: Date.now(), data: nextStats });
+            progressMemo.delete(targetKey);
+          } else if (nextStats.totalBytes > 0) {
+            memoPut(progressMemo, targetKey, { version: selfVersion, at: Date.now(), data: nextStats });
+          }
+          if (nextStats.complete || !memoS) {
+            setStatsState({ key: targetKey, data: nextStats.complete || prevSnap ? nextStats : null });
+          }
           if (isManual) setManualRefreshing(false);
         })
         .catch(() => {
           if (!alive) return;
-          if (!memoS) setStatsState({ key: targetKey, data: null });
+          if (!memoS && !progS) setStatsState({ key: targetKey, data: null });
           if (isManual) setManualRefreshing(false);
         })
         .finally(() => {
+          offEarly?.();
           if (statsInFlightFor.current === targetKey) statsInFlightFor.current = "";
         });
     };
@@ -1256,14 +1374,23 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const d = details;
   const isDir = d.kind === "folder";
   const calcStats = () => {
-    setStatsState({ key: targetKey, data: "loading" });
+    const prevSnap = statsMemo.get(targetKey)?.data ?? progressMemo.get(targetKey)?.data ?? null;
+    if (!prevSnap) setStatsState({ key: targetKey, data: "loading" });
     api
       .folderStats(d.path)
       .then((r) => {
-        if (r.complete) memoPut(statsMemo, targetKey, { version, at: Date.now(), data: r });
-        setStatsState({ key: targetKey, data: r });
+        const nextStats = reconcileFolderStatsResult(prevSnap, r);
+        if (nextStats.complete) {
+          memoPut(statsMemo, targetKey, { version: selfVersion, at: Date.now(), data: nextStats });
+          progressMemo.delete(targetKey);
+        } else if (nextStats.totalBytes > 0) {
+          memoPut(progressMemo, targetKey, { version: selfVersion, at: Date.now(), data: nextStats });
+        }
+        setStatsState({ key: targetKey, data: nextStats });
       })
-      .catch(() => setStatsState({ key: targetKey, data: null }));
+      .catch(() => {
+        if (!prevSnap) setStatsState({ key: targetKey, data: null });
+      });
   };
   const calcHash = () => {
     setHash("loading");

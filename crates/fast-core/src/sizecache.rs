@@ -199,6 +199,59 @@ impl SizeCache {
         self.meta.get(&key(path)).copied()
     }
 
+    /// Return both cached size counts and directory mtime metadata in one lookup.
+    pub fn get_full(&self, path: &Path) -> Option<(SizeEntry, SizeMeta)> {
+        let k = key(path);
+        let e = self.map.get(&k).copied()?;
+        let m = self.meta.get(&k).copied().unwrap_or_default();
+        Some((e, m))
+    }
+
+    /// True when `path` has a complete cached entry whose recorded `dir_mtime_ms` still matches `live_mtime_ms`
+    /// and is within `fresh_secs` (or `fresh_secs == 0`).
+    pub fn is_fresh_and_unchanged(
+        &self,
+        path: &Path,
+        live_mtime_ms: Option<i64>,
+        now_secs: u64,
+        fresh_secs: u64,
+    ) -> bool {
+        let Some((e, m)) = self.get_full(path) else {
+            return false;
+        };
+        if !m.complete {
+            return false;
+        }
+        if let Some(live) = live_mtime_ms {
+            if m.dir_mtime_ms > 0 && m.dir_mtime_ms != live {
+                return false;
+            }
+        }
+        fresh_secs == 0 || now_secs.saturating_sub(e.at) < fresh_secs
+    }
+
+    /// Partition direct child directories into unchanged cached hits and changed/uncached paths
+    /// so incremental refreshes only re-walk subfolders whose mtime drifted or TTL expired.
+    pub fn partition_incremental_children(
+        &self,
+        children: &[(PathBuf, Option<i64>)],
+        now_secs: u64,
+        fresh_secs: u64,
+    ) -> (Vec<(PathBuf, SizeEntry, SizeMeta)>, Vec<PathBuf>) {
+        let mut reused = Vec::new();
+        let mut dirty = Vec::new();
+        for (p, live_mtime_ms) in children {
+            if self.is_fresh_and_unchanged(p, *live_mtime_ms, now_secs, fresh_secs) {
+                if let Some((e, m)) = self.get_full(p) {
+                    reused.push((p.clone(), e, m));
+                    continue;
+                }
+            }
+            dirty.push(p.clone());
+        }
+        (reused, dirty)
+    }
+
     pub fn get_bucket(&self, path: &Path) -> SizeBucket {
         self.map
             .get(&key(path))
@@ -808,5 +861,30 @@ mod tests {
             let loaded = SizeCache::load(&file);
             assert_eq!(loaded.len(), 50_000);
         });
+    }
+
+    #[test]
+    fn incremental_partition_reuses_unchanged_children_and_isolates_modified_subdir() {
+        let mut c = SizeCache::default();
+        let big_unchanged = PathBuf::from("/root/big_archive");
+        let touched_sub = PathBuf::from("/root/active_sub");
+        let brand_new = PathBuf::from("/root/new_dir");
+
+        c.put_full(&big_unchanged, 90 * 1024 * 1024 * 1024, 12_000, 300, 1_700_000_000_000, true, 500);
+        c.put_full(&touched_sub, 10 * 1024 * 1024 * 1024, 2_000, 40, 1_700_000_000_000, true, 500);
+
+        let (reused, dirty) = c.partition_incremental_children(
+            &[
+                (big_unchanged.clone(), Some(1_700_000_000_000)),
+                (touched_sub.clone(), Some(1_700_000_999_000)),
+                (brand_new.clone(), Some(1_700_001_000_000)),
+            ],
+            560,
+            900,
+        );
+        assert_eq!(reused.len(), 1);
+        assert_eq!(reused[0].0, big_unchanged);
+        assert_eq!(reused[0].1.bytes, 90 * 1024 * 1024 * 1024);
+        assert_eq!(dirty, vec![touched_sub, brand_new]);
     }
 }

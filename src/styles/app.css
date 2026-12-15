@@ -789,15 +789,9 @@ body[data-split-dragging="col"] { cursor: row-resize; }
 .notice .grow[data-link] { cursor: pointer; }
 .notice .grow[data-link]:hover { text-decoration: underline; }
 
-/* Native GPU layer compositing for hardware-accelerated tiers */
+/* Native GPU layer compositing: promote only the scroll viewport and container, never individual rows */
 :root[data-gpu="on"] .file-scroller { will-change: scroll-position; }
 :root[data-gpu="on"] .file-rows { transform: translateZ(0); contain: layout style; }
-:root[data-gpu="on"][data-gpu-tier="high"] .file-row,
-:root[data-gpu="on"][data-gpu-tier="high"] .tile-row,
-:root[data-gpu="on"][data-gpu-tier="max"] .file-row,
-:root[data-gpu="on"][data-gpu-tier="max"] .tile-row { will-change: transform; backface-visibility: hidden; }
-:root[data-gpu="off"] .file-row,
-:root[data-gpu="off"] .tile-row,
 :root[data-gpu="off"] .file-rows { will-change: auto; transform: none; }
 
 /* Preset lock controls and live native rendering status strip */

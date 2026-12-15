@@ -1192,7 +1192,9 @@ pub fn folder_size_fast_prioritized(
         if local_files > 0 || local_bytes > 0 {
             bytes_acc.fetch_add(local_bytes, Ordering::Relaxed);
             files_acc.fetch_add(local_files, Ordering::Relaxed);
-            maybe_emit(start, last_emit_ms, bytes_acc, files_acc, on_progress);
+            if subdirs.is_empty() {
+                maybe_emit(start, last_emit_ms, bytes_acc, files_acc, on_progress);
+            }
         }
         if subdirs.is_empty() {
             return;
@@ -1200,6 +1202,7 @@ pub fn folder_size_fast_prioritized(
 
         // Partition children by cached size: fresh hits reuse instantly, stale/known ones sort Largest -> Highest priority!
         let mut remaining: Vec<(std::path::PathBuf, crate::sizecache::SizeBucket, u64)> = Vec::new();
+        let mut added_fresh = false;
         for sub in subdirs {
             if let Some((cb, cf, cfolders, fresh)) = child_hint.and_then(|f| f(&sub)) {
                 if fresh {
@@ -1208,13 +1211,21 @@ pub fn folder_size_fast_prioritized(
                     if cfolders > 0 {
                         folders_acc.fetch_add(cfolders, Ordering::Relaxed);
                     }
-                    maybe_emit(start, last_emit_ms, bytes_acc, files_acc, on_progress);
+                    added_fresh = true;
                 } else {
                     remaining.push((sub, crate::sizecache::SizeBucket::from_bytes(cb), cb));
                 }
             } else {
                 remaining.push((sub, crate::sizecache::SizeBucket::Unknown, 0));
             }
+        }
+        if added_fresh && depth == 0 {
+            if let Some(emit) = on_progress {
+                last_emit_ms.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                emit(bytes_acc.load(Ordering::Relaxed), files_acc.load(Ordering::Relaxed));
+            }
+        } else if added_fresh || local_files > 0 || local_bytes > 0 {
+            maybe_emit(start, last_emit_ms, bytes_acc, files_acc, on_progress);
         }
         if remaining.is_empty() {
             return;
@@ -1459,17 +1470,36 @@ pub fn folder_stats_live_prioritized(
         }
     }
 
-    let measure_child = |sub: &std::path::PathBuf| -> (StatsAccum, bool) {
+    // Resolve and accumulate ALL cached complete child subtrees BEFORE dispatching any uncached walk
+    // so live progress counters start from the full cached subtotal rather than 0.
+    let mut uncached_subdirs: Vec<std::path::PathBuf> = Vec::with_capacity(subdirs.len());
+    for sub in subdirs {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return (StatsAccum { cancelled: true, ..Default::default() }, false);
+            acc.cancelled = true;
+            return finalize_stats_accum(acc);
         }
-        if let Some(cached) = cached_child.and_then(|f| f(sub)) {
+        if let Some(cached) = cached_child.and_then(|f| f(&sub)) {
             if cached.complete {
                 if let Some(p) = progress {
                     p.record_cached_child(&cached);
                 }
-                return StatsAccum::from_cached_child(&cached);
+                let (child_acc, child_empty) = StatsAccum::from_cached_child(&cached);
+                if child_empty {
+                    acc.empty_folders += 1;
+                    if let Some(p) = progress {
+                        p.empty_folders.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                acc.merge(child_acc);
+                continue;
             }
+        }
+        uncached_subdirs.push(sub);
+    }
+
+    let measure_child = |sub: &std::path::PathBuf| -> (StatsAccum, bool) {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return (StatsAccum { cancelled: true, ..Default::default() }, false);
         }
         let (mut child_acc, child_empty) = walk_folder_stats(sub, 0, threads.max(1), &skip, cancel, progress);
         if !child_acc.cancelled {
@@ -1498,10 +1528,10 @@ pub fn folder_stats_live_prioritized(
         (child_acc, child_empty)
     };
 
-    let children: Vec<(StatsAccum, bool)> = if threads > 1 && subdirs.len() > 1 {
-        subdirs.par_iter().map(measure_child).collect()
+    let children: Vec<(StatsAccum, bool)> = if threads > 1 && uncached_subdirs.len() > 1 {
+        uncached_subdirs.par_iter().map(measure_child).collect()
     } else {
-        subdirs.iter().map(measure_child).collect()
+        uncached_subdirs.iter().map(measure_child).collect()
     };
 
     for (child_acc, child_empty) in children {
@@ -1845,13 +1875,20 @@ impl FolderStatsCache {
 
     /// Read from Tier-1 RAM first; on RAM miss, load from persistent Tier-2 disk cache and promote back into RAM.
     pub fn get_or_load(&mut self, path: &Path, now_secs: u64, ttl_secs: u64) -> Option<FolderStats> {
+        self.get_with_meta(path, now_secs, ttl_secs).map(|(stats, _, _)| stats)
+    }
+
+    /// Read from RAM or Tier-2 disk cache and return `(stats, dir_mtime_ms, saved_at_secs)`.
+    pub fn get_with_meta(&mut self, path: &Path, now_secs: u64, ttl_secs: u64) -> Option<(FolderStats, i64, u64)> {
         let key = stats_cache_key(path);
-        if let Some((stats, saved_at, _)) = self.map.get(&key) {
+        if let Some((stats, saved_at, mtime_ms)) = self.map.get(&key) {
             if now_secs.saturating_sub(*saved_at) <= ttl_secs {
                 let cloned = stats.clone();
+                let saved = *saved_at;
+                let mtime = *mtime_ms;
                 self.order.retain(|k| k != &key);
                 self.order.push_back(key);
-                return Some(cloned);
+                return Some((cloned, mtime, saved));
             }
         }
         if !self.disk_enabled {
@@ -1867,7 +1904,7 @@ impl FolderStatsCache {
         }
         let cloned = rec.stats.clone();
         self.insert_ram(key, rec.stats, rec.saved_at_secs, rec.dir_mtime_ms);
-        Some(cloned)
+        Some((cloned, rec.dir_mtime_ms, rec.saved_at_secs))
     }
 
     pub fn put(&mut self, path: &Path, stats: FolderStats, now_secs: u64) {
@@ -1961,6 +1998,100 @@ impl FolderStatsCache {
             cur = anc.parent();
         }
         updated
+    }
+
+    /// Update `edited_dir` in cache and incrementally roll the signed delta up into every cached ancestor
+    /// (preserving siblings and ancestor totals without dropping to 0). Returns updated `(ancestor_path, stats)`.
+    pub fn apply_incremental_subdir_update(
+        &mut self,
+        edited_dir: &Path,
+        prev_snapshot: Option<&FolderStats>,
+        new_stats: &FolderStats,
+        new_mtime_ms: i64,
+        now_secs: u64,
+    ) -> Vec<(PathBuf, FolderStats)> {
+        if !new_stats.complete {
+            return Vec::new();
+        }
+        let self_key = stats_cache_key(edited_dir);
+        let old = prev_snapshot
+            .cloned()
+            .or_else(|| self.map.get(&self_key).map(|(s, _, _)| s.clone()));
+        self.put_with_meta(edited_dir, new_stats.clone(), new_mtime_ms, now_secs);
+        let Some(old) = old else {
+            return Vec::new();
+        };
+
+        let db = new_stats.total_bytes as i128 - old.total_bytes as i128;
+        let df = new_stats.files as i128 - old.files as i128;
+        let ddirs = new_stats.folders as i128 - old.folders as i128;
+        let apply = |base: u64, delta: i128| -> u64 {
+            if delta >= 0 {
+                base.saturating_add(delta.min(u64::MAX as i128) as u64)
+            } else {
+                base.saturating_sub(delta.unsigned_abs().min(u64::MAX as u128) as u64)
+            }
+        };
+
+        let mut updated = Vec::new();
+        let mut cur = edited_dir.parent();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(anc) = cur {
+            let ak = stats_cache_key(anc);
+            if ak.is_empty() || ak == self_key || !seen.insert(ak.clone()) {
+                break;
+            }
+            if let Some((stats, saved_at, mtime)) = self.map.get_mut(&ak) {
+                stats.total_bytes = apply(stats.total_bytes, db);
+                stats.files = apply(stats.files, df);
+                stats.folders = apply(stats.folders, ddirs);
+                if let Some(ref nw) = new_stats.newest {
+                    if stats.newest.as_ref().is_none_or(|cur_n| nw.value > cur_n.value) {
+                        stats.newest = Some(nw.clone());
+                    }
+                }
+                if let Some(ref ol) = new_stats.oldest {
+                    if stats.oldest.as_ref().is_none_or(|cur_o| ol.value < cur_o.value) {
+                        stats.oldest = Some(ol.clone());
+                    }
+                }
+                *saved_at = now_secs;
+                let stats_clone = stats.clone();
+                let mt = *mtime;
+                if self.disk_enabled && self.disk_dir.is_some() {
+                    self.dirty.insert(
+                        ak.clone(),
+                        DiskStatsFlushItem {
+                            key: ak,
+                            display_path: anc.to_string_lossy().into_owned(),
+                            saved_at_secs: now_secs,
+                            dir_mtime_ms: mt,
+                            stats: stats_clone.clone(),
+                        },
+                    );
+                }
+                updated.push((anc.to_path_buf(), stats_clone));
+            }
+            cur = anc.parent();
+        }
+        updated
+    }
+
+    /// Quietly detect direct subdirectories of `parent` whose on-disk mtime differs from cache.
+    pub fn stale_cached_subdirs(
+        &mut self,
+        live_subdirs: &[(PathBuf, i64)],
+        now_secs: u64,
+        ttl_secs: u64,
+    ) -> Vec<PathBuf> {
+        let mut dirty = Vec::new();
+        for (sub, live_mtime) in live_subdirs {
+            match self.get_with_meta(sub, now_secs, ttl_secs) {
+                Some((_, cached_mtime, _)) if cached_mtime > 0 && *live_mtime > 0 && cached_mtime == *live_mtime => {}
+                _ => dirty.push(sub.clone()),
+            }
+        }
+        dirty
     }
 
     pub fn len(&self) -> usize {
@@ -2813,5 +2944,90 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let cancelled = folder_stats_remote_with("sftp://host/root", "/root", tree, Some(&cancel), None).unwrap();
         assert!(!cancelled.complete);
+    }
+
+    #[test]
+    fn incremental_scan_seeds_progress_from_cached_children_and_applies_ancestor_delta() {
+        let d = sample_tree();
+        let docs = d.path().join("docs");
+        let photos = d.path().join("photos");
+        let docs_stats = folder_stats(&docs, 1, None);
+        let photos_stats = folder_stats(&photos, 1, None);
+
+        // 1) Phase 1 progress must include cached fresh siblings up front instead of reporting from 0.
+        let p1_seen = parking_lot::Mutex::new(Vec::<u64>::new());
+        let hint = |sub: &Path| -> Option<ChildSizeHint> {
+            (sub == docs).then_some((docs_stats.total_bytes, docs_stats.files, docs_stats.folders, true))
+        };
+        let fast = folder_size_fast_prioritized(
+            d.path(),
+            1,
+            None,
+            Some(&hint),
+            Some(&|bytes, _| p1_seen.lock().push(bytes)),
+            None,
+        );
+        assert!(fast.complete);
+        let observed = p1_seen.lock();
+        assert!(!observed.is_empty(), "Phase 1 must emit progress once fresh cached children are accumulated");
+        assert!(observed[0] >= docs_stats.total_bytes, "first progress {} must already include cached child {}", observed[0], docs_stats.total_bytes);
+        assert!(observed.windows(2).all(|w| w[1] >= w[0]), "Phase 1 progress must remain non-decreasing");
+
+        // 2) Phase 2 must record all cached children into counters BEFORE any uncached child finishes.
+        let counters = FolderStatsCounters::default();
+        let seen_during_uncached = parking_lot::Mutex::new(Vec::<u64>::new());
+        let combined = folder_stats_live_prioritized(
+            d.path(),
+            1,
+            None,
+            Some(&counters),
+            Some(&|p| (p == docs).then(|| docs_stats.clone())),
+            None,
+            Some(&|_sub, _| {
+                seen_during_uncached.lock().push(counters.total_bytes.load(Ordering::Relaxed));
+            }),
+        );
+        assert!(combined.complete);
+        let during = seen_during_uncached.lock();
+        assert_eq!(during.len(), 1);
+        assert!(
+            during[0] >= docs_stats.total_bytes + photos_stats.total_bytes,
+            "counters during uncached child walk ({}) must already include cached docs ({})",
+            during[0],
+            docs_stats.total_bytes
+        );
+
+        // 3) Quiet mtime drift detection + incremental parent stats update without invalidating siblings.
+        let mut cache = FolderStatsCache::with_capacity(16);
+        let root_mtime = crate::sizecache::read_dir_mtime_ms(d.path()).unwrap_or(1000).max(1);
+        let docs_mtime = crate::sizecache::read_dir_mtime_ms(&docs).unwrap_or(1000).max(1);
+        let photos_mtime = crate::sizecache::read_dir_mtime_ms(&photos).unwrap_or(1000).max(1);
+        cache.put_with_meta(d.path(), combined.clone(), root_mtime, 100);
+        cache.put_with_meta(&docs, docs_stats.clone(), docs_mtime, 100);
+        cache.put_with_meta(&photos, photos_stats.clone(), photos_mtime, 100);
+
+        let dirty_none = cache.stale_cached_subdirs(
+            &[(docs.clone(), docs_mtime), (photos.clone(), photos_mtime)],
+            110,
+            3600,
+        );
+        assert!(dirty_none.is_empty(), "unchanged child mtimes must trigger zero re-walks");
+
+        let dirty_one = cache.stale_cached_subdirs(
+            &[(docs.clone(), docs_mtime + 5_000), (photos.clone(), photos_mtime)],
+            110,
+            3600,
+        );
+        assert_eq!(dirty_one, vec![docs.clone()]);
+
+        let mut updated_docs = docs_stats.clone();
+        updated_docs.total_bytes += 4096;
+        updated_docs.files += 1;
+        let ancestors = cache.apply_incremental_subdir_update(&docs, None, &updated_docs, docs_mtime + 5_000, 120);
+        assert_eq!(ancestors.len(), 1);
+        assert_eq!(ancestors[0].0, d.path());
+        assert_eq!(ancestors[0].1.total_bytes, combined.total_bytes + 4096);
+        assert_eq!(cache.get(d.path(), 120, 3600).unwrap().total_bytes, combined.total_bytes + 4096);
+        assert_eq!(cache.get(&photos, 120, 3600).unwrap().total_bytes, photos_stats.total_bytes);
     }
 }

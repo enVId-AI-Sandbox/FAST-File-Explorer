@@ -162,7 +162,14 @@
 :root[data-motion="off"] .loading-bar[data-indeterminate] > i { animation: loading-slide 1.2s ease-in-out infinite !important; }
 :root[data-scrollbars="thin"] ::-webkit-scrollbar { width: 8px; height: 8px; }
 :root[data-scrollbars="hidden"] ::-webkit-scrollbar-thumb { background-color: transparent; }
-:root[data-scrollbars="hidden"] *:hover::-webkit-scrollbar-thumb { background-color: var(--border-strong); }
+:root[data-scrollbars="hidden"] .file-scroller:hover::-webkit-scrollbar-thumb,
+:root[data-scrollbars="hidden"] .details-pane:hover::-webkit-scrollbar-thumb,
+:root[data-scrollbars="hidden"] .sidebar:hover::-webkit-scrollbar-thumb,
+:root[data-scrollbars="hidden"] .dialog-body:hover::-webkit-scrollbar-thumb,
+:root[data-scrollbars="hidden"] .settings-pane:hover::-webkit-scrollbar-thumb,
+:root[data-scrollbars="hidden"] .second-pane-list:hover::-webkit-scrollbar-thumb,
+:root[data-scrollbars="hidden"] .miller-col:hover::-webkit-scrollbar-thumb,
+:root[data-scrollbars="hidden"] .panel:hover::-webkit-scrollbar-thumb { background-color: var(--border-strong); }
 .file-tile[data-layout="inline"] { flex-direction: row; justify-content: flex-start; text-align: left; padding: 2px 8px; }
 .file-tile[data-layout="inline"] .file-name { text-align: left; }
 .file-icon { flex: none; }
@@ -1147,13 +1154,16 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 12px 30px rgba(0, 0, 0, 0.16);
 }
 :root[data-chrome="mac-glass"] .sidebar .side-item { border-radius: 999px; height: 30px; }
-:root[data-chrome="mac-glass"] .card,
 :root[data-chrome="mac-glass"] .dialog,
-:root[data-chrome="mac-glass"] .context-menu,
-:root[data-chrome="mac-glass"] .preset-card {
-  backdrop-filter: blur(28px) saturate(1.7);
+:root[data-chrome="mac-glass"] .context-menu {
+  backdrop-filter: blur(24px) saturate(1.6);
   border-radius: 16px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), var(--shadow);
+}
+:root[data-chrome="mac-glass"] .card,
+:root[data-chrome="mac-glass"] .preset-card {
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--shadow);
 }
 
 :root[data-chrome="mac-classic"] .title-bar { background: repeating-linear-gradient(180deg, var(--bg) 0px, var(--bg) 1px, color-mix(in srgb, var(--border) 55%, var(--bg)) 1px, color-mix(in srgb, var(--border) 55%, var(--bg)) 2px); border-bottom: 1px solid var(--border-strong); }
@@ -1263,7 +1273,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .drive-card .drive-note { white-space: normal; line-height: 1.3; }
 
 /* The box drawn while dragging over empty space to select (like Windows Explorer's blue box). */
-.select-band { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; box-sizing: border-box; will-change: translate, width, height; background: var(--band-fill, color-mix(in srgb, var(--accent) 28%, transparent)); border: var(--band-border-width, 1px) var(--band-border-style, solid) var(--band-border, var(--accent)); }
+.select-band { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; box-sizing: border-box; will-change: transform, opacity; background: var(--band-fill, color-mix(in srgb, var(--accent) 28%, transparent)); border: var(--band-border-width, 1px) var(--band-border-style, solid) var(--band-border, var(--accent)); }
 .file-scroller { user-select: none; }
 
 /* ---- Performance presets as a slider (Settings > Presets and profiles) ---- */
@@ -2594,11 +2604,10 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 :root[data-motion="on"] .file-row,
 :root[data-motion="on"] .second-pane-row,
 :root[data-motion="on"] .trash-row {
-  transition: background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
+  transition: background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .file-tile {
-  transition: translate var(--tile-move-ms, var(--anim-mid, 115ms)) cubic-bezier(0.22, 1, 0.36, 1), background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), box-shadow var(--anim-select, 48ms) var(--anim-ease, ease-in-out), transform var(--anim-select, 48ms) var(--anim-ease, ease-in-out), opacity var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
-  will-change: translate;
+  transition: translate var(--tile-move-ms, var(--anim-mid, 115ms)) cubic-bezier(0.22, 1, 0.36, 1), background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), opacity var(--anim-select, 48ms) var(--anim-ease, ease-in-out);
 }
 :root[data-motion="on"] .row-check {
   transition: opacity var(--anim-select, 48ms) var(--anim-ease, ease-in-out), transform var(--anim-select, 48ms) var(--anim-ease, ease-in-out), background-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out), border-color var(--anim-select, 48ms) var(--anim-ease, ease-in-out);

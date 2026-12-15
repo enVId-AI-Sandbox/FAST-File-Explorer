@@ -388,21 +388,29 @@ export function startLiveTracker(): () => void {
     if (running) scheduleNext(40);
   };
 
-  let lastSelKey = "";
-  let lastTransferCount = 0;
+  let lastSelRef = useStore.getState().selection;
+  let lastTransfersRef = useStore.getState().transfers;
+  let lastSelKey = lastSelRef.join("\n");
+  let lastTransferCount = Object.values(lastTransfersRef).filter((t) => t.phase === "running").length;
   const unsubStore = useStore.subscribe((st) => {
-    const selKey = st.selection.join("\n");
-    const activeT = Object.values(st.transfers).filter((t) => t.phase === "running").length;
-    if (selKey !== lastSelKey) {
-      lastSelKey = selKey;
-      if (st.selection.length && adv<boolean>(st.settings, "live.details") && st.settings?.appearance.showDetailsPane) {
-        wakeLiveTracker();
+    if (st.selection !== lastSelRef) {
+      lastSelRef = st.selection;
+      const selKey = st.selection.join("\n");
+      if (selKey !== lastSelKey) {
+        lastSelKey = selKey;
+        if (st.selection.length && adv<boolean>(st.settings, "live.details") && st.settings?.appearance.showDetailsPane) {
+          wakeLiveTracker();
+        }
       }
     }
-    if (activeT > 0 && activeT !== lastTransferCount) {
-      wakeLiveTracker();
+    if (st.transfers !== lastTransfersRef) {
+      lastTransfersRef = st.transfers;
+      const activeT = Object.values(st.transfers).filter((t) => t.phase === "running").length;
+      if (activeT > 0 && activeT !== lastTransferCount) {
+        wakeLiveTracker();
+      }
+      lastTransferCount = activeT;
     }
-    lastTransferCount = activeT;
   });
 
   const onVisible = () => {

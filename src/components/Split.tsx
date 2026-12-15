@@ -125,12 +125,22 @@ export function SplitArea({ main, folder, allowed }: { main: React.ReactNode; fo
     const from = vertical ? e.clientY : e.clientX;
     const floor = minShare(percent, h.kids, h.room);
     let latest = h.shares;
+    let raf = 0;
     document.body.setAttribute("data-split-dragging", h.dir);
     const move = (ev: PointerEvent) => {
       latest = dragShares(h.shares, h.index, ((vertical ? ev.clientY : ev.clientX) - from) / h.room, floor);
-      setLive({ path: h.path, shares: latest });
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          setLive({ path: h.path, shares: latest });
+        });
+      }
     };
     const up = () => {
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);

@@ -565,15 +565,35 @@ export function FileView({ path }: { path: string }) {
   // The sizes the app remembers are sent the instant they are asked for. The ear for them must be open first,
   // or a size sent in that gap is lost and the folder shows "…" until it is next measured.
   const listening = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingSizesRef = useRef<Record<string, FolderSize>>({});
+  const sizeFlushRafRef = useRef(0);
   useEffect(() => {
     if (!wantSizes) return;
+    const flushSizes = () => {
+      sizeFlushRafRef.current = 0;
+      const batch = pendingSizesRef.current;
+      const keys = Object.keys(batch);
+      if (keys.length === 0) return;
+      pendingSizesRef.current = {};
+      setFolderSizes((prev) => ({ ...prev, ...batch }));
+    };
     const off = on("folder-size", (m) => {
       if (dirKey(m.dir) !== key) return;
       if (remember) rememberSessionFolderSize(m);
-      setFolderSizes((prev) => ({ ...prev, [m.name]: m }));
+      pendingSizesRef.current[m.name] = m;
+      if (!sizeFlushRafRef.current) {
+        sizeFlushRafRef.current = requestAnimationFrame(flushSizes);
+      }
     });
     listening.current = off;
-    return () => void off.then((f) => f());
+    return () => {
+      if (sizeFlushRafRef.current) {
+        cancelAnimationFrame(sizeFlushRafRef.current);
+        sizeFlushRafRef.current = 0;
+      }
+      pendingSizesRef.current = {};
+      void off.then((f) => f());
+    };
   }, [path, wantSizes, remember]);
   useEffect(() => {
     if (!current || loading || !wantSizes || isArchiveLoc(current.path)) return;
@@ -907,6 +927,8 @@ export function FileView({ path }: { path: string }) {
     () => adaptiveScrollPlan(scrollVelocity, overscanRows, baseThumbDelayMs, settings.performance.lazyLoading),
     [scrollVelocity, overscanRows, baseThumbDelayMs, settings.performance.lazyLoading],
   );
+  const scrollPlanRef = useRef(scrollPlan);
+  scrollPlanRef.current = scrollPlan;
   useEffect(() => {
     setScrollingFast(scrollPlan.pauseThumbs);
   }, [scrollPlan.pauseThumbs]);
@@ -918,13 +940,32 @@ export function FileView({ path }: { path: string }) {
     const el = scroller.current;
     if (!el) return;
     const v = velocityTracker.current.push(el.scrollTop);
-    setScrollVelocity(v);
+    const nextPlan = adaptiveScrollPlan(v, overscanRows, baseThumbDelayMs, settings.performance.lazyLoading);
+    const curPlan = scrollPlanRef.current;
+    if (
+      nextPlan.overscan !== curPlan.overscan ||
+      nextPlan.pauseThumbs !== curPlan.pauseThumbs ||
+      nextPlan.thumbSettleMs !== curPlan.thumbSettleMs ||
+      nextPlan.detailDelayMs !== curPlan.detailDelayMs
+    ) {
+      setScrollVelocity(v);
+    }
     clearTimeout(scrollDecayTimer.current);
     scrollDecayTimer.current = setTimeout(() => {
-      setScrollVelocity(velocityTracker.current.velocity());
+      const settled = velocityTracker.current.velocity();
+      const settledPlan = adaptiveScrollPlan(settled, overscanRows, baseThumbDelayMs, settings.performance.lazyLoading);
+      const nowPlan = scrollPlanRef.current;
+      if (
+        settledPlan.overscan !== nowPlan.overscan ||
+        settledPlan.pauseThumbs !== nowPlan.pauseThumbs ||
+        settledPlan.thumbSettleMs !== nowPlan.thumbSettleMs ||
+        settledPlan.detailDelayMs !== nowPlan.detailDelayMs
+      ) {
+        setScrollVelocity(settled);
+      }
       setScrollingFast(false);
     }, 130);
-  }, []);
+  }, [overscanRows, baseThumbDelayMs, settings.performance.lazyLoading]);
 
   const virtualizer = useVirtualizer({
     count: rowCount,
@@ -1809,14 +1850,24 @@ export function FileView({ path }: { path: string }) {
     // Start from the width the column has now (Name may be narrower than it is set to).
     const start = colWidth(def.id);
     let latest = start;
+    let raf = 0;
     let done = false;
     const move = (m: PointerEvent) => {
       latest = Math.max(def.min, Math.min(COLUMN_MAX_WIDTH, Math.round(start + (m.clientX - startX))));
-      setLiveWidths({ [def.id]: latest });
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          setLiveWidths({ [def.id]: latest });
+        });
+      }
     };
     const up = () => {
       if (done) return;
       done = true;
+      if (raf) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
       target.removeEventListener("pointermove", move as EventListener);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
@@ -2040,8 +2091,15 @@ export function FileView({ path }: { path: string }) {
     );
   };
 
-  const totalSize = entries.reduce((s, e) => s + e.size, 0);
-  const selectedSize = entries.filter((e) => selected.has(e.name)).reduce((s, e) => s + e.size, 0);
+  const totalSize = useMemo(() => entries.reduce((s, e) => s + e.size, 0), [entries]);
+  const selectedSize = useMemo(() => {
+    if (selected.size === 0) return 0;
+    let sum = 0;
+    for (const e of entries) {
+      if (selected.has(e.name)) sum += e.size;
+    }
+    return sum;
+  }, [entries, selected]);
   const otherSel = continuousSelect ? getOtherSelectionSummary(path) : { otherCount: 0, otherDirs: 0 };
   const filtered = isFiltering(filter);
   const needsMobileConsent = isMobilePath(path) && !isMobileConsented(settings, path);

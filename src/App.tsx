@@ -102,7 +102,6 @@ function AppInner() {
   useT(); // keeps the page language (and every label) in step with the language setting
   const ready = useStore((s) => s.ready);
   const location = useStore((s) => s.tabs.find((t) => t.id === s.activeTab)?.location);
-  const activeTab = useStore((s) => s.activeTab);
   const settingsOpen = useStore((s) => s.settingsOpen);
   const setupOpen = useStore((s) => s.setupOpen);
   const metricsOpen = useStore((s) => s.metricsOpen);
@@ -696,7 +695,7 @@ function AppInner() {
           suspended ? (
             <div className="content-inner" key="suspended" />
           ) : (
-          <div className="content-inner" key={activeTab}>
+          <div className="content-inner">
             {loc.kind === "folder" && <ButtonBar />}
             <SplitArea
               folder={loc.kind === "folder" ? loc.path : plainFolder(location)}

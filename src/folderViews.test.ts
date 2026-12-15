@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { readViews, withView, withoutColumns } from "./folderViews";
+import { describe, expect, it, vi } from "vitest";
+import { readViews, saveViews, withView, withoutColumns } from "./folderViews";
 import { NO_FILTER } from "./store";
 
 describe("what is kept about each folder", () => {
@@ -34,5 +34,31 @@ describe("what is kept about each folder", () => {
   it("forgets every folder's own columns, keeping the rest", () => {
     const v = withoutColumns({ "/a": { columns: { order: ["name"], widths: {} } }, "/b": { sort: { key: "name", asc: true }, columns: { order: ["name"], widths: {} } } });
     expect(v).toEqual({ "/b": { sort: { key: "name", asc: true } } });
+  });
+
+  it("coalesces rapid view saves into one write and clears synchronously when empty", () => {
+    vi.useFakeTimers();
+    const setItem = vi.fn();
+    const orig = globalThis.localStorage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: { getItem: () => null, setItem },
+    });
+    try {
+      for (let i = 0; i < 20; i++) {
+        saveViews(withView({}, `/dir/${i}`, { sort: { key: "size", asc: i % 2 === 0 } }));
+      }
+      expect(setItem).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(190);
+      expect(setItem).toHaveBeenCalledTimes(1);
+      expect(setItem.mock.calls[0]?.[1]).toContain("/dir/19");
+
+      saveViews({});
+      expect(setItem).toHaveBeenCalledTimes(2);
+      expect(setItem.mock.calls[1]?.[1]).toBe("{}");
+    } finally {
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: orig });
+      vi.useRealTimers();
+    }
   });
 });

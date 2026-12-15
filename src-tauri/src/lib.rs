@@ -101,9 +101,6 @@ pub fn run() {
             let base_budget = resources::compute(&settings.performance, &resources::snapshot());
             let budget = resources::startup_ramp(&base_budget, 0);
             fast_core::proc::apply_process_priority(&settings.performance.process_priority, budget.intensity, false);
-            if budget.intensity < 85 {
-                webview_perf::set_memory_target(app.handle(), true);
-            }
             let pools = fast_core::pools::WorkerPools::new(&budget);
 
             let temp_max = settings
@@ -318,7 +315,7 @@ pub fn run() {
                     if in_tray {
                         tray::exit_tray(window.app_handle());
                     } else {
-                        webview_perf::set_window_suspended(window.app_handle(), "main", false);
+                        webview_perf::wake_if_unloaded(window.app_handle(), "main");
                     }
                 } else if matches!(event, tauri::WindowEvent::Resized(_)) && !in_tray && !window.is_minimized().unwrap_or(false) {
                     webview_perf::wake_if_unloaded(window.app_handle(), "main");

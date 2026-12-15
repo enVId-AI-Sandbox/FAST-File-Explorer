@@ -79,12 +79,45 @@ export function loadViews(): FolderViews {
   }
 }
 
-export function saveViews(views: FolderViews): void {
+let pendingViews: FolderViews | null = null;
+let saveViewsTimer: ReturnType<typeof setTimeout> | undefined;
+
+function flushViewsNow(views: FolderViews): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(views));
   } catch {
     /* storage can be unavailable; the views then last until the app closes */
   }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    if (pendingViews) {
+      clearTimeout(saveViewsTimer);
+      saveViewsTimer = undefined;
+      const v = pendingViews;
+      pendingViews = null;
+      flushViewsNow(v);
+    }
+  });
+}
+
+export function saveViews(views: FolderViews): void {
+  if (Object.keys(views).length === 0) {
+    clearTimeout(saveViewsTimer);
+    saveViewsTimer = undefined;
+    pendingViews = null;
+    flushViewsNow(views);
+    return;
+  }
+  pendingViews = views;
+  if (saveViewsTimer !== undefined) return;
+  saveViewsTimer = setTimeout(() => {
+    saveViewsTimer = undefined;
+    const v = pendingViews;
+    pendingViews = null;
+    if (v) flushViewsNow(v);
+  }, 180);
 }
 
 /** Does each folder have its own columns? Not when one set is used everywhere. */

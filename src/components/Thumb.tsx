@@ -47,6 +47,53 @@ function onNetwork(path: string, drives: { mount: string; media: string }[]): bo
   return drives.some((d) => d.media === "network" && p.startsWith(d.mount.toLowerCase().replace(/[\\/]+$/, "")));
 }
 
+let thumbTuningWired = false;
+let prevTuningSettings: unknown;
+let prevTuningBudget: unknown;
+
+function applyThumbQueueTuning() {
+  const s = useStore.getState();
+  if (s.settings === prevTuningSettings && s.budget === prevTuningBudget) return;
+  prevTuningSettings = s.settings;
+  prevTuningBudget = s.budget;
+  const settings = s.settings;
+  const budget = s.budget;
+  const enabled = budget?.thumbnails ?? false;
+  const threads = budget?.thumbThreads ?? 1;
+  const cacheMb = budget?.cacheMb ?? 256;
+  const intensity = budget?.intensity ?? 50;
+  const tier = budget?.tier ?? "balanced";
+  const strong = tier === "full" || tier === "manual";
+  const priority = Number(adv<string>(settings, "thumbs.priority")) || 3;
+  const parallelOverride = adv<number>(settings, "thumbs.parallel");
+  const thumbDepth = Math.max(0, Math.min(16, Math.round(adv<number>(settings, "thumbs.memoryDepth") ?? 1)));
+  const fullRam = adv<boolean>(settings, "cache.everythingInMemory");
+  const depthFactor = fullRam ? 8 : Math.max(1, Math.min(6, thumbDepth === 0 ? 1 : thumbDepth));
+  const constrained = tier === "saver" || intensity <= 35;
+  setThumbPriority(priority);
+  setThumbParallelism(parallelOverride || priorityParallelism(priority, threads, constrained));
+  setThumbCacheSize(
+    !enabled
+      ? 0
+      : intensity <= 15
+        ? 64
+        : intensity <= 35
+          ? Math.min(250, 120 * depthFactor)
+          : fullRam && cacheMb >= 2048
+            ? intensity >= 95
+              ? 25_000
+              : 8_000
+            : Math.min(strong ? 2_400 : 800, 300 * depthFactor),
+  );
+}
+
+function ensureThumbQueueTuning() {
+  applyThumbQueueTuning();
+  if (thumbTuningWired) return;
+  thumbTuningWired = true;
+  useStore.subscribe(applyThumbQueueTuning);
+}
+
 export function Thumb({
   path,
   name,
@@ -77,40 +124,13 @@ export function Thumb({
   const drives = useStore((s) => s.drives);
   const baseSettle = thumbDelayMs ?? adv<number>(settings, "perf.thumbDelayMs");
   const types = useStore((s) => s.info?.thumbnailTypes);
-  const threads = useStore((s) => s.budget?.thumbThreads ?? 1);
   const link = useStore((s) => s.link);
-  const priority = Number(adv<string>(settings, "thumbs.priority")) || 3;
-  const parallelOverride = adv<number>(settings, "thumbs.parallel");
   const strong = useStore((s) => s.budget?.tier === "full" || s.budget?.tier === "manual");
-  const activeFolder = useStore((s) => s.tabs.find((t) => t.id === s.activeTab)?.location);
-  const fullRam = adv<boolean>(settings, "cache.everythingInMemory");
-  const thumbDepth = Math.max(0, Math.min(16, Math.round(adv<number>(settings, "thumbs.memoryDepth") ?? 1)));
-  const cacheMb = useStore((s) => s.budget?.cacheMb ?? 256);
-  const intensity = useStore((s) => s.budget?.intensity ?? 50);
-  const tier = useStore((s) => s.budget?.tier ?? "balanced");
 
-  // Sync queue tuning & blob cache budget inside useEffect rather than mutating module state mid-render.
+  // Sync queue tuning & blob cache budget once at store level instead of inside every row.
   useEffect(() => {
-    const thumbDepth = Math.max(0, Math.min(16, Math.round(adv<number>(settings, "thumbs.memoryDepth") ?? 1)));
-    const fullRam = adv<boolean>(settings, "cache.everythingInMemory");
-    const depthFactor = fullRam ? 8 : Math.max(1, Math.min(6, thumbDepth === 0 ? 1 : thumbDepth));
-    const constrained = tier === "saver" || intensity <= 35;
-    setThumbPriority(priority);
-    setThumbParallelism(parallelOverride || priorityParallelism(priority, threads, constrained));
-    setThumbCacheSize(
-      !enabled
-        ? 0
-        : intensity <= 15
-          ? 64
-          : intensity <= 35
-            ? Math.min(250, 120 * depthFactor)
-            : fullRam && cacheMb >= 2048
-              ? intensity >= 95
-                ? 25_000
-                : 8_000
-              : Math.min(strong ? 2_400 : 800, 300 * depthFactor),
-    );
-  }, [enabled, priority, parallelOverride, threads, intensity, cacheMb, strong, settings]);
+    ensureThumbQueueTuning();
+  }, []);
 
   const ext = extensionOf(name);
   const device = isDevicePath(path);
@@ -172,8 +192,12 @@ export function Thumb({
             const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
             const mime = head.length >= 2 && head[0] === 0xff && head[1] === 0xd8 ? "image/jpeg" : "image/png";
             const made = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            const st = useStore.getState();
+            const activeFolder = st.tabs.find((t) => t.id === st.activeTab)?.location;
+            const fullRamNow = adv<boolean>(st.settings, "cache.everythingInMemory");
+            const depthNow = Math.max(0, Math.min(16, Math.round(adv<number>(st.settings, "thumbs.memoryDepth") ?? 1)));
             const depth = activeFolder ? thumbDirDepth(path, activeFolder) : 0;
-            const shouldCache = fullRam || (depth !== null && depth <= thumbDepth);
+            const shouldCache = fullRamNow || (depth !== null && depth <= depthNow);
             if (shouldCache) {
               rememberThumb(path, modified, px, videoPercent, made);
             } else if (!alive) {

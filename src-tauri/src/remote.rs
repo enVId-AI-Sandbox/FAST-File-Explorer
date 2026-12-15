@@ -274,6 +274,14 @@ struct Lease {
 impl Lease {
     fn new(st: &Shared, key: &str, fresh: bool) -> Result<Lease, String> {
         let mut from_saved = false;
+        let preloaded_saved = {
+            let need_lookup = !st.remotes.lock().contains_key(key);
+            if need_lookup && matches!(Location::parse(key), Ok(ref loc) if matches!(loc.protocol, Protocol::Ssh | Protocol::Sftp)) {
+                saved_ssh_server(st, key)
+            } else {
+                None
+            }
+        };
         let (server, idle) = {
             let mut remotes = st.remotes.lock();
             if !remotes.contains_key(key) {
@@ -283,7 +291,7 @@ impl Lease {
                         remotes.insert(key.to_string(), Remote { server: loc.server(), idle: Vec::new() });
                     }
                     Ok(loc) if matches!(loc.protocol, Protocol::Ssh | Protocol::Sftp) => {
-                        if let Some(saved) = saved_ssh_server(st, key) {
+                        if let Some(saved) = preloaded_saved {
                             from_saved = true;
                             remotes.insert(key.to_string(), Remote { server: saved, idle: Vec::new() });
                         }
@@ -448,8 +456,14 @@ pub async fn remote_connect(
 #[tauri::command]
 pub async fn remote_disconnect(state: State<'_, Shared>, location: String) -> CmdResult<()> {
     let key = Location::parse(&location).map_err(err)?.key();
-    state.remotes.lock().remove(&key);
-    Ok(())
+    let st = state.inner().clone();
+    blocking(move || {
+        // Drop the removed idle sessions outside the mutex lock and off the async executor.
+        let removed = st.remotes.lock().remove(&key);
+        drop(removed);
+        Ok(())
+    })
+    .await
 }
 
 /// Whether a login for this server is held in memory.
@@ -462,7 +476,10 @@ pub async fn remote_is_connected(state: State<'_, Shared>, location: String) -> 
 /// Server credentials/options for a connected or opted-in saved SSH key (`ssh://user@host`).
 #[cfg(desktop)]
 pub fn server_for(st: &Shared, key: &str) -> Option<Server> {
-    st.remotes.lock().get(key).map(|r| r.server.clone()).or_else(|| saved_ssh_server(st, key))
+    if let Some(s) = st.remotes.lock().get(key).map(|r| r.server.clone()) {
+        return Some(s);
+    }
+    saved_ssh_server(st, key)
 }
 
 pub fn list(st: &Shared, url: &str) -> CmdResult<Listing> {
@@ -1064,54 +1081,66 @@ fn saved_ssh_server(st: &Shared, key: &str) -> Option<Server> {
 
 #[tauri::command]
 pub async fn ssh_credentials_status(state: State<'_, Shared>) -> CmdResult<SshCredentialStatus> {
-    if !state.settings.read().remember_ssh_logins {
-        return Ok(SshCredentialStatus { count: 0, with_passphrase: 0 });
-    }
-    let list = load_credentials(&state.paths.ssh_logins);
-    let with_passphrase = if state.settings.read().remember_ssh_passphrase {
-        list.iter().filter(|c| !c.passphrase.is_empty()).count()
-    } else {
-        0
-    };
-    Ok(SshCredentialStatus { count: list.len(), with_passphrase })
+    let st = state.inner().clone();
+    blocking(move || {
+        if !st.settings.read().remember_ssh_logins {
+            return Ok(SshCredentialStatus { count: 0, with_passphrase: 0 });
+        }
+        let list = load_credentials(&st.paths.ssh_logins);
+        let with_passphrase = if st.settings.read().remember_ssh_passphrase {
+            list.iter().filter(|c| !c.passphrase.is_empty()).count()
+        } else {
+            0
+        };
+        Ok(SshCredentialStatus { count: list.len(), with_passphrase })
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn ssh_credentials_lookup(state: State<'_, Shared>, location: String) -> CmdResult<Option<SshCredentialLookup>> {
-    if !state.settings.read().remember_ssh_logins {
-        return Ok(None);
-    }
-    let Ok(loc) = Location::parse(&location) else { return Ok(None) };
-    let key = loc.key();
-    let allow_pass = state.settings.read().remember_ssh_passphrase;
-    Ok(load_credentials(&state.paths.ssh_logins).into_iter().find(|c| c.key == key).map(|c| SshCredentialLookup {
-        host: c.host,
-        port: c.port,
-        user: c.user,
-        key_file: c.key_file,
-        has_passphrase: allow_pass && !c.passphrase.is_empty(),
-    }))
+    let st = state.inner().clone();
+    blocking(move || {
+        if !st.settings.read().remember_ssh_logins {
+            return Ok(None);
+        }
+        let Ok(loc) = Location::parse(&location) else { return Ok(None) };
+        let key = loc.key();
+        let allow_pass = st.settings.read().remember_ssh_passphrase;
+        Ok(load_credentials(&st.paths.ssh_logins).into_iter().find(|c| c.key == key).map(|c| SshCredentialLookup {
+            host: c.host,
+            port: c.port,
+            user: c.user,
+            key_file: c.key_file,
+            has_passphrase: allow_pass && !c.passphrase.is_empty(),
+        }))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn ssh_credentials_clear(state: State<'_, Shared>, clear_keys: bool) -> CmdResult<Vec<SavedServer>> {
-    if clear_keys {
-        let _ = std::fs::remove_file(&state.paths.ssh_logins);
-        let mut servers = load_saved(&state.paths.servers);
-        let mut changed = false;
-        for s in &mut servers {
-            if matches!(s.protocol, Protocol::Ssh | Protocol::Sftp) && s.key_file.is_some() {
-                s.key_file = None;
-                changed = true;
+    let st = state.inner().clone();
+    blocking(move || {
+        if clear_keys {
+            let _ = std::fs::remove_file(&st.paths.ssh_logins);
+            let mut servers = load_saved(&st.paths.servers);
+            let mut changed = false;
+            for s in &mut servers {
+                if matches!(s.protocol, Protocol::Ssh | Protocol::Sftp) && s.key_file.is_some() {
+                    s.key_file = None;
+                    changed = true;
+                }
             }
+            if changed {
+                store_saved(&st.paths.servers, &servers)?;
+            }
+            return Ok(servers);
         }
-        if changed {
-            store_saved(&state.paths.servers, &servers)?;
-        }
-        return Ok(servers);
-    }
-    strip_passphrases(&state.paths.ssh_logins)?;
-    Ok(load_saved(&state.paths.servers))
+        strip_passphrases(&st.paths.ssh_logins)?;
+        Ok(load_saved(&st.paths.servers))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------

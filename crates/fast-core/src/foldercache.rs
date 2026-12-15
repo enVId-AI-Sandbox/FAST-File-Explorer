@@ -471,28 +471,32 @@ impl FolderCache {
         }
     }
 
-    pub fn remove_under(&mut self, root: &Path) -> usize {
+    /// Remove in-memory + dirty listings under `root`, returning `(removed, disk_dir_and_rule)` so
+    /// callers can prune Tier-2 `.bin` files outside any mutex lock.
+    pub fn remove_under_ram(&mut self, root: &Path) -> (usize, Option<(PathBuf, String)>) {
         let rule = root.to_string_lossy().into_owned();
         let before = self.ram.len();
         self.ram.retain(|_, e| !crate::cachepolicy::is_under(Path::new(&e.display_path), &rule));
         self.current_ram_bytes = self.ram.values().map(|e| e.approx_bytes).sum();
         self.dirty.retain(|_, e| !crate::cachepolicy::is_under(Path::new(&e.display_path), &rule));
-        if let Some(dir) = &self.disk_dir {
-            if let Ok(rd) = fs::read_dir(dir) {
-                for de in rd.filter_map(|e| e.ok()) {
-                    let fp = de.path();
-                    if fp.extension().is_none_or(|x| x != "bin") {
-                        continue;
-                    }
-                    if let Some(dl) = fs::read(&fp).ok().and_then(|b| bincode::deserialize::<DiskListing>(&b).ok()) {
-                        if crate::cachepolicy::is_under(Path::new(&dl.display_path), &rule) {
-                            let _ = fs::remove_file(fp);
-                        }
-                    }
-                }
-            }
+        let disk = self.disk_dir.as_ref().map(|d| (d.clone(), rule));
+        (before - self.ram.len(), disk)
+    }
+
+    pub fn remove_under(&mut self, root: &Path) -> usize {
+        let (removed, disk) = self.remove_under_ram(root);
+        if let Some((dir, rule)) = disk {
+            prune_disk_under(&dir, &[rule]);
         }
-        before - self.ram.len()
+        removed
+    }
+
+    /// Snapshot pending disk flush location and clear RAM + dirty entries so callers can delete `dir` lock-free.
+    pub fn clear_ram_and_take_disk_dir(&mut self) -> Option<PathBuf> {
+        self.ram.clear();
+        self.current_ram_bytes = 0;
+        self.dirty.clear();
+        self.disk_dir.clone()
     }
 
     /// Clear Tier 1 RAM only (never wipes persistent Tier 2 disk cache).
@@ -536,6 +540,27 @@ impl FolderCache {
             }
         }
         (dir_count, dir_bytes, self.ram.len(), self.current_ram_bytes as u64, children)
+    }
+}
+
+/// Remove persisted Tier-2 listing `.bin` files whose `display_path` lies under any of `rules` without holding locks.
+pub fn prune_disk_under(dir: &Path, rules: &[String]) {
+    if rules.is_empty() {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for de in rd.filter_map(|e| e.ok()) {
+        let fp = de.path();
+        if fp.extension().is_none_or(|x| x != "bin") {
+            continue;
+        }
+        if let Some(dl) = fs::read(&fp).ok().and_then(|b| bincode::deserialize::<DiskListing>(&b).ok()) {
+            if rules.iter().any(|rule| crate::cachepolicy::is_under(Path::new(&dl.display_path), rule)) {
+                let _ = fs::remove_file(fp);
+            }
+        }
     }
 }
 
@@ -873,5 +898,26 @@ mod tests {
             }
             assert!(fc.len() <= 512);
         });
+    }
+
+    #[test]
+    fn remove_under_ram_and_prune_disk_under_prune_subtrees_outside_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk_dir = dir.path().join("split-prune");
+        let mut fc = FolderCache::new(32, 300, Some(disk_dir.clone()), true, 64);
+        let batch = Arc::new(vec![mk_entry("a.txt", 10)]);
+        fc.put_with("/work/proj/sub", batch.clone(), false, SourceKind::Local, 10, true);
+        fc.put_with("/work/keep/sub", batch, false, SourceKind::Local, 10, true);
+        let dirty = fc.take_all_dirty();
+        flush_items_to_disk(&disk_dir, &dirty, 64 * 1024 * 1024).unwrap();
+
+        let (removed, disk_job) = fc.remove_under_ram(Path::new("/work/proj"));
+        assert_eq!(removed, 1);
+        assert!(fc.get_ram(Path::new("/work/proj/sub"), false, 15).is_none());
+        assert!(fc.get_ram(Path::new("/work/keep/sub"), false, 15).is_some());
+        let (d_dir, rule) = disk_job.expect("disk dir");
+        prune_disk_under(&d_dir, &[rule]);
+        assert!(read_disk_entry(&disk_dir, "/work/proj/sub", false, 300, 15).is_none());
+        assert!(read_disk_entry(&disk_dir, "/work/keep/sub", false, 300, 15).is_some());
     }
 }

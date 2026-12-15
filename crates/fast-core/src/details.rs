@@ -1631,6 +1631,51 @@ fn read_disk_stats_file(file: &Path) -> Option<DiskStatsRecord> {
     (rec.version == STATS_DISK_VERSION).then_some(rec)
 }
 
+/// Prune persisted Tier-2 folder-stats `.bin` files matching any normalized `rule_key` without holding locks.
+pub fn prune_disk_stats_under(dir: &Path, rules: &[String]) {
+    if rules.is_empty() {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.filter_map(|e| e.ok()) {
+        let p = ent.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("bin") {
+            if let Some(rec) = read_disk_stats_file(&p) {
+                if rules.iter().any(|rule| key_is_under(&rec.key, rule)) {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    }
+}
+
+/// Load persisted Tier-2 [`FolderStats`] files from disk without holding any [`FolderStatsCache`] mutex.
+pub fn load_disk_stats_batch(
+    dir: &Path,
+    paths: &[PathBuf],
+    now_secs: u64,
+    ttl_secs: u64,
+    cancel: Option<&AtomicBool>,
+) -> Vec<(PathBuf, FolderStats, u64, i64)> {
+    let mut out = Vec::new();
+    for p in paths {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            break;
+        }
+        let key = stats_cache_key(p);
+        let Some(rec) = read_disk_stats_file(&stats_disk_file(dir, &key)) else {
+            continue;
+        };
+        if rec.key != key || !rec.stats.complete || now_secs.saturating_sub(rec.saved_at_secs) > ttl_secs {
+            continue;
+        }
+        out.push((p.clone(), rec.stats, rec.saved_at_secs, rec.dir_mtime_ms));
+    }
+    out
+}
+
 /// Write a batch of [`DiskStatsFlushItem`] files to `disk_dir` atomically and trim oldest files if exceeding `max_bytes`.
 pub fn flush_stats_to_disk(disk_dir: &Path, max_bytes: u64, items: &[DiskStatsFlushItem]) -> Result<()> {
     if items.is_empty() {
@@ -1768,6 +1813,23 @@ impl FolderStatsCache {
             } else {
                 break;
             }
+        }
+    }
+
+    /// Directory for Tier-2 persisted stats when disk caching is enabled.
+    pub fn disk_dir_if_enabled(&self) -> Option<PathBuf> {
+        if self.disk_enabled {
+            self.disk_dir.clone()
+        } else {
+            None
+        }
+    }
+
+    /// Promote a stats entry already read from disk into Tier-1 RAM under a short lock.
+    pub fn promote_loaded(&mut self, path: &Path, stats: FolderStats, saved_at_secs: u64, dir_mtime_ms: i64) {
+        if stats.complete {
+            let key = stats_cache_key(path);
+            self.insert_ram(key, stats, saved_at_secs, dir_mtime_ms);
         }
     }
 
@@ -1934,7 +1996,8 @@ impl FolderStatsCache {
         }
     }
 
-    pub fn remove_under(&mut self, prefix: &Path) {
+    /// Remove in-memory and pending dirty entries under `prefix`, returning `(disk_dir, rule_key)` for lock-free disk pruning.
+    pub fn remove_under_ram(&mut self, prefix: &Path) -> Option<(PathBuf, String)> {
         let rule = stats_cache_key(prefix);
         let keys_to_drop: Vec<String> = self
             .map
@@ -1949,19 +2012,12 @@ impl FolderStatsCache {
             self.order.retain(|k| !keys_to_drop.iter().any(|d| d == k));
         }
         self.dirty.retain(|k, _| !key_is_under(k.as_str(), &rule));
-        if let Some(d) = &self.disk_dir {
-            if let Ok(rd) = fs::read_dir(d) {
-                for ent in rd.filter_map(|e| e.ok()) {
-                    let p = ent.path();
-                    if p.extension().and_then(|s| s.to_str()) == Some("bin") {
-                        if let Some(rec) = read_disk_stats_file(&p) {
-                            if key_is_under(&rec.key, &rule) {
-                                let _ = fs::remove_file(&p);
-                            }
-                        }
-                    }
-                }
-            }
+        self.disk_dir.as_ref().map(|d| (d.clone(), rule))
+    }
+
+    pub fn remove_under(&mut self, prefix: &Path) {
+        if let Some((d, rule)) = self.remove_under_ram(prefix) {
+            prune_disk_stats_under(&d, &[rule]);
         }
     }
 

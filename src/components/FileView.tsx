@@ -44,10 +44,13 @@ import { pruneThumbsOutsideFrontier } from "../util/thumbQueue";
 import { peekInstantListing, putInstantListing, putInstantListingsBatch, saveBootListing } from "../util/instantListingCache";
 import {
   clearSessionSizes,
+  mergeFolderSizeEvent,
   peekSessionFolderSizes,
   rememberSessionFolderSize,
+  rememberSessionFolderSizesBatch,
   trimSessionSizes,
 } from "../util/sessionFolderSizes";
+import { seedCachedFolderStatsBatch } from "./DetailsPane";
 import {
   canAutoCalculateRemoteFolderSizes,
   isServerNetworkOrMobilePath,
@@ -156,6 +159,21 @@ export function pushStreamEntries(acc: StreamAccumulator, batch: FileEntry[], re
     if (e.isDir) acc.foldersDone++;
     else acc.filesDone++;
   }
+}
+
+/** Pure helper deciding whether FileView should invoke `folderSizesStart` (never re-triggering on idle drive ticks or unchanged subfolder lists). */
+export function shouldStartFolderSizes(
+  prev: { pathKey: string; namesSig: string; allowRemote: boolean; wantSizes: boolean } | null,
+  next: { pathKey: string; namesSig: string; allowRemote: boolean; wantSizes: boolean },
+): boolean {
+  if (!next.wantSizes) return false;
+  if (!prev) return true;
+  return (
+    prev.pathKey !== next.pathKey ||
+    prev.namesSig !== next.namesSig ||
+    prev.allowRemote !== next.allowRemote ||
+    prev.wantSizes !== next.wantSizes
+  );
 }
 
 /** Cap initial folder-size IPC probes on massive directories so 1M folders open without JSON IPC stalls. */
@@ -536,7 +554,7 @@ export function FileView({ path }: { path: string }) {
 
   const current = (listing && dirKey(listing.path) === key ? listing : null) ?? instantHit;
 
-  // Warm parent & immediate subfolders into JS RAM right after paint so clicking any child switches in <5ms.
+  // Warm parent & immediate subfolders (listings + 1-up/1-down cached folder sizes & stats) right after paint.
   useEffect(() => {
     if (!current || isRemote(current.path) || isArchiveLoc(current.path)) return;
     let alive = true;
@@ -546,6 +564,31 @@ export function FileView({ path }: { path: string }) {
         .then((batch) => {
           if (alive && batch.length > 0) {
             putInstantListingsBatch(batch, settings.general.showHidden);
+          }
+        })
+        .catch(() => {});
+      void api
+        .folderSizesFrontierWarm(current.path, 24)
+        .then((warm) => {
+          if (!alive) return;
+          if (warm.folderSizes.length > 0) {
+            rememberSessionFolderSizesBatch(warm.folderSizes);
+            setFolderSizes((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const m of warm.folderSizes) {
+                if (dirKey(m.dir) !== key) continue;
+                const merged = mergeFolderSizeEvent(next[m.name], m);
+                if (merged !== next[m.name]) {
+                  next[m.name] = merged;
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+          }
+          if (warm.folderStats.length > 0) {
+            seedCachedFolderStatsBatch(warm.folderStats);
           }
         })
         .catch(() => {});
@@ -560,6 +603,7 @@ export function FileView({ path }: { path: string }) {
   const wantSizes = adv<boolean>(settings, "files.folderSizes");
   const [folderSizes, setFolderSizes] = useState<Record<string, FolderSize>>({});
   const sizedPath = useRef("");
+  const lastSizeReqRef = useRef<{ pathKey: string; namesSig: string; allowRemote: boolean; wantSizes: boolean } | null>(null);
   // Sizes seen this session, so a folder revisited shows them before anything is asked.
   const remember = adv<boolean>(settings, "files.sizeCache");
   // The sizes the app remembers are sent the instant they are asked for. The ear for them must be open first,
@@ -575,12 +619,18 @@ export function FileView({ path }: { path: string }) {
       const keys = Object.keys(batch);
       if (keys.length === 0) return;
       pendingSizesRef.current = {};
-      setFolderSizes((prev) => ({ ...prev, ...batch }));
+      setFolderSizes((prev) => {
+        const next = { ...prev };
+        for (const name of keys) {
+          next[name] = mergeFolderSizeEvent(next[name], batch[name]);
+        }
+        return next;
+      });
     };
     const off = on("folder-size", (m) => {
       if (dirKey(m.dir) !== key) return;
       if (remember) rememberSessionFolderSize(m);
-      pendingSizesRef.current[m.name] = m;
+      pendingSizesRef.current[m.name] = mergeFolderSizeEvent(pendingSizesRef.current[m.name], m);
       if (!sizeFlushRafRef.current) {
         sizeFlushRafRef.current = requestAnimationFrame(flushSizes);
       }
@@ -603,13 +653,23 @@ export function FileView({ path }: { path: string }) {
     if (!same) setFolderSizes(remember ? { ...(peekSessionFolderSizes(current.path) ?? {}) } : {});
     if (onNetOrRemote && !allowRemoteSizes && !remember) return;
     const names = capFolderSizeRequestNames(current.entries);
+    const reqSpec = {
+      pathKey: dirKey(current.path),
+      namesSig: names.join("\0"),
+      allowRemote: allowRemoteSizes,
+      wantSizes,
+    };
+    if (!shouldStartFolderSizes(lastSizeReqRef.current, reqSpec)) return;
+    lastSizeReqRef.current = reqSpec;
     if (names.length) {
       const policy = {
         remember: adv<boolean>(settings, "files.sizeCache"),
         freshSecs: adv<number>(settings, "files.sizeCacheFreshMin") * 60,
         maxEntries: adv<number>(settings, "files.sizeCacheMax"),
       };
-      void listening.current.catch(() => {}).then(() => api.folderSizesStart(current.path, names, same, policy)).catch(() => {});
+      // Never pass `refresh = true` merely because we stayed in the same directory; incremental cache
+      // reuse preserves 100GB totals and updates only modified subfolders quietly.
+      void listening.current.catch(() => {}).then(() => api.folderSizesStart(current.path, names, false, policy)).catch(() => {});
     }
   }, [current, wantSizes, loading, allowRemoteSizes, drives]);
 

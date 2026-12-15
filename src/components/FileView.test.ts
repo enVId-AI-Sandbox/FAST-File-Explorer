@@ -4,7 +4,15 @@ import type { FileEntry, Listing } from "../api";
 import { useStore } from "../store";
 import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../test/uiTestHarness";
 import { putInstantListing, trimInstantListingCache } from "../util/instantListingCache";
-import { capFolderSizeRequestNames, createStreamAccumulator, FileView, mobileRowMetrics, pushStreamEntries } from "./FileView";
+import fileViewSrc from "./FileView.tsx?raw";
+import {
+  capFolderSizeRequestNames,
+  createStreamAccumulator,
+  FileView,
+  mobileRowMetrics,
+  pushStreamEntries,
+  shouldStartFolderSizes,
+} from "./FileView";
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
@@ -181,5 +189,25 @@ describe("FileView UI Elements, Columns, Filters, View Levels & Virtualization",
     expect(capped.length).toBe(4_000);
     expect(capped[0]).toBe("dir_0");
     expect(capped.every((n) => n.startsWith("dir_"))).toBe(true);
+  });
+
+  it("never restarts folderSizesStart on idle drive ticks or same-directory updates", () => {
+    const req = {
+      pathKey: "c:/projects",
+      namesSig: "Big\0Small",
+      allowRemote: true,
+      wantSizes: true,
+    };
+    expect(shouldStartFolderSizes(null, req)).toBe(true);
+    // Identical path + subfolders + policy (e.g. drive free-space tick) must not restart folder size walks.
+    expect(shouldStartFolderSizes(req, { ...req })).toBe(false);
+    // Adding a new subfolder or navigating triggers an incremental check.
+    expect(shouldStartFolderSizes(req, { ...req, namesSig: "Big\0New\0Small" })).toBe(true);
+    expect(shouldStartFolderSizes(req, { ...req, pathKey: "c:/projects/big" })).toBe(true);
+    expect(shouldStartFolderSizes(req, { ...req, wantSizes: false })).toBe(false);
+
+    // Source regression guard: never pass `refresh = same` to folderSizesStart.
+    expect(fileViewSrc).toContain("api.folderSizesStart(current.path, names, false, policy)");
+    expect(fileViewSrc).toContain("folderSizesFrontierWarm(current.path");
   });
 });

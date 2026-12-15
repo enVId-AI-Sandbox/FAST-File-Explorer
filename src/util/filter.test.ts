@@ -91,4 +91,26 @@ describe("filter and natural sort behavior and performance budgets", () => {
     expect(compareEntryNames("café", "cafe")).not.toBe(0);
     configureSort({ natural: true, caseSensitive: false });
   });
+
+  it("fast common-prefix head-key natural sort matches exact compareEntryNames ordering across >256 items", () => {
+    configureSort({ natural: true, caseSensitive: false });
+    const samples = [
+      ...Array.from({ length: 260 }, (_, i) => mk(`asset_${(i * 197) % 260}.txt`)),
+      mk("asset_0.txt"),
+      mk("asset_01.txt"),
+      mk("asset_001.txt"),
+      mk("asset_10000000000000.txt"),
+      mk("asset_café.txt"),
+      mk("asset_cafe.txt"),
+      mk("asset_!bang.txt"),
+      mk("asset_-dash.txt"),
+    ];
+    const fastAsc = sortEntries(samples, "name", true, true).map((x) => x.name);
+    const exactAsc = samples.slice().sort((a, b) => compareEntryNames(a.name, b.name)).map((x) => x.name);
+    expect(fastAsc).toEqual(exactAsc);
+
+    const fastDesc = sortEntries(samples, "name", false, true).map((x) => x.name);
+    const exactDesc = samples.slice().sort((a, b) => -compareEntryNames(a.name, b.name)).map((x) => x.name);
+    expect(fastDesc).toEqual(exactDesc);
+  });
 });

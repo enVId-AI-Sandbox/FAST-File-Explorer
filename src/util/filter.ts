@@ -75,6 +75,12 @@ export function compareEntryNames(a: string, b: string): number {
       continue;
     }
 
+    if (ca === cb && (!natural || ca < 48 || ca > 57)) {
+      i++;
+      j++;
+      continue;
+    }
+
     if (!caseSensitive) {
       if (ca >= 65 && ca <= 90) ca |= 32;
       if (cb >= 65 && cb <= 90) cb |= 32;
@@ -100,6 +106,80 @@ export function compareEntryNames(a: string, b: string): number {
 export interface ExtraValues {
   kind: "text" | "date" | "size" | "number";
   get: (e: FileEntry) => string | undefined;
+}
+
+function commonAsciiNonDigitPrefix(entries: FileEntry[]): number {
+  const n = entries.length;
+  if (n < 2) return 0;
+  const first = entries[0].name;
+  let prefix = 0;
+  while (prefix < first.length) {
+    const c0 = first.charCodeAt(prefix);
+    if (c0 >= 128 || (c0 >= 48 && c0 <= 57)) break;
+    const low0 = c0 >= 65 && c0 <= 90 ? c0 | 32 : c0;
+    let same = true;
+    for (let i = 1; i < n; i++) {
+      const s = entries[i].name;
+      if (prefix >= s.length) {
+        same = false;
+        break;
+      }
+      const ci = s.charCodeAt(prefix);
+      if (ci !== c0) {
+        if (ci >= 128 || (ci >= 65 && ci <= 90 ? ci | 32 : ci) !== low0) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (!same) break;
+    prefix++;
+  }
+  return prefix;
+}
+
+function buildNaturalHeadKeys(entries: FileEntry[], prefix: number): Float64Array {
+  const n = entries.length;
+  const keys = new Float64Array(n);
+  const HIGH_CHAR_BASE = 1_000_000_000_000; // Strictly above max 12-digit chunk (999_999_999_999).
+  for (let i = 0; i < n; i++) {
+    const s = entries[i].name;
+    if (prefix >= s.length) {
+      keys[i] = -1000;
+      continue;
+    }
+    let c = s.charCodeAt(prefix);
+    if (c >= 128) {
+      keys[i] = NaN;
+      continue;
+    }
+    if (c < 48) {
+      keys[i] = c - 48; // [-48 .. -1], strictly < 0
+      continue;
+    }
+    if (c <= 57) {
+      let j = prefix;
+      while (j < s.length && s.charCodeAt(j) === 48) j++;
+      let val = 0;
+      let digits = 0;
+      while (j < s.length) {
+        const d = s.charCodeAt(j);
+        if (d < 48 || d > 57) break;
+        digits++;
+        if (digits > 12) {
+          val = NaN;
+          break;
+        }
+        val = val * 10 + (d - 48);
+        j++;
+      }
+      keys[i] = val; // [0 .. 999_999_999_999] or NaN
+      continue;
+    }
+    if (c >= 65 && c <= 90) c |= 32;
+    keys[i] = HIGH_CHAR_BASE + c;
+  }
+  return keys;
 }
 
 function sortBucket(entries: FileEntry[], key: SortKey, dir: number, extra?: ExtraValues): FileEntry[] {
@@ -148,6 +228,28 @@ function sortBucket(entries: FileEntry[], key: SortKey, dir: number, extra?: Ext
     return out;
   }
 
+  if (key === "name" && n >= 256 && sortOpts.natural && !sortOpts.caseSensitive) {
+    const prefix = commonAsciiNonDigitPrefix(entries);
+    const headKeys = buildNaturalHeadKeys(entries, prefix);
+    const names = new Array<string>(n);
+    const idx = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      idx[i] = i;
+      names[i] = entries[i].name;
+    }
+    idx.sort((ia, ib) => {
+      const ka = headKeys[ia];
+      const kb = headKeys[ib];
+      if (ka !== kb && !Number.isNaN(ka) && !Number.isNaN(kb)) {
+        return ka < kb ? -dir : dir;
+      }
+      return compareEntryNames(names[ia], names[ib]) * dir;
+    });
+    const out = new Array<FileEntry>(n);
+    for (let i = 0; i < n; i++) out[i] = entries[idx[i]];
+    return out;
+  }
+
   const out = entries.slice();
   if (key === "size") {
     out.sort((a, b) => ((a.size - b.size) || compareEntryNames(a.name, b.name)) * dir);
@@ -173,6 +275,9 @@ export function sortEntries(entries: FileEntry[], key: SortKey, asc: boolean, fo
     const e = entries[i];
     if (e.isDir) dirs.push(e);
     else files.push(e);
+  }
+  if (dirs.length === 0 || files.length === 0) {
+    return sortBucket(entries, key, dir, extra);
   }
   if (files.length === 0) return sortBucket(dirs, key, dir, extra);
   if (dirs.length === 0) return sortBucket(files, key, dir, extra);

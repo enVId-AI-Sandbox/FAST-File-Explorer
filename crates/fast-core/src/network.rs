@@ -31,32 +31,101 @@ pub struct ConnectionState {
     pub kind: ConnectionKind,
     pub on_wifi: bool,
     pub on_mobile_data: bool,
+    #[serde(default)]
+    pub metered: bool,
+    #[serde(default)]
+    pub hotspot: bool,
 }
 
-static CLIENT_HINT: parking_lot::Mutex<Option<ConnectionKind>> = parking_lot::Mutex::new(None);
+#[derive(Clone, Copy, Debug, Default)]
+struct ClientHint {
+    kind: Option<ConnectionKind>,
+    metered: bool,
+    hotspot: bool,
+}
+
+static CLIENT_HINT: parking_lot::Mutex<ClientHint> = parking_lot::Mutex::new(ClientHint { kind: None, metered: false, hotspot: false });
 static LAST_STATE: parking_lot::Mutex<Option<(Instant, ConnectionState)>> = parking_lot::Mutex::new(None);
 
 /// Allow the WebView host (e.g. Android Chromium NetworkInformation) to pass a transport hint when
 /// OS socket inspection is unavailable or sandboxed.
 pub fn set_client_hint(kind: Option<ConnectionKind>) {
-    *CLIENT_HINT.lock() = kind;
+    set_client_hints(kind, false, false);
+}
+
+/// Synchronize both transport kind and metered/hotspot hints from the WebView host.
+pub fn set_client_hints(kind: Option<ConnectionKind>, metered: bool, hotspot: bool) {
+    *CLIENT_HINT.lock() = ClientHint { kind, metered, hotspot };
     *LAST_STATE.lock() = None;
 }
 
 impl ConnectionState {
     pub fn from_kind(kind: ConnectionKind) -> Self {
+        Self::from_parts(kind, false, false)
+    }
+
+    pub fn from_parts(kind: ConnectionKind, metered: bool, hotspot: bool) -> Self {
         let link = match kind {
             ConnectionKind::Wired => Link::Wired,
             ConnectionKind::Wifi | ConnectionKind::Cellular => Link::Wireless,
             ConnectionKind::Unknown => Link::Unknown,
         };
+        let on_mobile_data = kind == ConnectionKind::Cellular;
         ConnectionState {
             link,
             kind,
             on_wifi: kind == ConnectionKind::Wifi,
-            on_mobile_data: kind == ConnectionKind::Cellular,
+            on_mobile_data,
+            metered: metered || on_mobile_data || hotspot,
+            hotspot,
         }
     }
+
+    /// True when connected over cellular data, metered Wi-Fi, or a mobile hotspot/tethered AP.
+    pub fn is_metered_or_hotspot(&self) -> bool {
+        self.on_mobile_data || self.metered || self.hotspot || self.kind == ConnectionKind::Cellular
+    }
+}
+
+/// True when a Windows `NLM_CONNECTION_COST` bitmask indicates a metered or restricted plan.
+pub fn is_nlm_cost_metered(cost: u32) -> bool {
+    // Fixed (0x2), Variable (0x4), OverDataLimit (0x10000), Roaming (0x40000), ApproachingDataLimit (0x80000).
+    (cost & (0x2 | 0x4 | 0x10000 | 0x40000 | 0x80000)) != 0
+}
+
+/// True when NetworkManager's `Metered` property indicates a metered connection (`1` = yes, `3` = guess yes).
+pub fn is_nm_metered_state(state: u32) -> bool {
+    matches!(state, 1 | 3)
+}
+
+/// Heuristic check for mobile hotspot / phone-tethered Wi-Fi SSIDs and network names.
+pub fn is_hotspot_ssid_or_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let has_tok = |needle: &str| lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == needle);
+    lower.contains("iphone")
+        || lower.contains("ipad")
+        || lower.contains("androidap")
+        || lower.contains("hotspot")
+        || lower.contains("mobileap")
+        || lower.contains("tether")
+        || has_tok("mifi")
+        || has_tok("jetpack")
+        || has_tok("pixel")
+        || has_tok("galaxy")
+        || has_tok("oneplus")
+        || has_tok("redmi")
+        || has_tok("poco")
+        || has_tok("rndis")
+        || has_tok("bnep")
+}
+
+/// True when an IPv4 address belongs to known phone-hotspot subnets (iOS `172.20.10.*`, Android `192.168.43.*`).
+pub fn is_hotspot_ipv4_prefix(octets: [u8; 4]) -> bool {
+    (octets[0] == 172 && octets[1] == 20 && octets[2] == 10)
+        || (octets[0] == 192 && octets[1] == 168 && octets[2] == 43)
 }
 
 /// The kind of connection in use. Looked at at most every few seconds.
@@ -64,7 +133,7 @@ pub fn link() -> Link {
     connection_state().link
 }
 
-/// Detailed network transport status (wired, Wi-Fi, or cellular mobile data).
+/// Detailed network transport status (wired, Wi-Fi, cellular, metered Wi-Fi, or mobile hotspot).
 pub fn connection_state() -> ConnectionState {
     let mut last = LAST_STATE.lock();
     if let Some((at, st)) = *last {
@@ -72,17 +141,25 @@ pub fn connection_state() -> ConnectionState {
             return st;
         }
     }
-    let mut kind = detect_kind();
+    let detected = detect_state();
+    let mut kind = detected.kind;
     let hint = *CLIENT_HINT.lock();
-    if let Some(h) = hint {
+    if let Some(h) = hint.kind {
         // Prefer an explicit Cellular/Wifi/Wired hint when native probing could not classify or disagrees with cellular.
         if kind == ConnectionKind::Unknown || h == ConnectionKind::Cellular {
             kind = h;
         }
     }
-    let st = ConnectionState::from_kind(kind);
+    let st = ConnectionState::from_parts(kind, detected.metered || hint.metered, detected.hotspot || hint.hotspot);
     *last = Some((Instant::now(), st));
     st
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DetectedState {
+    kind: ConnectionKind,
+    metered: bool,
+    hotspot: bool,
 }
 
 /// Classify a Unix network interface name into a connection kind.
@@ -262,7 +339,23 @@ fn unix_interface_for_active_route() -> ConnectionKind {
 }
 
 #[cfg(target_os = "linux")]
-fn detect_kind() -> ConnectionKind {
+fn linux_nm_metered() -> bool {
+    let Ok(conn) = zbus::blocking::Connection::system() else {
+        return false;
+    };
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        &conn,
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+    ) else {
+        return false;
+    };
+    proxy.get_property::<u32>("Metered").is_ok_and(is_nm_metered_state)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_state() -> DetectedState {
     use std::path::Path;
     let sys = Path::new("/sys/class/net");
     let linux_kind = |name: &str| -> ConnectionKind {
@@ -279,71 +372,173 @@ fn detect_kind() -> ConnectionKind {
         }
         ConnectionKind::Unknown
     };
-    if let Some(name) = std::fs::read_to_string("/proc/net/route").ok().and_then(|t| default_route_interface(&t)) {
-        let k = linux_kind(&name);
+    let route_iface = std::fs::read_to_string("/proc/net/route").ok().and_then(|t| default_route_interface(&t));
+    let mut kind = ConnectionKind::Unknown;
+    let mut hotspot = false;
+    if let Some(name) = route_iface.as_deref() {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("bnep") || lower.starts_with("rndis") || lower.starts_with("usb") {
+            hotspot = true;
+        }
+        let k = linux_kind(name);
         if k != ConnectionKind::Unknown {
-            return k;
+            kind = k;
         }
     }
-    let from_ifaddrs = unix_interface_for_active_route();
-    if from_ifaddrs != ConnectionKind::Unknown {
-        return from_ifaddrs;
+    if kind == ConnectionKind::Unknown {
+        let from_ifaddrs = unix_interface_for_active_route();
+        if from_ifaddrs != ConnectionKind::Unknown {
+            kind = from_ifaddrs;
+        } else {
+            let any = std::fs::read_dir(sys)
+                .map(|rd| rd.flatten().any(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    linux_kind(&n) == ConnectionKind::Wired && std::fs::read_to_string(e.path().join("carrier")).map(|c| c.trim() == "1").unwrap_or(false)
+                }))
+                .unwrap_or(false);
+            if any {
+                kind = ConnectionKind::Wired;
+            }
+        }
     }
-    let any = std::fs::read_dir(sys)
-        .map(|rd| rd.flatten().any(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            linux_kind(&n) == ConnectionKind::Wired && std::fs::read_to_string(e.path().join("carrier")).map(|c| c.trim() == "1").unwrap_or(false)
-        }))
-        .unwrap_or(false);
-    if any { ConnectionKind::Wired } else { ConnectionKind::Unknown }
+    let metered = linux_nm_metered();
+    DetectedState { kind, metered, hotspot }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn detect_kind() -> ConnectionKind {
-    unix_interface_for_active_route()
+fn detect_state() -> DetectedState {
+    let kind = unix_interface_for_active_route();
+    DetectedState { kind, metered: kind == ConnectionKind::Cellular, hotspot: false }
 }
 
 #[cfg(target_os = "macos")]
-fn detect_kind() -> ConnectionKind {
+fn detect_state() -> DetectedState {
     let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-    let Some(device) = run("route", &["-n", "get", "default"]).and_then(|t| default_interface(&t)) else { return ConnectionKind::Unknown };
-    let Some(port) = run("networksetup", &["-listallhardwareports"]).and_then(|t| port_of_device(&t, &device)) else { return ConnectionKind::Unknown };
-    port_kind(&port)
+    let Some(device) = run("route", &["-n", "get", "default"]).and_then(|t| default_interface(&t)) else {
+        return DetectedState { kind: ConnectionKind::Unknown, metered: false, hotspot: false };
+    };
+    let Some(port) = run("networksetup", &["-listallhardwareports"]).and_then(|t| port_of_device(&t, &device)) else {
+        return DetectedState { kind: ConnectionKind::Unknown, metered: false, hotspot: false };
+    };
+    let kind = port_kind(&port);
+    let mut hotspot = is_hotspot_ssid_or_name(&port);
+    if kind == ConnectionKind::Wifi {
+        if let Some(ssid_out) = run("networksetup", &["-getairportnetwork", &device]) {
+            if let Some((_, ssid)) = ssid_out.split_once(':') {
+                if is_hotspot_ssid_or_name(ssid) {
+                    hotspot = true;
+                }
+            }
+        }
+    }
+    DetectedState { kind, metered: hotspot || kind == ConnectionKind::Cellular, hotspot }
 }
 
 #[cfg(windows)]
-fn detect_kind() -> ConnectionKind {
+fn windows_nlm_cost_and_hotspot(check_wifi_name: bool) -> (bool, bool) {
+    use windows::Win32::Networking::NetworkListManager::{
+        INetworkCostManager, INetworkListManager, NetworkListManager, NLM_ENUM_NETWORK_CONNECTED,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::core::Interface;
+
+    let mut metered = false;
+    let mut hotspot = false;
+    // SAFETY: Standard STA/MTA COM initialization on current thread; CoUninitialize paired only when S_OK/S_FALSE returned.
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let need_uninit = hr.is_ok();
+        if let Ok(nlm) = CoCreateInstance::<_, INetworkListManager>(&NetworkListManager, None, CLSCTX_ALL) {
+            if let Ok(cost_mgr) = nlm.cast::<INetworkCostManager>() {
+                let mut cost = 0u32;
+                if cost_mgr.GetCost(&mut cost, std::ptr::null()).is_ok() {
+                    metered = is_nlm_cost_metered(cost);
+                }
+            }
+            if check_wifi_name {
+                if let Ok(enum_net) = nlm.GetNetworks(NLM_ENUM_NETWORK_CONNECTED) {
+                    loop {
+                        let mut arr = [None; 1];
+                        let mut fetched = 0u32;
+                        if enum_net.Next(&mut arr, Some(&mut fetched)).is_err() || fetched == 0 {
+                            break;
+                        }
+                        if let Some(net) = arr[0].take() {
+                            if let Ok(name) = net.GetName() {
+                                if is_hotspot_ssid_or_name(&name.to_string()) {
+                                    hotspot = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if need_uninit {
+            CoUninitialize();
+        }
+    }
+    (metered, hotspot)
+}
+
+#[cfg(windows)]
+unsafe fn ipv4_octets(addr: *const windows_sys::Win32::Networking::WinSock::SOCKADDR) -> Option<[u8; 4]> {
+    if addr.is_null() {
+        return None;
+    }
+    if unsafe { (*addr).sa_family } as u32 == windows_sys::Win32::Networking::WinSock::AF_INET as u32 {
+        let sin = unsafe { std::ptr::read_unaligned(addr as *const windows_sys::Win32::Networking::WinSock::SOCKADDR_IN) };
+        let b = sin.sin_addr.S_un.S_addr.to_ne_bytes();
+        return Some(b);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn detect_state() -> DetectedState {
     use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, IP_ADAPTER_ADDRESSES_LH};
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     const AF_UNSPEC: u32 = 0;
     let mut len = 16 * 1024u32;
     let mut buf: Vec<u64> = vec![0; (len as usize).div_ceil(8)];
     // SAFETY: the buffer is at least `len` bytes and 8-byte aligned; Windows fills it with a linked list that is only read while `buf` is alive.
-    unsafe {
+    let (kind, mut hotspot) = unsafe {
         let mut rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS, std::ptr::null(), buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut len);
         if rc == 111 {
             buf = vec![0; (len as usize).div_ceil(8)];
             rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS, std::ptr::null(), buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH, &mut len);
         }
         if rc != 0 {
-            return ConnectionKind::Unknown;
+            return DetectedState { kind: ConnectionKind::Unknown, metered: false, hotspot: false };
         }
-        let (mut wired, mut wifi, mut cellular) = (false, false, false);
+        let (mut wired, mut wifi, mut cellular, mut gw_hotspot) = (false, false, false, false);
         let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
         while !p.is_null() {
             let a = &*p;
             if a.OperStatus == IfOperStatusUp && !a.FirstGatewayAddress.is_null() {
                 let desc = wide_ptr_to_string(a.Description) + " " + &wide_ptr_to_string(a.FriendlyName);
-                match classify_windows_adapter(a.IfType, &desc) {
+                let ckind = classify_windows_adapter(a.IfType, &desc);
+                match ckind {
                     ConnectionKind::Wired => wired = true,
-                    ConnectionKind::Wifi => wifi = true,
+                    ConnectionKind::Wifi => {
+                        wifi = true;
+                        let mut gw = a.FirstGatewayAddress;
+                        while !gw.is_null() {
+                            if let Some(oct) = ipv4_octets((*gw).Address.lpSockaddr) {
+                                if is_hotspot_ipv4_prefix(oct) {
+                                    gw_hotspot = true;
+                                }
+                            }
+                            gw = (*gw).Next;
+                        }
+                    }
                     ConnectionKind::Cellular => cellular = true,
                     ConnectionKind::Unknown => {}
                 }
             }
             p = a.Next;
         }
-        if wired {
+        let k = if wired {
             ConnectionKind::Wired
         } else if wifi {
             ConnectionKind::Wifi
@@ -351,7 +546,15 @@ fn detect_kind() -> ConnectionKind {
             ConnectionKind::Cellular
         } else {
             ConnectionKind::Unknown
-        }
+        };
+        (k, gw_hotspot && k == ConnectionKind::Wifi)
+    };
+    let (nlm_metered, nlm_hotspot) = windows_nlm_cost_and_hotspot(kind == ConnectionKind::Wifi);
+    hotspot = hotspot || nlm_hotspot;
+    DetectedState {
+        kind,
+        metered: nlm_metered || hotspot || kind == ConnectionKind::Cellular,
+        hotspot,
     }
 }
 
@@ -368,8 +571,8 @@ unsafe fn wide_ptr_to_string(ptr: *const u16) -> String {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", target_os = "ios", windows)))]
-fn detect_kind() -> ConnectionKind {
-    ConnectionKind::Unknown
+fn detect_state() -> DetectedState {
+    DetectedState { kind: ConnectionKind::Unknown, metered: false, hotspot: false }
 }
 
 #[cfg(test)]
@@ -441,5 +644,50 @@ mod tests {
                 assert_ne!(kind, ConnectionKind::Cellular);
             }
         });
+    }
+
+    #[test]
+    fn detects_metered_cost_hotspot_ssids_subnets_and_client_hints() {
+        assert!(!is_nlm_cost_metered(0x0));
+        assert!(!is_nlm_cost_metered(0x1)); // NLM_CONNECTION_COST_UNRESTRICTED
+        assert!(is_nlm_cost_metered(0x2)); // FIXED
+        assert!(is_nlm_cost_metered(0x4)); // VARIABLE
+        assert!(is_nlm_cost_metered(0x10000)); // OVERDATALIMIT
+        assert!(is_nlm_cost_metered(0x40000)); // ROAMING
+        assert!(is_nlm_cost_metered(0x80000)); // APPROACHINGDATALIMIT
+
+        assert!(is_nm_metered_state(1));
+        assert!(is_nm_metered_state(3));
+        assert!(!is_nm_metered_state(0));
+        assert!(!is_nm_metered_state(2));
+        assert!(!is_nm_metered_state(4));
+
+        assert!(is_hotspot_ssid_or_name("Erick's iPhone"));
+        assert!(is_hotspot_ssid_or_name("Pixel 9 Hotspot"));
+        assert!(is_hotspot_ssid_or_name("Galaxy S25 Ultra"));
+        assert!(is_hotspot_ssid_or_name("AndroidAP_4210"));
+        assert!(!is_hotspot_ssid_or_name("Home-Fiber-5G"));
+        assert!(!is_hotspot_ssid_or_name("Studio_Ethernet"));
+
+        assert!(is_hotspot_ipv4_prefix([172, 20, 10, 1]));
+        assert!(is_hotspot_ipv4_prefix([192, 168, 43, 1]));
+        assert!(!is_hotspot_ipv4_prefix([192, 168, 1, 1]));
+        assert!(!is_hotspot_ipv4_prefix([10, 0, 0, 1]));
+
+        let wifi_metered = ConnectionState::from_parts(ConnectionKind::Wifi, true, false);
+        assert!(wifi_metered.metered);
+        assert!(!wifi_metered.hotspot);
+        assert!(wifi_metered.is_metered_or_hotspot());
+
+        let wifi_hotspot = ConnectionState::from_parts(ConnectionKind::Wifi, false, true);
+        assert!(wifi_hotspot.metered);
+        assert!(wifi_hotspot.hotspot);
+        assert!(wifi_hotspot.is_metered_or_hotspot());
+
+        let wifi_clean = ConnectionState::from_parts(ConnectionKind::Wifi, false, false);
+        assert!(!wifi_clean.is_metered_or_hotspot());
+
+        let wired_clean = ConnectionState::from_parts(ConnectionKind::Wired, false, false);
+        assert!(!wired_clean.is_metered_or_hotspot());
     }
 }

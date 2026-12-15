@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  isMeteredOrHotspot,
   isUpdateBlockedOnNetwork,
   mergeConnectionState,
+  navigatorConnectionHints,
   navigatorConnectionKind,
   networkThumbs,
   shouldWarnAboutMobileData,
@@ -56,5 +58,29 @@ describe("mobile data update guard and warnings", () => {
       "cellular",
     );
     expect(merged).toEqual({ link: "wireless", kind: "cellular", onWifi: false, onMobileData: true });
+  });
+
+  it("classifies metered Wi-Fi, Save-Data hints, and mobile hotspots accurately", () => {
+    expect(navigatorConnectionHints({ connection: { type: "wifi", saveData: true } })).toEqual({
+      kind: "wifi",
+      metered: true,
+      hotspot: false,
+    });
+    expect(navigatorConnectionHints({ connection: { type: "bluetooth" } })).toEqual({
+      kind: "cellular",
+      metered: true,
+      hotspot: true,
+    });
+    expect(navigatorConnectionHints({ connection: { type: "wifi", saveData: false } })).toEqual({
+      kind: "wifi",
+      metered: false,
+      hotspot: false,
+    });
+
+    expect(isMeteredOrHotspot({ link: "wireless", kind: "wifi", onWifi: true, onMobileData: false, metered: true, hotspot: false })).toBe(true);
+    expect(isMeteredOrHotspot({ link: "wireless", kind: "wifi", onWifi: true, onMobileData: false, metered: false, hotspot: true })).toBe(true);
+    expect(isMeteredOrHotspot({ link: "wireless", kind: "cellular", onWifi: false, onMobileData: true })).toBe(true);
+    expect(isMeteredOrHotspot({ link: "wireless", kind: "wifi", onWifi: true, onMobileData: false, metered: false, hotspot: false })).toBe(false);
+    expect(isMeteredOrHotspot({ link: "wired", kind: "wired", onWifi: false, onMobileData: false, metered: false, hotspot: false })).toBe(false);
   });
 });

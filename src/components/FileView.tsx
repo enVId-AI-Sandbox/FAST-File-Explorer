@@ -42,6 +42,16 @@ import { columnsPerFolder } from "../folderViews";
 import { ColumnFilter } from "./ColumnFilter";
 import { pruneThumbsOutsideFrontier } from "../util/thumbQueue";
 import { peekInstantListing, putInstantListing, putInstantListingsBatch, saveBootListing } from "../util/instantListingCache";
+import {
+  clearSessionSizes,
+  peekSessionFolderSizes,
+  rememberSessionFolderSize,
+  trimSessionSizes,
+} from "../util/sessionFolderSizes";
+import {
+  canAutoCalculateRemoteFolderSizes,
+  isServerNetworkOrMobilePath,
+} from "../util/remoteSizingPolicy";
 import { adv } from "../settings/advanced";
 import { closestIndex, nextText } from "../util/typeFind";
 import { taskFromSelection } from "./tasksUtil";
@@ -110,27 +120,7 @@ function layoutFor(level: string, thumbPx: number, scale = 1, baseIcon = 16) {
   return { mode: "tile" as const, w: thumbPx + 28, h: thumbPx + 50, icon: thumbPx };
 }
 
-/** Folder sizes seen this session, by folder; the oldest folders are dropped past a limit. */
-const sizesThisSession = new Map<string, Record<string, FolderSize>>();
-const SESSION_FOLDERS = 300;
-export function clearSessionSizes(): void {
-  sizesThisSession.clear();
-}
-export function trimSessionSizes(keep: number): void {
-  const cap = Math.max(0, Math.round(keep));
-  while (sizesThisSession.size > cap) {
-    const oldest = sizesThisSession.keys().next().value;
-    if (oldest === undefined) break;
-    sizesThisSession.delete(oldest);
-  }
-}
-function rememberSize(m: FolderSize & { dir: string }) {
-  const have = sizesThisSession.get(m.dir) ?? {};
-  have[m.name] = m;
-  sizesThisSession.delete(m.dir); // re-insert: most recently used last
-  sizesThisSession.set(m.dir, have);
-  if (sizesThisSession.size > SESSION_FOLDERS) sizesThisSession.delete(sizesThisSession.keys().next().value as string);
-}
+export { clearSessionSizes, trimSessionSizes };
 
 const EMPTY_SEL = new Set<string>();
 const MAX_LIVE_DIFF_ENTRIES = 50_000;
@@ -194,6 +184,8 @@ export function FileView({ path }: { path: string }) {
   const clipboard = useStore((s) => s.clipboard);
   const pins = useStore((s) => s.pins);
   const drives = useStore((s) => s.drives);
+  const connectionState = useStore((s) => s.connectionState);
+  const allowRemoteSizes = canAutoCalculateRemoteFolderSizes(settings, connectionState);
   const places = useStore((s) => s.places);
   const sort = useStore((s) => s.sort);
   const filter = useStore((s) => s.filter);
@@ -577,17 +569,19 @@ export function FileView({ path }: { path: string }) {
     if (!wantSizes) return;
     const off = on("folder-size", (m) => {
       if (dirKey(m.dir) !== key) return;
-      if (remember) rememberSize(m);
+      if (remember) rememberSessionFolderSize(m);
       setFolderSizes((prev) => ({ ...prev, [m.name]: m }));
     });
     listening.current = off;
     return () => void off.then((f) => f());
   }, [path, wantSizes, remember]);
   useEffect(() => {
-    if (!current || loading || !wantSizes || isRemote(current.path) || isArchiveLoc(current.path)) return;
+    if (!current || loading || !wantSizes || isArchiveLoc(current.path)) return;
+    const onNetOrRemote = isServerNetworkOrMobilePath(current.path, drives);
     const same = sizedPath.current === current.path;
     sizedPath.current = current.path;
-    if (!same) setFolderSizes(remember ? { ...(sizesThisSession.get(current.path) ?? {}) } : {});
+    if (!same) setFolderSizes(remember ? { ...(peekSessionFolderSizes(current.path) ?? {}) } : {});
+    if (onNetOrRemote && !allowRemoteSizes && !remember) return;
     const names = capFolderSizeRequestNames(current.entries);
     if (names.length) {
       const policy = {
@@ -597,7 +591,7 @@ export function FileView({ path }: { path: string }) {
       };
       void listening.current.catch(() => {}).then(() => api.folderSizesStart(current.path, names, same, policy)).catch(() => {});
     }
-  }, [current, wantSizes, loading]);
+  }, [current, wantSizes, loading, allowRemoteSizes, drives]);
 
   const sized = useMemo(
     () =>
@@ -766,7 +760,7 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     const sync = () =>
       setSelection(continuousSelect ? getAllSelectedPaths(joinPath) : [...selected].map((n) => joinPath(path, n)));
-    if (bandActiveRef.current || selected.size > 64) {
+    if (!bandActiveRef.current && selected.size > 2_000) {
       startTransition(sync);
     } else {
       sync();

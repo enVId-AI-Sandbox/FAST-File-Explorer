@@ -12,7 +12,7 @@ import {
   ownsJob,
   type AppInfo,
   type Budget,
-  type ConnectionKind,
+  type ConnectionState,
   type Conflict,
   type ConflictInfo,
   type DeleteProgress,
@@ -74,9 +74,9 @@ import {
   rememberDevicesAndDrives,
   type DeviceSnapshot,
 } from "./util/deviceConnection";
-import { navigatorConnectionKind } from "./util/network";
+import { navigatorConnectionHints } from "./util/network";
 
-let lastSentNetworkHint: ConnectionKind | null | undefined;
+let lastSentNetworkHintKey: string | undefined;
 
 /** The columns shown by default: what was chosen last, or the widths saved before columns could be chosen. */
 function loadColumnSet(): ColumnSet {
@@ -216,6 +216,8 @@ interface State {
   devices: Device[];
   /** Wired, wireless or unknown: decides thumbnails on network shares in automatic mode. */
   link: "wired" | "wireless" | "unknown";
+  /** Full transport telemetry including metered Wi-Fi and mobile hotspot flags. */
+  connectionState: ConnectionState | null;
   drivesFresh: boolean;
   /** When `refreshDrives` was last triggered, used for spin / sweep feedback even when fast. */
   drivesRefreshedAt: number;
@@ -703,6 +705,7 @@ export const useStore = create<State>((set, get) => ({
   drives: [],
   devices: [],
   link: "unknown",
+  connectionState: null,
   drivesFresh: false,
   drivesRefreshedAt: 0,
   drivesLoaded: false,
@@ -1406,20 +1409,37 @@ export const useStore = create<State>((set, get) => ({
   },
 
   refreshLink: () => {
-    const hint = navigatorConnectionKind();
-    if (hint !== lastSentNetworkHint) {
-      const prev = lastSentNetworkHint;
-      lastSentNetworkHint = hint;
-      void api.networkHintSet(hint).catch(() => {
-        if (lastSentNetworkHint === hint) lastSentNetworkHint = prev;
+    const hints = navigatorConnectionHints();
+    const hintKey = `${hints.kind ?? ""}:${hints.metered ? 1 : 0}:${hints.hotspot ? 1 : 0}`;
+    if (hintKey !== lastSentNetworkHintKey) {
+      const prev = lastSentNetworkHintKey;
+      lastSentNetworkHintKey = hintKey;
+      void api.networkHintSet(hints.kind, hints.metered, hints.hotspot).catch(() => {
+        if (lastSentNetworkHintKey === hintKey) lastSentNetworkHintKey = prev;
       });
     }
     void api
-      .networkLink()
-      .then((link) => {
-        if (link !== get().link) set({ link });
+      .networkStatus()
+      .then((cs) => {
+        const cur = get();
+        if (
+          cur.link !== cs.link ||
+          cur.connectionState?.kind !== cs.kind ||
+          cur.connectionState?.metered !== cs.metered ||
+          cur.connectionState?.hotspot !== cs.hotspot ||
+          cur.connectionState?.onMobileData !== cs.onMobileData
+        ) {
+          set({ link: cs.link, connectionState: cs });
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        void api
+          .networkLink()
+          .then((link) => {
+            if (link !== get().link) set({ link });
+          })
+          .catch(() => {});
+      });
   },
 
   setClipboard: (clipboard) => {

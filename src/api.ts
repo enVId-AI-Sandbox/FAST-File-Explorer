@@ -503,6 +503,8 @@ export interface ConnectionState {
   kind: ConnectionKind;
   onWifi: boolean;
   onMobileData: boolean;
+  metered?: boolean;
+  hotspot?: boolean;
 }
 
 export interface DeleteProgress {
@@ -1151,7 +1153,8 @@ export const api = {
   getDevices: () => invoke<Device[]>("get_devices"),
   networkLink: () => invoke<NetworkLink>("network_link"),
   networkStatus: () => invoke<ConnectionState>("network_status"),
-  networkHintSet: (kind: ConnectionKind | null) => invoke<void>("network_hint_set", { kind }),
+  networkHintSet: (kind: ConnectionKind | null, metered?: boolean, hotspot?: boolean) =>
+    invoke<void>("network_hint_set", { kind, metered, hotspot }),
   accessStatus: (recheck = false) => invoke<AccessStatus>("access_status", { recheck }),
   accessOpenPane: (pane: "fullDisk" | "files" | "photos" | "media") => invoke<void>("access_open_pane", { pane }),
   accessRevealApp: () => invoke<void>("access_reveal_app"),

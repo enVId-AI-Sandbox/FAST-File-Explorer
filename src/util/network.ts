@@ -20,16 +20,33 @@ interface NetworkInformationLike {
   removeEventListener?: (type: string, listener: () => void) => void;
 }
 
+/** Return true when the connection is cellular, metered Wi-Fi, or a mobile hotspot/tethered AP. */
+export function isMeteredOrHotspot(conn: ConnectionState | null | undefined): boolean {
+  return !!conn && (conn.onMobileData || conn.kind === "cellular" || conn.metered === true || conn.hotspot === true);
+}
+
+/** Read browser NetworkInformation transport when WebView exposes `cellular`, `wifi`, `ethernet`, or `saveData`. */
+export function navigatorConnectionHints(nav?: { connection?: NetworkInformationLike } | null): {
+  kind: ConnectionKind | null;
+  metered: boolean;
+  hotspot: boolean;
+} {
+  const conn = nav?.connection ?? (typeof navigator !== "undefined" ? (navigator as unknown as { connection?: NetworkInformationLike }).connection : undefined);
+  if (!conn) return { kind: null, metered: false, hotspot: false };
+  const raw = (conn.type ?? "").toLowerCase();
+  const saveData = conn.saveData === true;
+  if (raw === "cellular" || raw === "wimax" || raw === "bluetooth") {
+    return { kind: "cellular", metered: true, hotspot: raw === "bluetooth" };
+  }
+  if (raw === "wifi") return { kind: "wifi", metered: saveData, hotspot: false };
+  if (raw === "ethernet") return { kind: "wired", metered: saveData, hotspot: false };
+  if (saveData) return { kind: "cellular", metered: true, hotspot: false };
+  return { kind: null, metered: false, hotspot: false };
+}
+
 /** Read browser NetworkInformation transport when WebView exposes `cellular`, `wifi`, or `ethernet`. */
 export function navigatorConnectionKind(nav?: { connection?: NetworkInformationLike } | null): ConnectionKind | null {
-  const conn = nav?.connection ?? (typeof navigator !== "undefined" ? (navigator as unknown as { connection?: NetworkInformationLike }).connection : undefined);
-  if (!conn) return null;
-  const raw = (conn.type ?? "").toLowerCase();
-  if (raw === "cellular" || raw === "wimax" || raw === "bluetooth") return "cellular";
-  if (raw === "wifi") return "wifi";
-  if (raw === "ethernet") return "wired";
-  if (conn.saveData) return "cellular";
-  return null;
+  return navigatorConnectionHints(nav).kind;
 }
 
 /** Merge OS-detected transport state with a WebView NetworkInformation hint. */

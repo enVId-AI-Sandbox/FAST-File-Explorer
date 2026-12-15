@@ -2846,10 +2846,14 @@ pub async fn network_status() -> CmdResult<fast_core::network::ConnectionState> 
     blocking(|| Ok(fast_core::network::connection_state())).await
 }
 
-/// Synchronize a WebView-detected network transport hint (such as cellular vs Wi-Fi on Android).
+/// Synchronize WebView-detected network transport, Save-Data/metered, or hotspot hints.
 #[tauri::command]
-pub async fn network_hint_set(kind: Option<fast_core::network::ConnectionKind>) -> CmdResult<()> {
-    fast_core::network::set_client_hint(kind);
+pub async fn network_hint_set(
+    kind: Option<fast_core::network::ConnectionKind>,
+    metered: Option<bool>,
+    hotspot: Option<bool>,
+) -> CmdResult<()> {
+    fast_core::network::set_client_hints(kind, metered.unwrap_or(false), hotspot.unwrap_or(false));
     Ok(())
 }
 

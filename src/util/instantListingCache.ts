@@ -2,7 +2,7 @@
 // Holds the active frontier (recently visited folders + parent + immediate subfolders
 // pre-warmed by Rust), plus a compact boot listing snapshot for instant cold launch.
 
-import type { Listing } from "../api";
+import type { FileEntry, Listing } from "../api";
 
 const MAX_DEFAULT = 96;
 let maxEntries = MAX_DEFAULT;
@@ -11,6 +11,7 @@ const BOOT_LISTING_KEY = "fast.boot.listing.v1";
 const MAX_BOOT_ENTRIES = 350;
 
 const cache = new Map<string, Listing>();
+const entryMapCache = new WeakMap<readonly FileEntry[], Map<string, FileEntry>>();
 
 function normInstantPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() || path;
@@ -29,6 +30,19 @@ export function setInstantListingCap(cap: number): void {
 export function peekInstantListing(path: string, showHidden: boolean): Listing | null {
   if (!path || maxEntries === 0) return null;
   return cache.get(instantDirKey(path, showHidden)) ?? null;
+}
+
+/** Lazily cached `name -> FileEntry` lookup map per cached Listing for zero-allocation drag metrics. */
+export function peekInstantEntryMap(path: string, showHidden: boolean): Map<string, FileEntry> | null {
+  const hit = peekInstantListing(path, showHidden);
+  if (!hit) return null;
+  let map = entryMapCache.get(hit.entries);
+  if (!map) {
+    map = new Map<string, FileEntry>();
+    for (const e of hit.entries) map.set(e.name, e);
+    entryMapCache.set(hit.entries, map);
+  }
+  return map;
 }
 
 export function putInstantListing(listing: Listing, showHidden: boolean): void {

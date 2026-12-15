@@ -15,7 +15,7 @@ import {
 } from "../api";
 import { useStore } from "../store";
 import { adv } from "../settings/advanced";
-import { peekInstantListing } from "../util/instantListingCache";
+import { peekInstantEntryMap, peekInstantListing } from "../util/instantListingCache";
 import {
   folderLiveKey,
   folderLiveSummary,
@@ -208,13 +208,7 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
     }
     let map = dirCache.get(lastParentKey);
     if (map === undefined) {
-      const hit = peekInstantListing(parent, showHidden);
-      if (hit) {
-        map = new Map();
-        for (const e of hit.entries) map.set(e.name, e);
-      } else {
-        map = null;
-      }
+      map = peekInstantEntryMap(parent, showHidden);
       dirCache.set(lastParentKey, map);
     }
     lastDirMap = map;
@@ -295,9 +289,13 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
   if (matched === 0) return null;
   let medianSize: number | null = null;
   if (sizes.length > 0) {
-    sizes.sort((a, b) => a - b);
-    const mid = Math.floor(sizes.length / 2);
-    medianSize = sizes.length % 2 === 1 ? sizes[mid] : Math.round((sizes[mid - 1] + sizes[mid]) / 2);
+    const sortedSizes = new Float64Array(sizes);
+    sortedSizes.sort();
+    const mid = sortedSizes.length >> 1;
+    medianSize =
+      sortedSizes.length % 2 === 1
+        ? sortedSizes[mid]
+        : Math.round((sortedSizes[mid - 1] + sortedSizes[mid]) / 2);
   }
   const averageSize: number | null = fileCount > 0 ? Math.round(directFileBytes / fileCount) : null;
   const totalBytes = directFileBytes + folderBytes;

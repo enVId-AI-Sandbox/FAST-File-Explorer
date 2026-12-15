@@ -28,6 +28,13 @@ import {
 } from "../util/liveFiles";
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, typeLabel } from "../util/format";
 import { baseName, dirKey, isArchiveLoc, isRemote, joinPath, maskAddresses, parentPath, parseLocation } from "../util/path";
+import {
+  canAutoCalculateRemoteFolderSizes,
+  isServerNetworkOrMobilePath,
+  matchDriveVolume,
+  shouldAutoMeasurePath,
+} from "../util/remoteSizingPolicy";
+import { peekSessionFolderSizeByPath } from "../util/sessionFolderSizes";
 import { FileIcon, Icon } from "./Icons";
 import { InspectorPeek } from "./InspectorPeek";
 import { Thumb } from "./Thumb";
@@ -168,7 +175,6 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
   let folderBytes = 0;
   let minSize: number | null = null;
   let maxSize: number | null = null;
-  const largeSelection = paths.length > 250;
   const sizes: number[] = [];
   const extMap = new Map<string, { count: number; bytes: number }>();
   const catMap = new Map<string, { count: number; bytes: number }>();
@@ -237,15 +243,30 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
           cur.count += t.count;
           cur.bytes += t.bytes;
           extMap.set(t.extension, cur);
+          const cat = kindOf(t.extension === "(none)" ? "file" : `file.${t.extension}`, false);
+          const curCat = catMap.get(cat) ?? { count: 0, bytes: 0 };
+          curCat.count += t.count;
+          curCat.bytes += t.bytes;
+          catMap.set(cat, curCat);
         }
         for (const l of cached.largest) pushTopLargest(l.path, l.value);
+        if (cached.newest && (!newestModified || cached.newest.value > newestModified.value)) newestModified = cached.newest;
+        if (cached.oldest && (!oldestModified || cached.oldest.value < oldestModified.value)) oldestModified = cached.oldest;
+      } else {
+        const sess = peekSessionFolderSizeByPath(p, parent, name);
+        if (sess) {
+          foldersMeasured++;
+          foldersFromCache++;
+          folderBytes += sess.bytes;
+          nestedFiles += sess.files;
+        }
       }
     } else {
       fileCount++;
       const sz = Math.max(0, e.size);
       directFileBytes += sz;
       if (sz === 0) zeroByteCount++;
-      if (!largeSelection) sizes.push(sz);
+      sizes.push(sz);
       if (minSize === null || sz < minSize) minSize = sz;
       if (maxSize === null || sz > maxSize) maxSize = sz;
       const dot = e.name.lastIndexOf(".");
@@ -273,9 +294,10 @@ export function seedMultiSummary(paths: string[], showHidden: boolean): MultiSta
 
   if (matched === 0) return null;
   let medianSize: number | null = null;
-  if (!largeSelection && sizes.length > 0) {
+  if (sizes.length > 0) {
     sizes.sort((a, b) => a - b);
-    medianSize = sizes[Math.floor(sizes.length / 2)];
+    const mid = Math.floor(sizes.length / 2);
+    medianSize = sizes.length % 2 === 1 ? sizes[mid] : Math.round((sizes[mid - 1] + sizes[mid]) / 2);
   }
   const averageSize: number | null = fileCount > 0 ? Math.round(directFileBytes / fileCount) : null;
   const totalBytes = directFileBytes + folderBytes;
@@ -346,6 +368,12 @@ export function seedFolderStatsFromListing(target: string, showHidden: boolean):
         totalBytes += cached.totalBytes;
         files += cached.files;
         folders += cached.folders;
+      } else {
+        const sess = peekSessionFolderSizeByPath(childPath, target, e.name);
+        if (sess) {
+          totalBytes += sess.bytes;
+          files += sess.files;
+        }
       }
       continue;
     }
@@ -395,14 +423,15 @@ export function seedFolderStatsFromListing(target: string, showHidden: boolean):
 /** What a group of selected items adds up to: rich collective stats powered by index/cache + parallel stat. */
 function MultiSummary({ paths }: { paths: string[] }) {
   const settings = useStore((st) => st.settings);
+  const drives = useStore((st) => st.drives);
+  const connectionState = useStore((st) => st.connectionState);
   const showHidden = settings?.general.showHidden ?? false;
   const key = paths.join("\n");
   const [multiState, setMultiState] = useState<{ key: string; data: MultiStats | null }>(() => ({
     key,
     data: seedMultiSummary(paths, showHidden),
   }));
-  const [remoteItems, setRemoteItems] = useState<Details[] | null>(null);
-  const [remoteFolders, setRemoteFolders] = useState<FolderStats | "loading" | null>(null);
+  const [archiveItems, setArchiveItems] = useState<Details[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [nonce, setNonce] = useState(0);
   const [forceLive, setForceLive] = useState(false);
@@ -434,14 +463,19 @@ function MultiSummary({ paths }: { paths: string[] }) {
   const inFlightRef = useRef(false);
   const pendingRef = useRef<{ paths: string[]; key: string; autoMeasure: boolean; manualForce: boolean } | null>(null);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
-  const autoMeasure = !!settings && adv<boolean>(settings, "cache.autoMeasureSelection") && adv<boolean>(settings, "files.folderSizes");
+  const hasArchive = paths.some((p) => isArchiveLoc(p));
+  const hasNetOrRemote = paths.some((p) => isServerNetworkOrMobilePath(p, drives));
+  const autoMeasure =
+    !!settings &&
+    adv<boolean>(settings, "files.folderSizes") &&
+    adv<boolean>(settings, "cache.autoMeasureSelection") &&
+    (!hasNetOrRemote || canAutoCalculateRemoteFolderSizes(settings, connectionState));
   const growing = useGrowing(paths, liveOn);
-  const hasRemote = paths.some((p) => isRemote(p) || isArchiveLoc(p));
+  const seeded = useMemo(() => (hasArchive ? null : seedMultiSummary(paths, showHidden)), [hasArchive, paths, showHidden]);
   const multi = useMemo(() => {
     if (multiState.key === key && multiState.data) return multiState.data;
-    if (!hasRemote && multiState.data) return multiState.data;
-    return seedMultiSummary(paths, showHidden);
-  }, [multiState, key, hasRemote, paths, showHidden]);
+    return seeded;
+  }, [multiState, key, seeded]);
 
   useEffect(() => {
     setForceLive(false);
@@ -451,10 +485,9 @@ function MultiSummary({ paths }: { paths: string[] }) {
   }, [key]);
 
   useEffect(() => {
-    if (hasRemote) {
+    if (hasArchive) {
       setMultiState({ key, data: null });
-      setRemoteItems(null);
-      setRemoteFolders(null);
+      setArchiveItems(null);
       let alive = true;
       const t = setTimeout(async () => {
         const got: Details[] = [];
@@ -467,8 +500,8 @@ function MultiSummary({ paths }: { paths: string[] }) {
             }
           }),
         );
-        if (alive) setRemoteItems(got);
-      }, 120);
+        if (alive) setArchiveItems(got);
+      }, 20);
       return () => {
         alive = false;
         clearTimeout(t);
@@ -514,22 +547,18 @@ function MultiSummary({ paths }: { paths: string[] }) {
       autoMeasure: autoMeasure || forceLive,
       manualForce: isManual && forceLive,
     };
-    const delay = isManual ? 0 : 28;
-    const t = setTimeout(() => {
-      if (inFlightRef.current) {
-        pendingRef.current = req;
-      } else {
-        pendingRef.current = null;
-        runFetch(req);
-      }
-    }, delay);
+    if (inFlightRef.current) {
+      pendingRef.current = req;
+    } else {
+      pendingRef.current = null;
+      runFetch(req);
+    }
     return () => {
       alive = false;
-      clearTimeout(t);
       void unlisten.then((off) => off());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, autoMeasure, hasRemote, nonce, forceLive, version]);
+  }, [key, autoMeasure, hasArchive, nonce, forceLive, version]);
 
   const title = (
     <div className="details-title">
@@ -540,7 +569,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
             Cached
           </span>
         )}
-        {!hasRemote && multi && (
+        {!hasArchive && multi && (
           <button
             className="link-button"
             disabled={refreshing}
@@ -556,7 +585,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
     </div>
   );
 
-  if (!hasRemote) {
+  if (!hasArchive) {
     if (!multi) {
       return (
         <>
@@ -728,14 +757,13 @@ function MultiSummary({ paths }: { paths: string[] }) {
     );
   }
 
-  // Fallback for mixed remote / archive selections.
-  if (!remoteItems) return <>{title}<p className="muted">Adding up…</p></>;
-  const dirs = remoteItems.filter((d) => d.kind === "folder");
-  const files = remoteItems.filter((d) => d.kind !== "folder");
+  // Fallback for selections inside archives.
+  if (!archiveItems) return <>{title}<p className="muted">Adding up…</p></>;
+  const dirs = archiveItems.filter((d) => d.kind === "folder");
+  const files = archiveItems.filter((d) => d.kind !== "folder");
   const liveSize = (d: Details) => growing.find((l) => l.path === d.path)?.size ?? d.size;
   const fileBytes = files.reduce((n, d) => n + liveSize(d), 0);
-  const parents = new Set(remoteItems.map((d) => d.parent));
-  const stats = remoteFolders && remoteFolders !== "loading" ? remoteFolders : null;
+  const parents = new Set(archiveItems.map((d) => d.parent));
 
   return (
     <div className="multi-summary">
@@ -745,14 +773,6 @@ function MultiSummary({ paths }: { paths: string[] }) {
         <Row label="Size" value={files.length ? `${formatSize(fileBytes)}${dirs.length ? " in the files" : ""}` : undefined} />
         <Row label="Location" value={parents.size === 1 ? maskAddresses([...parents][0] ?? "") : `${parents.size} folders`} mono />
       </dl>
-      {stats && (
-        <div className="details-section">
-          <dl className="details-list">
-            <Row label="Inside folders" value={`${formatCount(stats.files)} files, ${formatCount(stats.folders)} folders`} />
-            <Row label="Everything" value={formatSize(stats.totalBytes + fileBytes)} />
-          </dl>
-        </div>
-      )}
     </div>
   );
 }
@@ -776,28 +796,6 @@ function memoPut<V>(map: Map<string, V>, key: string, val: V): void {
   }
 }
 
-function isNetworkTarget(target: string | null, drives: Drive[], d?: Details | null): boolean {
-  if (!target) return false;
-  if (target.startsWith("\\\\") || target.startsWith("//")) return true;
-  if (d?.volume?.media === "network") return true;
-  return matchVolume(target, drives)?.media === "network";
-}
-
-function matchVolume(target: string, drives: Drive[]): Drive | null {
-  const tk = dirKey(target);
-  let best: Drive | null = null;
-  let bestLen = -1;
-  for (const d of drives) {
-    const dk = dirKey(d.mount);
-    if (!dk) continue;
-    if ((tk === dk || tk.startsWith(dk.endsWith("/") ? dk : `${dk}/`)) && dk.length > bestLen) {
-      best = d;
-      bestLen = dk.length;
-    }
-  }
-  return best;
-}
-
 /** Synthesize instant frame-0 Details from the in-memory JS listing cache before IPC completes. */
 function seedDetailsFromListing(
   target: string,
@@ -806,9 +804,9 @@ function seedDetailsFromListing(
   showHidden: boolean,
   drives: Drive[],
 ): Details | null {
-  if (isRemote(target) || isArchiveLoc(target)) return null;
+  if (isArchiveLoc(target)) return null;
   const targetKey = dirKey(target);
-  const volume = matchVolume(target, drives);
+  const volume = matchDriveVolume(target, drives);
   if (locKind === "folder" && dirKey(locPath) === targetKey) {
     const currentListing = peekInstantListing(target, showHidden);
     const parent = parentPath(target);
@@ -909,6 +907,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const showHidden = settings?.general.showHidden ?? false;
   const devices = useStore((s) => s.devices);
   const drives = useStore((s) => s.drives);
+  const connectionState = useStore((s) => s.connectionState);
   const os = useStore((s) => s.info?.os);
   const devicesLoaded = useStore((s) => s.devicesLoaded);
   const drivesLoaded = useStore((s) => s.drivesLoaded);
@@ -1039,9 +1038,10 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     };
   }, [statsLoading, target, targetKey]);
 
-  // Handle enabling "Show folder sizes" while already viewing an unmeasured local folder.
+  // Handle enabling "Show folder sizes" or network/remote policy changes while viewing an unmeasured folder.
   useEffect(() => {
-    if (!autoSizes || !target || autoPath !== target || autoKind !== "folder" || isRemote(target) || isArchiveLoc(target) || isNetworkTarget(target, drives, details)) return;
+    if (!target || autoPath !== target || autoKind !== "folder") return;
+    if (!shouldAutoMeasurePath(target, drives, settings, connectionState, details?.volume?.media)) return;
     if (stats !== null || statsInFlightFor.current === targetKey) return;
     let alive = true;
     statsInFlightFor.current = targetKey;
@@ -1060,7 +1060,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     return () => {
       alive = false;
     };
-  }, [autoSizes, target, targetKey, autoPath, autoKind, version, stats]);
+  }, [autoSizes, target, targetKey, autoPath, autoKind, version, stats, drives, settings, connectionState, details?.volume?.media]);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
   const growing = useGrowing(target ? [target] : [], liveOn);
   const live = growing[0];
@@ -1137,15 +1137,14 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         });
     };
 
-    const knownNetwork = isNetworkTarget(target, drives, memoD?.data ?? seed);
+    const canAutoKnown = shouldAutoMeasurePath(target, drives, settings, connectionState, (memoD?.data ?? seed)?.volume?.media);
 
     const t = setTimeout(() => {
       let statsStartedInParallel = false;
       if (
         knownKind === "folder" &&
-        !isRemote(target) &&
         !isArchiveLoc(target) &&
-        (isManual || (!knownNetwork && autoSizes) || !!memoS)
+        (isManual || canAutoKnown || !!memoS)
       ) {
         statsStartedInParallel = true;
         launchStats(target);
@@ -1159,13 +1158,12 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
           setDetailsState({ key: targetKey, data: d });
           setDetailsError(null);
           setMissingTarget(null);
-          const resolvedNetwork = isNetworkTarget(d.path, drives, d);
+          const canAutoResolved = shouldAutoMeasurePath(d.path, drives, settings, connectionState, d.volume?.media);
           if (
             !statsStartedInParallel &&
             d.kind === "folder" &&
-            !isRemote(d.path) &&
             !isArchiveLoc(d.path) &&
-            (isManual || (!resolvedNetwork && autoSizes) || !!memoS)
+            (isManual || canAutoResolved || !!memoS)
           ) {
             launchStats(d.path);
           } else if (!statsStartedInParallel && isManual) {
@@ -1397,7 +1395,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         </div>
       )}
 
-      {isDir && !isRemote(d.path) && !isArchiveLoc(d.path) && (
+      {isDir && !isArchiveLoc(d.path) && (
         <div className="details-section">
           {stats === null ? (
             <button className="secondary" onClick={calcStats}>

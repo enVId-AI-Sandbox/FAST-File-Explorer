@@ -239,6 +239,7 @@ function perfPatch(l: Level): Patch {
     "advanced.perf.bgReadLimitKb": l.bgReadLimitKb ?? 0,
     "advanced.perf.loadRefresh": l.loadRefresh ?? "auto",
     "advanced.files.folderSizes": l.folderSizes,
+    "advanced.files.remoteFolderSizes": l.folderSizes && (l.id.startsWith("m-") || l.threads === 0 || l.threads >= 4),
     "advanced.files.sizeCache": l.sizeCache,
     // Every level that has thumbnails has them for pictures, documents and videos. How much
     // work that is stays down through the level's thread, size and cache limits instead.

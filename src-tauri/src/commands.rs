@@ -140,14 +140,16 @@ pub fn activity_export() -> String {
 
 /// Notes from the interface itself (a click that did nothing, a screen that stayed blank).
 #[tauri::command]
-pub fn activity_note(level: String, area: String, what: String, detail: String) {
+pub fn activity_note(state: State<'_, Shared>, level: String, area: String, what: String, detail: String) {
     use fast_core::activity::Level;
     let level = match level.as_str() {
         "warn" => Level::Warn,
         "error" => Level::Error,
         _ => Level::Info,
     };
-    fast_core::activity::note(level, &area, &what, &detail);
+    state.pools.background_io().spawn(move || {
+        fast_core::activity::note(level, &area, &what, &detail);
+    });
 }
 
 fn now_secs() -> i64 {
@@ -298,11 +300,11 @@ fn schedule_folder_cache_flush(st: &Shared) {
         return;
     }
     let st2 = st.clone();
-    st.pools.background_io().spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let slow_bg = st2.budget.read().background && !advanced_bool(&st2, "perf.bgFullPower", false);
-        std::thread::sleep(std::time::Duration::from_millis(if slow_bg { 2000 } else { 250 }));
+        tokio::time::sleep(std::time::Duration::from_millis(if slow_bg { 2000 } else { 250 })).await;
         ARMED.store(false, Ordering::Release);
-        loop {
+        st2.pools.background_io().spawn(move || loop {
             let (batch, max_bytes) = {
                 let mut fc = st2.listings.lock();
                 if !fc.disk_enabled || fc.disk_dir.is_none() {
@@ -315,7 +317,7 @@ fn schedule_folder_cache_flush(st: &Shared) {
             }
             let _ = fast_core::foldercache::flush_items_to_disk(&st2.paths.folder_cache, &batch, max_bytes);
             st2.mark_cache_write("listings");
-        }
+        });
     });
 }
 
@@ -1849,11 +1851,32 @@ pub async fn multi_selection_stats(
         let now_u64 = now_secs().max(0) as u64;
         let index = st.index.read().clone();
         let mut cached_stats = if !force {
-            let mut cache = st.folder_stats_cache.lock();
-            all_bufs
-                .iter()
-                .filter_map(|p| cache.get_or_load(p, now_u64, LONG_TERM_STATS_TTL_SECS).map(|s| (p.clone(), s)))
-                .collect::<std::collections::HashMap<_, _>>()
+            let (mut hits, misses, disk_dir) = {
+                let cache = st.folder_stats_cache.lock();
+                let mut hits = std::collections::HashMap::new();
+                let mut misses = Vec::new();
+                for p in &all_bufs {
+                    if let Some(s) = cache.get(p, now_u64, LONG_TERM_STATS_TTL_SECS) {
+                        hits.insert(p.clone(), s);
+                    } else {
+                        misses.push(p.clone());
+                    }
+                }
+                (hits, misses, cache.disk_dir_if_enabled())
+            };
+            if let Some(dir) = disk_dir {
+                if !misses.is_empty() {
+                    let loaded = details::load_disk_stats_batch(&dir, &misses, now_u64, LONG_TERM_STATS_TTL_SECS, Some(&cancel));
+                    if !loaded.is_empty() {
+                        let mut cache = st.folder_stats_cache.lock();
+                        for (p, stats, saved_at, mtime_ms) in loaded {
+                            cache.promote_loaded(&p, stats.clone(), saved_at, mtime_ms);
+                            hits.insert(p, stats);
+                        }
+                    }
+                }
+            }
+            hits
         } else {
             std::collections::HashMap::new()
         };
@@ -2595,7 +2618,8 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
         let keep_mem = advanced_bool(&st, "cache.thumbnails", true) && !cache_off(&st, Path::new(&path));
         let variant = thumb_variant(kind, video_percent);
         if keep_mem {
-            if let Some((len, mtime)) = thumbs::file_stamp(Path::new(&path)) {
+            let p_stamp = path.clone();
+            if let Some((len, mtime)) = blocking(move || Ok(thumbs::file_stamp(Path::new(&p_stamp)))).await? {
                 let mem_hit = st.thumb_cache.lock().get(&path, size, variant, len, mtime);
                 if let Some((cpx, arc)) = mem_hit {
                     if cpx == size {
@@ -3033,8 +3057,11 @@ pub async fn network_hint_set(
     metered: Option<bool>,
     hotspot: Option<bool>,
 ) -> CmdResult<()> {
-    fast_core::network::set_client_hints(kind, metered.unwrap_or(false), hotspot.unwrap_or(false));
-    Ok(())
+    blocking(move || {
+        fast_core::network::set_client_hints(kind, metered.unwrap_or(false), hotspot.unwrap_or(false));
+        Ok(())
+    })
+    .await
 }
 
 /// What the app may see on this system, for the permission screens. Only macOS has anything to ask for.
@@ -4328,13 +4355,19 @@ pub(crate) fn invalidate_subtrees(st: &Shared, paths: &[PathBuf]) {
         return;
     }
     let now_u64 = now_secs().max(0) as u64;
+    let mut fc_disk_jobs: Vec<(PathBuf, String)> = Vec::new();
     {
         let mut cache = st.listings.lock();
-        let mut sizes = st.folder_sizes.lock();
-        let mut stats_cache = st.folder_stats_cache.lock();
-        let mut stale = st.stale_index_dirs.lock();
         for p in paths {
-            cache.remove_under(p);
+            if let (_, Some(job)) = cache.remove_under_ram(p) {
+                fc_disk_jobs.push(job);
+            }
+        }
+    }
+    let mut stats_disk_jobs: Vec<(PathBuf, String)> = Vec::new();
+    {
+        let mut stats_cache = st.folder_stats_cache.lock();
+        for p in paths {
             if let Some(old) = stats_cache.get(p, now_u64, LONG_TERM_STATS_TTL_SECS) {
                 let _ = stats_cache.update_ancestors_after_subdir_delta(
                     p,
@@ -4347,12 +4380,37 @@ pub(crate) fn invalidate_subtrees(st: &Shared, paths: &[PathBuf]) {
                     now_u64,
                 );
             }
+            if let Some(job) = stats_cache.remove_under_ram(p) {
+                stats_disk_jobs.push(job);
+            }
+        }
+    }
+    {
+        let mut sizes = st.folder_sizes.lock();
+        for p in paths {
             sizes.remove_subdir_with_rollup(p, now_u64);
-            stats_cache.remove_under(p);
+        }
+    }
+    {
+        let mut stale = st.stale_index_dirs.lock();
+        for p in paths {
             stale.insert(fast_core::foldercache::norm_key(&p.to_string_lossy()));
         }
     }
-    flush_size_and_stats_disk(st);
+    let st_bg = st.clone();
+    st.pools.background_io().spawn(move || {
+        if let Some((fc_dir, _)) = fc_disk_jobs.first() {
+            let fc_dir = fc_dir.clone();
+            let rules: Vec<String> = fc_disk_jobs.into_iter().map(|(_, r)| r).collect();
+            fast_core::foldercache::prune_disk_under(&fc_dir, &rules);
+        }
+        if let Some((stats_dir, _)) = stats_disk_jobs.first() {
+            let stats_dir = stats_dir.clone();
+            let rules: Vec<String> = stats_disk_jobs.into_iter().map(|(_, r)| r).collect();
+            details::prune_disk_stats_under(&stats_dir, &rules);
+        }
+        flush_size_and_stats_disk(&st_bg);
+    });
 }
 
 pub(crate) fn fs_changed(app: &AppHandle, st: &Shared, dirs: Vec<PathBuf>) {
@@ -4956,19 +5014,18 @@ pub fn apply_transfer_limits(st: &Shared) {
     );
 }
 
-/// Ask an administrator helper to stop (it cannot be signalled directly).
-fn cancel_elevated(st: &Shared, id: u64) -> Option<CmdResult<()>> {
-    let file = st.elevated.lock().get(&id).cloned()?;
-    Some(std::fs::write(file, b"").map_err(err))
+/// Ask an administrator helper to stop (it cannot be signalled directly) without blocking the UI thread.
+fn elevated_cancel_file(st: &Shared, id: u64) -> Option<PathBuf> {
+    st.elevated.lock().get(&id).cloned()
 }
 
 #[tauri::command]
-pub fn transfer_control(state: State<'_, Shared>, id: u64, action: String) -> CmdResult<()> {
-    if let Some(r) = cancel_elevated(&state, id) {
-        return match action.as_str() {
-            "cancel" => r,
-            _ => Err("Pause is not available while running as administrator; you can cancel it.".into()),
-        };
+pub async fn transfer_control(state: State<'_, Shared>, id: u64, action: String) -> CmdResult<()> {
+    if let Some(file) = elevated_cancel_file(&state, id) {
+        if action.as_str() != "cancel" {
+            return Err("Pause is not available while running as administrator; you can cancel it.".into());
+        }
+        return blocking(move || std::fs::write(file, b"").map_err(err)).await;
     }
     let transfers = state.transfers.lock();
     let h = transfers.get(&id).ok_or("transfer not found")?;
@@ -5014,9 +5071,9 @@ pub fn transfer_resolve(state: State<'_, Shared>, id: u64, answer: String, all: 
 /// lets go of the job at once; whatever it is stuck in is abandoned and ends
 /// whenever the drive finally answers (or when the app closes).
 #[tauri::command]
-pub fn transfer_force_stop(state: State<'_, Shared>, id: u64) -> CmdResult<()> {
-    if let Some(r) = cancel_elevated(&state, id) {
-        return r;
+pub async fn transfer_force_stop(state: State<'_, Shared>, id: u64) -> CmdResult<()> {
+    if let Some(file) = elevated_cancel_file(&state, id) {
+        return blocking(move || std::fs::write(file, b"").map_err(err)).await;
     }
     if let Some(h) = state.transfers.lock().remove(&id) {
         h.abandon();
@@ -5159,12 +5216,12 @@ pub async fn delete_start(
 }
 
 #[tauri::command]
-pub fn delete_control(state: State<'_, Shared>, id: u64, action: String) -> CmdResult<()> {
+pub async fn delete_control(state: State<'_, Shared>, id: u64, action: String) -> CmdResult<()> {
     if action != "cancel" {
         return Err(format!("unknown action {action}"));
     }
-    if let Some(r) = cancel_elevated(&state, id) {
-        return r;
+    if let Some(file) = elevated_cancel_file(&state, id) {
+        return blocking(move || std::fs::write(file, b"").map_err(err)).await;
     }
     match state.deletes.lock().get(&id) {
         Some(flag) => {
@@ -6394,9 +6451,16 @@ pub async fn delete_guard_check(state: State<'_, Shared>, secret: String) -> Cmd
 
 #[tauri::command]
 pub async fn locks_relock(state: State<'_, Shared>) -> CmdResult<LocksState> {
-    state.locks.write().relock_all();
-    state.listings.lock().clear();
-    Ok(locks_state(&state))
+    let st = state.inner().clone();
+    blocking(move || {
+        st.locks.write().relock_all();
+        let disk_dir = st.listings.lock().clear_ram_and_take_disk_dir();
+        if let Some(dir) = disk_dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Ok(locks_state(&st))
+    })
+    .await
 }
 
 // ---------------------------------------------------------------------------

@@ -5774,9 +5774,9 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
         }
         *st.budget.write() = budget.clone();
         let _ = app.emit("budget-changed", budget.clone());
-        crate::webview_perf::set_memory_target(app, budget.intensity < 85 || attention == resources::Attention::Away);
+        crate::webview_perf::set_memory_target(app, attention == resources::Attention::Away);
         if attention == resources::Attention::Active {
-            crate::webview_perf::set_window_suspended(app, "main", false);
+            crate::webview_perf::wake_if_unloaded(app, "main");
         }
         if entering && attention == resources::Attention::Away {
             // Out of sight: flush pending Tier 2 writes, then trim RAM according to the active performance tier.
@@ -5806,7 +5806,6 @@ pub fn attention_changed_debounced(app: &AppHandle) {
     use tauri::Manager;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let app2 = app.clone();
     let st = app.state::<Shared>().inner().clone();
     if st.in_tray.load(Ordering::Relaxed) {
         return;
@@ -5815,10 +5814,11 @@ pub fn attention_changed_debounced(app: &AppHandle) {
     if ARMED.swap(true, Ordering::AcqRel) {
         return;
     }
-    st.pools.background_io().spawn(move || {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
         loop {
             let start_seq = SEQ.load(Ordering::Relaxed);
-            std::thread::sleep(std::time::Duration::from_millis(80));
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             if SEQ.load(Ordering::Relaxed) == start_seq {
                 ARMED.store(false, Ordering::Release);
                 if SEQ.load(Ordering::Relaxed) != start_seq {
@@ -5830,7 +5830,9 @@ pub fn attention_changed_debounced(app: &AppHandle) {
                 break;
             }
         }
-        attention_changed(&app2);
+        st.pools.background_io().spawn(move || {
+            attention_changed(&app2);
+        });
     });
 }
 
@@ -5853,16 +5855,18 @@ pub fn attention_changed(app: &AppHandle) {
             return;
         }
         let app2 = app.clone();
-        st.pools.background_io().spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(5));
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             BEHIND_ARMED.store(false, Ordering::Release);
             let st = app2.state::<Shared>().inner().clone();
-            if let Some(w) = app2.get_webview_window("main") {
-                let away = w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true);
-                let level = if away { 2 } else if w.is_focused().unwrap_or(true) { 0 } else { 1 };
-                st.attention.store(level, Ordering::Relaxed);
-                apply_budget(&app2, &st);
-            }
+            st.pools.background_io().spawn(move || {
+                if let Some(w) = app2.get_webview_window("main") {
+                    let away = w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true);
+                    let level = if away { 2 } else if w.is_focused().unwrap_or(true) { 0 } else { 1 };
+                    st.attention.store(level, Ordering::Relaxed);
+                    apply_budget(&app2, &st);
+                }
+            });
         });
         return;
     }
@@ -6841,7 +6845,9 @@ pub async fn webview_memory_hint(
 ) -> CmdResult<()> {
     crate::webview_perf::set_memory_target(&app, low_memory);
     if !suspend {
-        crate::webview_perf::set_window_suspended(&app, "main", false);
+        crate::webview_perf::wake_if_unloaded(&app, "main");
+    } else {
+        crate::webview_perf::set_window_suspended(&app, "main", true);
     }
     let st = state.inner().clone();
     match trim_backend.as_str() {
@@ -8251,14 +8257,7 @@ pub async fn import_settings(app: AppHandle, state: State<'_, Shared>, json: Str
 fn with_perf_args<'a>(
     builder: tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
 ) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
-    #[cfg(target_os = "windows")]
-    {
-        builder.additional_browser_args(crate::webview_perf::BROWSER_ARGS)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        builder
-    }
+    builder
 }
 
 /// Open another window showing `location` in its only tab, near the given

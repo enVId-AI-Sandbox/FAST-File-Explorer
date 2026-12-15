@@ -21,8 +21,7 @@
         "dragDropEnabled": true,
         "decorations": false,
         "visible": false,
-        "backgroundColor": "#1c1c1c",
-        "additionalBrowserArgs": "--disable-background-networking --disable-component-update --disable-features=msEdgeMouseGestureDefaultEnabled,Translate,OptimizationHints"
+        "backgroundColor": "#1c1c1c"
       }
     ],
     "security": {

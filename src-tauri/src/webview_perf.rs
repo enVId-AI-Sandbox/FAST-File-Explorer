@@ -4,11 +4,8 @@ use tauri::AppHandle;
 #[cfg(target_os = "windows")]
 use tauri::Manager;
 
-/// Browser flags passed to WebView2 windows on Windows to reduce background overhead.
-#[cfg(target_os = "windows")]
-pub const BROWSER_ARGS: &str = "--disable-background-networking --disable-component-update --disable-features=msEdgeMouseGestureDefaultEnabled,Translate,OptimizationHints";
-
 static BACKGROUND_UNLOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_MEMORY_LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Disable built-in Edge/Chromium browser shortcut popups (F3 find bar, F7 caret browsing, Ctrl+P/S/U, F12, etc.).
 pub fn disable_browser_accelerators(win: &tauri::WebviewWindow) {
@@ -33,8 +30,8 @@ pub fn disable_browser_accelerators(win: &tauri::WebviewWindow) {
 
 /// Hint the embedded webview to lower or restore its working-set / GPU / V8 memory target.
 pub fn set_memory_target(app: &AppHandle, low: bool) {
-    if low {
-        BACKGROUND_UNLOADED.store(true, std::sync::atomic::Ordering::Release);
+    if LAST_MEMORY_LOW.swap(low, std::sync::atomic::Ordering::AcqRel) == low {
+        return;
     }
     #[cfg(target_os = "windows")]
     {

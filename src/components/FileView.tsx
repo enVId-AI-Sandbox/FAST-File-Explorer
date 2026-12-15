@@ -752,7 +752,7 @@ export function FileView({ path }: { path: string }) {
   useEffect(() => {
     const sync = () =>
       setSelection(continuousSelect ? getAllSelectedPaths(joinPath) : [...selected].map((n) => joinPath(path, n)));
-    if (bandActiveRef.current || selected.size > 64) {
+    if (!bandActiveRef.current && selected.size > 2_000) {
       startTransition(sync);
     } else {
       sync();

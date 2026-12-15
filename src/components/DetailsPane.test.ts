@@ -4,6 +4,9 @@ import type { FileEntry, Listing } from "../api";
 import { useStore } from "../store";
 import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../test/uiTestHarness";
 import { putInstantListing, trimInstantListingCache } from "../util/instantListingCache";
+import { clearSessionSizes, rememberSessionFolderSize } from "../util/sessionFolderSizes";
+import detailsPaneSrc from "./DetailsPane.tsx?raw";
+import fileViewSrc from "./FileView.tsx?raw";
 import {
   DetailsPane,
   formatReadingFolderPill,
@@ -67,6 +70,7 @@ describe("DetailsPane & InspectorPeek UI Elements, Categories, Reading Pill & Su
     putInstantListing(listing, false);
   });
   afterEach(() => {
+    clearSessionSizes();
     trimInstantListingCache(0);
     teardownUiTestEnv();
   });
@@ -178,5 +182,65 @@ describe("DetailsPane & InspectorPeek UI Elements, Categories, Reading Pill & Su
     expect(doneMerged.complete).toBe(true);
     expect(doneMerged.totalBytes).toBe(phase1.totalBytes + 512);
     expect(doneMerged.files).toBe(85_628);
+  });
+
+  it("updates metrics, Size distribution (>250 items), session folder sizes, and remote/mobile selections in real time on frame 0", () => {
+    const bulkDir = "F:\\Downloads";
+    const bulkEntries: FileEntry[] = Array.from({ length: 350 }, (_, i) => ({
+      name: i === 0 ? "ISO_Images" : `pkg_${i}.${i % 3 === 0 ? "zip" : i % 3 === 1 ? "pdf" : "mp4"}`,
+      isDir: i === 0,
+      isSymlink: false,
+      isHidden: false,
+      size: i === 0 ? 0 : (i + 1) * 1024,
+      modified: 1_700_000_000_000 + i * 1000,
+      created: 1_700_000_000_000,
+    }));
+    putInstantListing({ path: bulkDir, parent: "F:\\", cached: true, entries: bulkEntries }, false);
+    rememberSessionFolderSize({ dir: bulkDir, name: "ISO_Images", bytes: 500_000, files: 4, complete: true, cached: false });
+
+    const paths312 = bulkEntries.slice(0, 312).map((e) => `${bulkDir}\\${e.name}`);
+    const multi312 = seedMultiSummary(paths312, false)!;
+    expect(multi312).not.toBeNull();
+    expect(multi312.totalItems).toBe(312);
+    expect(multi312.foldersMeasured).toBe(1);
+    expect(multi312.folderBytes).toBe(500_000);
+    expect(multi312.medianSize).not.toBeNull(); // Median stays live past 250 files
+    expect(multi312.categories.length).toBeGreaterThanOrEqual(3);
+    expect(multi312.byType.length).toBeGreaterThanOrEqual(3);
+
+    const TypedDetailsPane = DetailsPane as ComponentType<{ paths?: string[]; embedded?: boolean }>;
+    const html312 = assertUiRender(
+      "DetailsPane/multi-312-realtime",
+      () => createElement(TypedDetailsPane, { paths: paths312 }),
+      { mustContain: ["312 items selected", "Size distribution", "Median file", "Space by category", "Space by type"] },
+    );
+    expect(html312).toContain("3 extensions");
+
+    // Remote server & mobile device selections also render frame-0 metrics & Space breakdowns without "Adding up…".
+    const mtpDir = "mtp://Pixel 9/DCIM";
+    putInstantListing(
+      {
+        path: mtpDir,
+        parent: "mtp://Pixel 9",
+        cached: true,
+        entries: [
+          { name: "Camera", isDir: true, isSymlink: false, isHidden: false, size: 0, modified: null, created: null },
+          { name: "shot_1.jpg", isDir: false, isSymlink: false, isHidden: false, size: 4_200_000, modified: null, created: null },
+          { name: "clip_1.mp4", isDir: false, isSymlink: false, isHidden: false, size: 18_500_000, modified: null, created: null },
+        ],
+      },
+      false,
+    );
+    rememberSessionFolderSize({ dir: mtpDir, name: "Camera", bytes: 25_000_000, files: 12, complete: true, cached: false });
+    const mtpHtml = assertUiRender(
+      "DetailsPane/mobile-realtime",
+      () => createElement(TypedDetailsPane, { paths: [`${mtpDir}/Camera`, `${mtpDir}/shot_1.jpg`, `${mtpDir}/clip_1.mp4`] }),
+      { mustContain: ["3 items selected", "Size distribution", "Space by category", "Space by type"] },
+    );
+    expect(mtpHtml).not.toContain("Adding up");
+
+    // Lock down regression guards against freezing selection during drag or skipping remote folder sizes.
+    expect(fileViewSrc).toContain("if (!bandActiveRef.current && selected.size > 2_000)");
+    expect(detailsPaneSrc).not.toContain("if (!hasRemote && multiState.data) return multiState.data");
   });
 });

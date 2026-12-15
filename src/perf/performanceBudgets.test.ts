@@ -18,6 +18,7 @@ import {
   trimInstantListingCache,
 } from "../util/instantListingCache";
 import { capFolderSizeRequestNames, createStreamAccumulator, pushStreamEntries } from "../components/FileView";
+import { clearSessionSizes, rememberSessionFolderSize } from "../util/sessionFolderSizes";
 import { joinPath } from "../util/path";
 import { layoutNested, layoutTree } from "../util/treemap";
 import { reconcileListing } from "../util/reconcileListing";
@@ -401,6 +402,43 @@ describe("CI-enforced algorithmic latency ceilings", () => {
       expect(result.filtered).toBe(result.filtered);
       expect(result.summary.extensions.length).toBeGreaterThan(0);
     } finally {
+      clearInstantListingCache();
+    }
+  });
+
+  it("recomputes growing 500-item marquee drag stats, distributions, and category charts across 40 consecutive frames inside 40ms", () => {
+    const dir = "S:\\FastShare\\DragSet";
+    const items: FileEntry[] = Array.from({ length: 500 }, (_, i) => ({
+      name: i % 50 === 0 ? `dir_${i}` : `item_${i}.${i % 4 === 0 ? "mp4" : i % 4 === 1 ? "png" : i % 4 === 2 ? "pdf" : "zip"}`,
+      isDir: i % 50 === 0,
+      isSymlink: false,
+      isHidden: false,
+      size: i % 50 === 0 ? 0 : (i + 1) * 4096,
+      modified: 1_700_000_000_000 + i * 500,
+      created: 1_700_000_000_000,
+    }));
+    putInstantListing({ path: dir, parent: "S:\\FastShare", cached: true, entries: items }, false);
+    for (let i = 0; i < 500; i += 50) {
+      rememberSessionFolderSize({ dir, name: `dir_${i}`, bytes: 65_536, files: 3, complete: true, cached: false });
+    }
+    const allPaths = items.map((it) => `${dir}\\${it.name}`);
+
+    try {
+      assertPerformanceTarget("ci.marquee_40_frames_500_items", 40, () => {
+        let prevBytes = -1;
+        for (let frame = 1; frame <= 40; frame++) {
+          const end = Math.min(allPaths.length, frame * 12);
+          const stats = seedMultiSummary(allPaths.slice(0, end), false)!;
+          expect(stats.totalItems).toBe(end);
+          expect(stats.totalBytes).toBeGreaterThan(prevBytes);
+          expect(stats.medianSize).not.toBeNull();
+          expect(stats.categories.length).toBeGreaterThan(0);
+          expect(stats.byType.length).toBeGreaterThan(0);
+          prevBytes = stats.totalBytes;
+        }
+      });
+    } finally {
+      clearSessionSizes();
       clearInstantListingCache();
     }
   });

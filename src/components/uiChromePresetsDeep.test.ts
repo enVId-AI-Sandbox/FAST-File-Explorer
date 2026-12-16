@@ -231,4 +231,13 @@ describe("Exhaustive UI Presets, Chrome Orientations & Layout Variants", () => {
     );
     assertUiRender("CaptionStrip/standalone", () => createElement(CaptionStrip), { allowEmpty: true });
   });
+
+  it("ensures top search bar uses flexible width and never crunches across themes", () => {
+    const { readFileSync } = require("node:fs");
+    const appCss = readFileSync("src/styles/app.css", "utf8");
+    const shellCss = readFileSync("src/styles/shell.css", "utf8");
+    expect(appCss).toContain("flex: 0.45 1 280px; width: auto; min-width: 220px;");
+    expect(shellCss).toContain(".toolbar:not(:has(.address-bar)) .search-box { flex: 1 1 calc(300px * var(--bar-scale, 1));");
+    expect(shellCss).not.toContain('.toolbar:not([data-parts="address"]) .search-box { width: 190px;');
+  });
 });

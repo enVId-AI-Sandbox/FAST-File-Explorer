@@ -897,8 +897,8 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
  * Window arrangements. The same parts, rearranged like another system's
  * file manager: data-chrome on the page is "windows", "macos" or "linux".
  * ====================================================================== */
-.toolbar .header-title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 38%; }
-.toolbar .header-drag { flex: 1; min-width: 12px; align-self: stretch; }
+.toolbar .header-title { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 36%; }
+.toolbar .header-drag { flex: 0.35 1 16px; min-width: 12px; align-self: stretch; }
 .toolbar .header-actions { display: flex; align-items: center; flex: none; }
 .toolbar .header-actions .command-bar { width: auto; min-height: 0; padding: 0; gap: 2px; flex-wrap: nowrap; background: none; border: 0; box-shadow: none; }
 .toolbar .header-actions .cmd { height: 30px; min-width: 32px; padding: 0 7px; justify-content: center; }
@@ -914,8 +914,8 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-title { font-size: 15px; margin-left: 6px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-actions { padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-actions .cmd { height: 26px; min-width: 30px; border-radius: 6px; }
-:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) .search-box { width: 190px; height: 28px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); border-color: transparent; transition: width 0.15s; }
-:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) .search-box:focus-within { width: 280px; border-color: var(--accent); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) .search-box { flex: 1 1 280px; width: auto; min-width: 220px; max-width: 500px; height: 30px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); border-color: transparent; transition: flex-grow 0.15s, border-color 0.15s, max-width 0.15s; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) .search-box:focus-within { max-width: 560px; flex-grow: 1.25; border-color: var(--accent); }
 /* The path along the bottom */
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar[data-parts="address"] { min-height: 28px; padding: 0 12px; border-top: 1px solid var(--border); background: var(--surface); }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar[data-parts="address"] .address-bar { height: 24px; background: transparent; border-color: transparent; padding: 0; }
@@ -1191,7 +1191,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="windows10"] .toolbar button { height: 26px; min-width: 26px; padding: 0 6px; }
 :root[data-chrome="windows10"] .toolbar .address-bar,
 :root[data-chrome="windows10"] .toolbar .search-box { height: 26px; border-color: var(--border-strong); background: var(--bg); }
-:root[data-chrome="windows10"] .toolbar .search-box { width: 220px; }
+:root[data-chrome="windows10"] .toolbar .search-box { flex: 0.45 1 260px; width: auto; min-width: 210px; max-width: 440px; }
 :root[data-chrome="windows10"] .toolbar .crumb { height: 22px; font-size: 12.5px; }
 :root[data-chrome="windows10"] .status-bar { height: 22px; font-size: 11.5px; background: var(--surface); }
 
@@ -1225,11 +1225,11 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="linux"] .toolbar { min-height: 50px; padding: 0 8px 0 10px; gap: 8px; background: var(--surface); border-bottom: 1px solid var(--border); }
 :root[data-chrome="linux"] .toolbar .nav-buttons { gap: 0; padding: 2px; border-radius: 9px; background: var(--surface-hover); }
 :root[data-chrome="linux"] .toolbar .nav-buttons button { height: 28px; min-width: 32px; border-radius: 7px; }
-:root[data-chrome="linux"] .toolbar .address-bar { flex: 100 1 200px; max-width: 640px; height: 34px; padding: 0 4px; border: 0; border-radius: 9px; background: var(--surface-hover); }
+:root[data-chrome="linux"] .toolbar .address-bar { flex: 1 1 220px; max-width: 680px; height: 34px; padding: 0 4px; border: 0; border-radius: 9px; background: var(--surface-hover); }
 :root[data-chrome="linux"] .toolbar .address-bar:focus-within { box-shadow: 0 0 0 2px var(--accent); background: var(--bg); }
 :root[data-chrome="linux"] .toolbar .crumb { height: 28px; border-radius: 6px; padding: 0 9px; }
 :root[data-chrome="linux"] .toolbar .crumb:hover { background: var(--surface-active); }
-:root[data-chrome="linux"] .toolbar .search-box { width: 180px; height: 34px; border: 0; border-radius: 9px; background: var(--surface-hover); }
+:root[data-chrome="linux"] .toolbar .search-box { flex: 0.65 1 260px; width: auto; min-width: 210px; max-width: 460px; height: 34px; border: 0; border-radius: 9px; background: var(--surface-hover); }
 :root[data-chrome="linux"] .toolbar .search-box:focus-within { box-shadow: 0 0 0 2px var(--accent); }
 :root[data-chrome="linux"] .toolbar .header-actions .cmd { height: 34px; min-width: 36px; border-radius: 9px; }
 :root[data-chrome="linux"] .toolbar .header-drag { min-width: 8px; flex: 1; }
@@ -1936,8 +1936,9 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 :root[data-chrome="windows10"] .toolbar .search-box {
   height: max(calc(26px * var(--bar-scale, 1)), calc((var(--ui-icon-size, 16px) + 6px) * var(--bar-scale, 1)));
 }
-.toolbar .search-box { width: calc(240px * var(--bar-scale, 1)); }
-:root[data-chrome="windows10"] .toolbar .search-box { width: calc(220px * var(--bar-scale, 1)); }
+.toolbar .search-box { flex: 0.45 1 calc(280px * var(--bar-scale, 1)); width: auto; min-width: calc(210px * var(--bar-scale, 1)); max-width: calc(480px * var(--bar-scale, 1)); }
+:root[data-chrome="windows10"] .toolbar .search-box { flex-basis: calc(260px * var(--bar-scale, 1)); width: auto; }
+.toolbar:not(:has(.address-bar)) .search-box { flex: 1 1 calc(300px * var(--bar-scale, 1)); max-width: calc(560px * var(--bar-scale, 1)); }
 .toolbar .search-box > .icon {
   width: calc(max(13px, var(--ui-icon-size, 16px) * 0.85) * var(--bar-scale, 1)) !important;
   height: calc(max(13px, var(--ui-icon-size, 16px) * 0.85) * var(--bar-scale, 1)) !important;

@@ -162,7 +162,13 @@ p { margin: 0 0 8px; }
 
 /* ---- Context menu ------------------------------------------------------- */
 .menu-backdrop { position: fixed; inset: 0; z-index: 190; }
-.context-menu { position: fixed; z-index: 200; min-width: 230px; max-height: calc(var(--vh, 100vh) - 8px); overflow-y: auto; padding: 4px; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); contain: layout style; }
+.context-menu { position: fixed; z-index: 200; min-width: 230px; max-width: calc(var(--vw, 100vw) - 20px); max-height: calc(var(--vh, 100vh) - 20px); overflow-y: auto; padding: 4px; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); contain: layout style; }
+.context-menu-cols { display: flex; align-items: flex-start; gap: 6px; }
+.context-menu-col { min-width: 224px; display: flex; flex-direction: column; }
+.context-menu-col + .context-menu-col { border-left: 1px solid var(--border); padding-left: 6px; }
+.menu-backdrop[data-mobile] .context-menu-cols { display: block; }
+.menu-backdrop[data-mobile] .context-menu-col { min-width: 0; }
+.menu-backdrop[data-mobile] .context-menu-col + .context-menu-col { border-left: 0; padding-left: 0; }
 .menu-item { display: flex; justify-content: space-between; align-items: center; gap: 24px; width: 100%; height: 28px; padding: 0 12px; border-radius: var(--radius-small); text-align: left; }
 .menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--surface-active); outline: none; }
 .menu-item[data-danger] { color: var(--danger); }

@@ -45,13 +45,58 @@ export function clampMenuPos(
   winH: number,
   depth = 0,
   anchorLeft?: number,
+  margin = 4,
 ): { x: number; y: number } {
   let nx = x;
-  if (depth > 0 && x + width > winW - 4 && anchorLeft != null) nx = anchorLeft - width + 2;
+  if (depth > 0 && x + width > winW - margin && anchorLeft != null) nx = anchorLeft - width + 2;
   return {
-    x: Math.max(4, Math.min(nx, Math.max(4, winW - width - 4))),
-    y: Math.max(4, Math.min(y, Math.max(4, winH - height - 4))),
+    x: Math.max(margin, Math.min(nx, Math.max(margin, winW - width - margin))),
+    y: Math.max(margin, Math.min(y, Math.max(margin, winH - height - margin))),
   };
+}
+
+/** Decide how many side-by-side columns keep all menu entries visible without scrolling when viewport height is tight. */
+export function chooseMenuColumns(
+  itemCount: number,
+  winW: number,
+  winH: number,
+  depth: number,
+  estimatedRowH = 30,
+  colWidth = 240,
+  margin = 10,
+): number {
+  if (depth > 0 || itemCount <= 12) return 1;
+  const maxAvailH = Math.max(180, winH - margin * 2 - 12);
+  const maxRowsPerCol = Math.max(8, Math.floor(maxAvailH / estimatedRowH));
+  if (itemCount <= maxRowsPerCol) return 1;
+  const needed = Math.min(3, Math.ceil(itemCount / maxRowsPerCol));
+  const maxFitCols = Math.max(1, Math.floor((winW - margin * 2) / colWidth));
+  return Math.max(1, Math.min(needed, maxFitCols));
+}
+
+/** Partition menu items into balanced columns, preferring existing group separators near split points. */
+export function splitMenuColumns(items: MenuItem[], cols: number): MenuItem[][] {
+  if (cols <= 1 || items.length <= 1) return [items];
+  const out: MenuItem[][] = [];
+  const target = Math.ceil(items.length / cols);
+  let start = 0;
+  for (let c = 0; c < cols - 1 && start < items.length; c++) {
+    let cut = Math.min(items.length - (cols - 1 - c), start + target);
+    const searchFrom = Math.max(start + 4, cut - 3);
+    const searchTo = Math.min(items.length - (cols - 1 - c), cut + 3);
+    for (let i = cut; i <= searchTo; i++) {
+      if (items[i]?.separatorBefore) { cut = i; break; }
+    }
+    if (!items[cut]?.separatorBefore) {
+      for (let i = cut - 1; i >= searchFrom; i--) {
+        if (items[i]?.separatorBefore) { cut = i; break; }
+      }
+    }
+    out.push(items.slice(start, cut));
+    start = cut;
+  }
+  if (start < items.length) out.push(items.slice(start));
+  return out.filter((col) => col.length > 0);
 }
 
 let globalMenu: MenuState | null = null;
@@ -118,27 +163,50 @@ function Panel({
   const [open, setOpen] = useState<{ id: string; top: number; right: number; left: number } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  // Position directly in the DOM before paint (avoids a second synchronous React render) and focus once on open.
+  const [winSize, setWinSize] = useState(() =>
+    typeof window !== "undefined" ? { w: window.innerWidth, h: window.innerHeight } : { w: 1280, h: 800 },
+  );
+
+  // Position directly in the DOM before paint (avoids a second synchronous React render) and re-clamp on resize/async updates.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const { width, height } = el.getBoundingClientRect();
-    const z = getAppZoom();
-    const clamped = clampMenuPos(x, y, width, height, window.innerWidth, window.innerHeight, depth, anchorLeft);
-    el.style.left = `${toZoomCss(clamped.x, z)}px`;
-    el.style.top = `${toZoomCss(clamped.y, z)}px`;
-    if (depth > 0 && clamped.x < x - 2) el.setAttribute("data-flip", "left");
-    else el.removeAttribute("data-flip");
+    const position = () => {
+      const z = getAppZoom();
+      const availCssH = Math.max(180, (window.innerHeight - 20) / z);
+      el.style.maxHeight = `${Math.floor(availCssH)}px`;
+      const { width, height } = el.getBoundingClientRect();
+      const clamped = clampMenuPos(x, y, width, height, window.innerWidth, window.innerHeight, depth, anchorLeft, 10);
+      el.style.left = `${toZoomCss(clamped.x, z)}px`;
+      el.style.top = `${toZoomCss(clamped.y, z)}px`;
+      if (depth > 0 && clamped.x < x - 2) el.setAttribute("data-flip", "left");
+      else el.removeAttribute("data-flip");
+    };
+    position();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(position) : null;
+    ro?.observe(el);
+    window.addEventListener("resize", position);
     if (depth === 0 && !focusedOnce.current) {
       focusedOnce.current = true;
       el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
     }
-  }, [x, y, depth, anchorLeft, items.length]);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", position);
+    };
+  }, [x, y, depth, anchorLeft, items]);
 
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => {
+    const onResize = () => setWinSize({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => {
+      clearTimeout(timer.current);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    const buttons = [...(ref.current?.querySelectorAll<HTMLButtonElement>(":scope > div > button:not(:disabled)") ?? [])];
+    const buttons = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button.menu-item:not(:disabled)") ?? [])];
     const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === "ArrowDown") buttons[(i + 1) % buttons.length]?.focus();
     else if (e.key === "ArrowUp") buttons[(i - 1 + buttons.length) % buttons.length]?.focus();
@@ -161,56 +229,79 @@ function Panel({
 
   const active = open && items.find((i) => i.id === open.id && i.children);
   const z = getAppZoom();
+  const cols = chooseMenuColumns(items.length, winSize.w / z, winSize.h / z, depth);
+  const columns = splitMenuColumns(items, cols);
+  const estHeight = Math.min(Math.ceil(items.length / cols) * 30 + 12, winSize.h - 20);
   const initPos =
     typeof window !== "undefined"
-      ? clampMenuPos(x, y, 240, Math.min(items.length * 30 + 8, window.innerHeight - 8), window.innerWidth, window.innerHeight, depth, anchorLeft)
+      ? clampMenuPos(x, y, 240 * cols, estHeight, window.innerWidth, window.innerHeight, depth, anchorLeft, 10)
       : { x, y };
+  const renderEntry = (item: MenuItem, idxInCol: number) => (
+    <div key={item.id} role="none">
+      {item.separatorBefore && idxInCol > 0 && <div className="menu-separator" role="separator" />}
+      <button
+        role="menuitem"
+        className="menu-item"
+        data-menu-id={item.id}
+        data-danger={item.danger || undefined}
+        data-open={open?.id === item.id || undefined}
+        aria-haspopup={item.children ? "menu" : undefined}
+        disabled={item.disabled}
+        onMouseEnter={(e) => {
+          if (item.children && !item.disabled) openChild(item, e.currentTarget, 140);
+          else {
+            clearTimeout(timer.current);
+            setOpen(null);
+          }
+        }}
+        onMouseOver={(e) => item.children && e.target === e.currentTarget && openChild(item, e.currentTarget, 0)}
+        onClick={(e) => {
+          if (item.children) return openChild(item, e.currentTarget, 0);
+          (closeAll ?? onClose)();
+          item.run?.();
+        }}
+      >
+        <span className="menu-icon">
+          {item.iconUrl ? (
+            <img src={item.iconUrl} width={16} height={16} alt="" draggable={false} />
+          ) : item.icon ? (
+            <Icon name={item.icon} size={15} />
+          ) : typeof item.checked === "boolean" ? (
+            <span className="menu-check-box" data-on={item.checked || undefined} aria-hidden="true" />
+          ) : null}
+        </span>
+        <span className="menu-label">
+          {item.label}
+          {item.hint && <span className="menu-hint">{item.hint}</span>}
+        </span>
+        {item.shortcut && <kbd>{item.shortcut}</kbd>}
+        {item.children && <Icon name="chevron" size={10} />}
+      </button>
+    </div>
+  );
   return (
     <>
-      <div ref={ref} className="context-menu" role="menu" data-depth={depth} data-submenu={depth > 0 ? "1" : undefined} style={{ left: toZoomCss(initPos.x, z), top: toZoomCss(initPos.y, z) }} onKeyDown={onKeyDown}>
-        {items.map((item) => (
-          <div key={item.id} role="none">
-            {item.separatorBefore && <div className="menu-separator" role="separator" />}
-            <button
-              role="menuitem"
-              className="menu-item"
-              data-menu-id={item.id}
-              data-danger={item.danger || undefined}
-              data-open={open?.id === item.id || undefined}
-              aria-haspopup={item.children ? "menu" : undefined}
-              disabled={item.disabled}
-              onMouseEnter={(e) => {
-                if (item.children && !item.disabled) openChild(item, e.currentTarget, 140);
-                else {
-                  clearTimeout(timer.current);
-                  setOpen(null);
-                }
-              }}
-              onMouseOver={(e) => item.children && e.target === e.currentTarget && openChild(item, e.currentTarget, 0)}
-              onClick={(e) => {
-                if (item.children) return openChild(item, e.currentTarget, 0);
-                (closeAll ?? onClose)();
-                item.run?.();
-              }}
-            >
-              <span className="menu-icon">
-                {item.iconUrl ? (
-                  <img src={item.iconUrl} width={16} height={16} alt="" draggable={false} />
-                ) : item.icon ? (
-                  <Icon name={item.icon} size={15} />
-                ) : typeof item.checked === "boolean" ? (
-                  <span className="menu-check-box" data-on={item.checked || undefined} aria-hidden="true" />
-                ) : null}
-              </span>
-              <span className="menu-label">
-                {item.label}
-                {item.hint && <span className="menu-hint">{item.hint}</span>}
-              </span>
-              {item.shortcut && <kbd>{item.shortcut}</kbd>}
-              {item.children && <Icon name="chevron" size={10} />}
-            </button>
+      <div
+        ref={ref}
+        className="context-menu"
+        role="menu"
+        data-depth={depth}
+        data-cols={columns.length > 1 ? columns.length : undefined}
+        data-submenu={depth > 0 ? "1" : undefined}
+        style={{ left: toZoomCss(initPos.x, z), top: toZoomCss(initPos.y, z) }}
+        onKeyDown={onKeyDown}
+      >
+        {columns.length > 1 ? (
+          <div className="context-menu-cols">
+            {columns.map((col, ci) => (
+              <div key={ci} className="context-menu-col">
+                {col.map((it, idx) => renderEntry(it, idx))}
+              </div>
+            ))}
           </div>
-        ))}
+        ) : (
+          columns[0]?.map((it, idx) => renderEntry(it, idx))
+        )}
       </div>
       {active && active.children && (
         <Panel key={open.id} items={active.children} x={open.right - 2} y={open.top} depth={depth + 1} onClose={() => setOpen(null)} closeAll={closeAll ?? onClose} anchorLeft={open.left} />

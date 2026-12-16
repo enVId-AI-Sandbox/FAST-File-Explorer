@@ -11,10 +11,11 @@ struct Slot {
     pool: Option<Arc<ThreadPool>>,
 }
 
-/// Separate thread pools for interactive I/O, folder measurement, live telemetry metrics,
-/// background indexing/usage/cache flushes, visible viewport thumbnails, and background/slow thumbnails.
+/// Separate thread pools for interactive I/O, secondary UI element readers, folder measurement,
+/// live telemetry metrics, background indexing/usage/cache flushes, visible viewport thumbnails, and slow thumbnails.
 pub struct WorkerPools {
     active_io: RwLock<Slot>,
+    ui_readers: RwLock<Slot>,
     stats: RwLock<Slot>,
     metrics: RwLock<Slot>,
     background_io: RwLock<Slot>,
@@ -22,13 +23,14 @@ pub struct WorkerPools {
     thumb_bg: RwLock<Slot>,
 }
 
-fn target_counts(budget: &Budget) -> (usize, usize, usize, usize, usize) {
+fn target_counts(budget: &Budget) -> (usize, usize, usize, usize, usize, usize) {
     let active = if budget.background { 1 } else { budget.io_threads.max(1) };
+    let ui_readers = if budget.background { 1 } else { (budget.io_threads / 2).clamp(2, 4) };
     let stats = if budget.background { 1 } else { budget.io_threads.clamp(3, 8) };
     let bg = budget.index_threads.max(1);
     let tf = if budget.thumbnails { budget.thumb_threads.max(1) } else { 0 };
     let tb = if budget.thumbnails { budget.slow_thumb_threads.max(1) } else { 0 };
-    (active, stats, bg, tf, tb)
+    (active, ui_readers, stats, bg, tf, tb)
 }
 
 fn build_pool(prefix: &'static str, threads: usize) -> Arc<ThreadPool> {
@@ -55,9 +57,10 @@ fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize) {
 
 impl WorkerPools {
     pub fn new(budget: &Budget) -> Self {
-        let (active, stats, bg, tf, tb) = target_counts(budget);
+        let (active, ui_readers, stats, bg, tf, tb) = target_counts(budget);
         Self {
             active_io: RwLock::new(Slot { threads: active, pool: Some(build_pool("fast-active-io", active)) }),
+            ui_readers: RwLock::new(Slot { threads: ui_readers, pool: Some(build_pool("fast-ui-read", ui_readers)) }),
             stats: RwLock::new(Slot { threads: stats, pool: Some(build_pool("fast-stats", stats)) }),
             metrics: RwLock::new(Slot { threads: 2, pool: Some(build_pool("fast-metrics", 2)) }),
             background_io: RwLock::new(Slot { threads: bg, pool: Some(build_pool("fast-bg-io", bg)) }),
@@ -69,17 +72,28 @@ impl WorkerPools {
     /// Update pool sizes when the resource budget changes. Pools whose size
     /// did not change are left untouched.
     pub fn resize(&self, budget: &Budget) {
-        let (active, stats, bg, tf, tb) = target_counts(budget);
+        let (active, ui_readers, stats, bg, tf, tb) = target_counts(budget);
         update_slot(&self.active_io, "fast-active-io", active);
+        update_slot(&self.ui_readers, "fast-ui-read", ui_readers);
         update_slot(&self.stats, "fast-stats", stats);
         update_slot(&self.background_io, "fast-bg-io", bg);
         update_slot(&self.thumb_fast, "fast-thumb-fast", tf);
         update_slot(&self.thumb_bg, "fast-thumb-bg", tb);
     }
 
-    /// Active folder listing, columns, and interactive search queries.
+    /// Active folder navigation, interactive selection details, and direct user actions.
     pub fn active_io(&self) -> Arc<ThreadPool> {
         self.active_io.read().pool.as_ref().expect("active_io pool").clone()
+    }
+
+    /// Isolated pool for UI-element readers (columns, folder fill, shell context menu, device probes,
+    /// folder size enrichment) so refreshing UI elements never blocks folder navigation or file actions.
+    pub fn ui_readers(&self) -> Arc<ThreadPool> {
+        self.ui_readers.read().pool.as_ref().expect("ui_readers pool").clone()
+    }
+
+    pub fn ui_readers_count(&self) -> usize {
+        self.ui_readers.read().threads
     }
 
     /// Isolated pool for interactive folder measurements & multi-selection stats so scans
@@ -263,5 +277,40 @@ mod tests {
             });
         });
         assert_eq!(completed.load(Ordering::Relaxed), 12);
+    }
+
+    #[test]
+    fn saturated_ui_readers_never_blocks_active_navigation_io() {
+        let mut b = Budget::minimal();
+        b.io_threads = 2;
+        let pools = WorkerPools::new(&b);
+        let ui_n = pools.ui_readers_count();
+        assert!(ui_n >= 2);
+
+        let release = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(AtomicUsize::new(0));
+        for _ in 0..ui_n {
+            let r = release.clone();
+            let e = entered.clone();
+            pools.ui_readers().spawn(move || {
+                e.fetch_add(1, Ordering::SeqCst);
+                while !r.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+        }
+        while entered.load(Ordering::SeqCst) < ui_n {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let nav_ran = AtomicUsize::new(0);
+        let t0 = std::time::Instant::now();
+        pools.active_io().install(|| {
+            nav_ran.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(nav_ran.load(Ordering::SeqCst), 1);
+        assert!(t0.elapsed() < Duration::from_millis(50));
+
+        release.store(true, Ordering::SeqCst);
     }
 }

@@ -909,7 +909,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) { min-height: 52px; padding: 0 12px 0 0; gap: 8px; background: color-mix(in srgb, var(--surface) 70%, transparent); backdrop-filter: blur(22px); border-bottom: 1px solid var(--border); }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .window-controls[data-side="left"] { padding-left: 14px; margin-right: 10px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .traffic-light-space { width: 78px; align-self: stretch; flex: none; }
-:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .nav-buttons { gap: 0; }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .nav-buttons { gap: 6px; align-items: center; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .nav-buttons button { height: 30px; min-width: 30px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-title { font-size: 15px; margin-left: 6px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .header-actions { padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--surface-hover) 70%, transparent); }
@@ -1119,14 +1119,23 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="mac-classic"] .side-toggle,
 :root[data-chrome="mac-classic"] .nav-buttons [data-nav] { display: none; }
 :root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) {
-  min-height: 54px;
+  min-height: 52px;
   padding: 0 14px 0 0;
-  gap: 8px;
-  background: color-mix(in srgb, var(--surface) 44%, transparent);
+  gap: 10px;
+  align-items: center;
+  background: color-mix(in srgb, var(--surface) 46%, transparent);
   backdrop-filter: blur(36px) saturate(1.9);
   -webkit-backdrop-filter: blur(36px) saturate(1.9);
   border-bottom: 1px solid color-mix(in srgb, var(--border-strong) 80%, rgba(255, 255, 255, 0.35));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+:root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .nav-buttons { gap: 8px; }
+:root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .nav-buttons button {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
 }
 :root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .nav-buttons button,
 :root[data-chrome="mac-glass"] .toolbar .header-actions {
@@ -1136,23 +1145,55 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
   border: 1px solid color-mix(in srgb, var(--border-strong) 65%, rgba(255, 255, 255, 0.35));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 8px rgba(0, 0, 0, 0.12);
 }
-:root[data-chrome="mac-glass"] .toolbar .header-actions { padding: 3px; }
-:root[data-chrome="mac-glass"] .toolbar .header-actions .cmd { border-radius: 999px; }
+:root[data-chrome="mac-glass"] .toolbar .header-actions { height: 32px; padding: 2px; gap: 2px; }
+:root[data-chrome="mac-glass"] .toolbar .header-actions .cmd { height: 26px; min-height: 26px; border-radius: 999px; }
 :root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .search-box {
+  height: 32px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--surface-raised) 50%, transparent);
   border: 1px solid color-mix(in srgb, var(--border-strong) 60%, rgba(255, 255, 255, 0.32));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
-:root[data-chrome="mac-glass"] .sidebar-wrap {
-  margin: 8px 0 8px 8px;
+:root[data-chrome="mac-glass"] .workspace {
+  padding: 8px;
+  gap: 8px;
+  background: var(--bg);
+}
+:root[data-chrome="mac-glass"] .content {
   border-radius: 16px;
-  background: color-mix(in srgb, var(--surface) 42%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 55%, rgba(255, 255, 255, 0.24));
+  background: var(--surface);
+  overflow: hidden;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+:root[data-chrome="mac-glass"] .tab-bar {
+  padding: 4px 10px;
+  gap: 6px;
+  align-items: center;
+  background: color-mix(in srgb, var(--surface) 38%, transparent);
+  border-bottom: 1px solid var(--border);
+}
+:root[data-chrome="mac-glass"] .tab {
+  border-radius: 999px;
+  min-height: 28px;
+  height: 28px;
+  border-top: 0;
+  border: 1px solid transparent;
+}
+:root[data-chrome="mac-glass"] .tab[data-active] {
+  background: color-mix(in srgb, var(--surface-raised) 76%, transparent);
+  border-color: color-mix(in srgb, var(--border-strong) 65%, rgba(255, 255, 255, 0.3));
+}
+:root[data-chrome="mac-glass"] .sidebar-wrap {
+  margin: 0;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface) 44%, transparent);
   backdrop-filter: blur(36px) saturate(1.9);
   -webkit-backdrop-filter: blur(36px) saturate(1.9);
   border: 1px solid color-mix(in srgb, var(--border-strong) 70%, rgba(255, 255, 255, 0.35));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 12px 30px rgba(0, 0, 0, 0.16);
 }
+:root[data-chrome="mac-glass"] .sidebar-wrap .sidebar { border-right: 0; }
 :root[data-chrome="mac-glass"] .sidebar .side-item { border-radius: 999px; height: 30px; }
 :root[data-chrome="mac-glass"] .dialog,
 :root[data-chrome="mac-glass"] .context-menu {
@@ -1248,6 +1289,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .toolbar .window-controls[data-look="round"] { align-self: center; }
 /* The pop-out tray floats at the top right; keep the header's last button clear of it. */
 :root[data-chrome="macos"] .shell:has(.popout-tray) .toolbar:not([data-parts="address"]),
+:root[data-chrome="mac-glass"] .shell:has(.popout-tray) .toolbar:not([data-parts="address"]),
 :root[data-chrome="linux"] .shell:has(.popout-tray) .toolbar { padding-right: 58px; }
 
 /* Choosing a file for a form (SSH key): the bar under the window buttons. */

@@ -239,5 +239,8 @@ describe("Exhaustive UI Presets, Chrome Orientations & Layout Variants", () => {
     expect(appCss).toContain("flex: 0.45 1 280px; width: auto; min-width: 220px;");
     expect(shellCss).toContain(".toolbar:not(:has(.address-bar)) .search-box { flex: 1 1 calc(300px * var(--bar-scale, 1));");
     expect(shellCss).not.toContain('.toolbar:not([data-parts="address"]) .search-box { width: 190px;');
+    // Navigation buttons never have zero gap between bordered circular pills on Liquid Glass.
+    expect(shellCss).toContain(':root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .nav-buttons { gap: 8px; }');
+    expect(shellCss).toContain(':root[data-chrome="mac-glass"] .workspace {');
   });
 });

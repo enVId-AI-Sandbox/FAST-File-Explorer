@@ -91,15 +91,15 @@ describe("Chrome UI Controls (CaptionStrip, TabBar, Toolbar, CommandBar, FilterP
   });
 
   it("renders Toolbar Back/Forward/Up buttons, address bar breadcrumbs, and search box", () => {
-    const TypedToolbar = Toolbar as ComponentType<{ parts?: ("nav" | "path" | "search")[]; controls?: boolean }>;
+    const TypedToolbar = Toolbar as ComponentType<{ parts?: ("nav" | "address" | "search")[]; controls?: boolean; showSettings?: boolean }>;
     useStore.setState({
       tabs: [{ id: "t-nav", location: "C:\\Users\\test\\Docs", groupId: null, history: ["C:\\Users\\test", "C:\\Users\\test\\Docs"], historyIndex: 1 }],
       activeTab: "t-nav",
     });
-    assertUiRender("Chrome/Toolbar-full", () => createElement(TypedToolbar, { controls: true }), {
+    assertUiRender("Chrome/Toolbar-full", () => createElement(TypedToolbar, { controls: true, showSettings: true }), {
       repeats: 5,
       maxMs: 90,
-      mustContain: ["Back", "Forward", "Up", "Search", "crumb-label"],
+      mustContain: ["Back", "Forward", "Up", "Search", "crumb-label", "Settings"],
     });
   });
 

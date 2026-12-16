@@ -1423,6 +1423,7 @@ export function FileView({ path }: { path: string }) {
           paths.length > 0 && { id: "automate", label: "Automate with a task…", icon: "clock", separatorBefore: true, run: () => useStore.getState().openTasks(taskFromSelection(paths, path)) },
           single && { id: "permissions", label: "Permissions", icon: "shield", run: () => showPermissions(fullPath(single.name)) },
           { id: "properties", label: "Properties", icon: "info", separatorBefore: !(paths.length > 0), run: () => void showProperties(paths) },
+          { id: "settings", label: "Settings", icon: "settings", separatorBefore: true, run: () => useStore.getState().openSettings() },
           // Last, and apart from everything people use all the time.
           single?.isDir && !isRemote(fullPath(single.name)) && { id: "lock", label: "Lock with passcode…", icon: "lock", separatorBefore: true, run: () => useStore.getState().openLockDialog(fullPath(single.name)) },
         ]
@@ -1468,6 +1469,7 @@ export function FileView({ path }: { path: string }) {
           !isRemote(path) && { id: "automate", label: "Automate this folder with a task…", icon: "clock", separatorBefore: true, run: () => useStore.getState().openTasks(taskFromSelection([path], path)) },
           { id: "permissions", label: "Permissions", icon: "shield", separatorBefore: isRemote(path), run: () => showPermissions(path) },
           { id: "properties", label: "Properties", icon: "info", run: () => void showProperties([path]) },
+          { id: "settings", label: "Settings", icon: "settings", separatorBefore: true, run: () => useStore.getState().openSettings() },
           { id: "lock", label: "Lock this folder with passcode…", icon: "lock", separatorBefore: true, run: () => useStore.getState().openLockDialog(path) },
         ];
     const hidden = new Set(settings.contextMenu.hidden);

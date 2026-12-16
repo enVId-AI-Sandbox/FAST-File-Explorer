@@ -281,5 +281,6 @@ export const MENU_CATALOG: { id: string; label: string }[] = [
   { id: "automate", label: "Automate with a task" },
   { id: "permissions", label: "Permissions" },
   { id: "properties", label: "Properties" },
+  { id: "settings", label: "Settings" },
   { id: "lock", label: "Lock with passcode" },
 ];

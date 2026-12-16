@@ -216,5 +216,6 @@ describe("FileView UI Elements, Columns, Filters, View Levels & Virtualization",
     // Inline rename click must never steal focus to scroller or re-select all on subsequent clicks.
     expect(fileViewSrc).toContain('closest?.(".rename-input, input, textarea, select, [contenteditable]")');
     expect(fileViewSrc).toContain("renameInitRef.current !== e.name");
+    expect(fileViewSrc).toContain('{ id: "settings", label: "Settings", icon: "settings"');
   });
 });

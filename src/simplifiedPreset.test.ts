@@ -101,5 +101,7 @@ describe("Simplified barebones start layout", () => {
     expect(setupSrc).toContain('pickUi("simplified")');
     expect(appSrc).toContain('if (chrome === "simplified")');
     expect(appSrc).toContain('<Toolbar parts={["nav", "address"]}');
+    expect(appSrc).toContain("showSettings");
+    expect(appSrc).toContain('only={["view", "sort", "share", "settings", "more"]}');
   });
 });

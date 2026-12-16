@@ -660,13 +660,13 @@ function AppInner() {
         if (hideSingleTab && tabCount < 2) return null;
         return <TabBar controls={tabsOwnWindowButtons && dock === "top"} vertical={vertical} />;
       case "address":
-        if (chrome === "macos" || chrome === "mac-glass")
-          return <Toolbar parts={["nav", "title", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "share", "more"]} iconOnly />} />;
+        if (chrome === "macos" || chrome === "mac-glass" || chrome === "mac-classic")
+          return <Toolbar parts={["nav", "title", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "share", "settings", "more"]} iconOnly />} />;
         if (chrome === "linux")
-          return <Toolbar parts={["nav", "address", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "more"]} iconOnly />} />;
+          return <Toolbar parts={["nav", "address", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "settings", "more"]} iconOnly />} />;
         if (chrome === "simplified")
-          return <Toolbar parts={["nav", "address"]} controls={headerOwnsControls} />;
-        return <Toolbar />;
+          return <Toolbar parts={["nav", "address"]} controls={headerOwnsControls} showSettings />;
+        return <Toolbar showSettings={layout.commands.dock === "hidden" || layout.commands.dock === "popout" || layout.commands.collapsed} />;
       case "commands":
         return <CommandBar vertical={vertical} onFilter={setFilterAnchor} />;
       case "sidebar":

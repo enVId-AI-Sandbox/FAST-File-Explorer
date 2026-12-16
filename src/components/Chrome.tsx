@@ -736,7 +736,7 @@ const ALL_PARTS: ToolbarPart[] = ["nav", "address", "search", "terminal"];
  * window buttons in it (`controls`), and slot other buttons in (`extra`); the path
  * bar of the Finder-like layout is a second copy showing only the address.
  */
-export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?: ToolbarPart[]; controls?: boolean; extra?: React.ReactNode } = {}) {
+export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettings = false }: { parts?: ToolbarPart[]; controls?: boolean; extra?: React.ReactNode; showSettings?: boolean } = {}) {
   const has = (p: ToolbarPart) => parts.includes(p);
   const controlsSide = useStore((st) => (adv<string>(st.settings, "ui.windowControlsSide") === "left" ? "left" : "right"));
   const tab = useStore((s) => s.tabs.find((t) => t.id === s.activeTab));
@@ -1159,6 +1159,18 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
       {has("terminal") && (
       <button className="icon-button" aria-label="Open terminal" title={tipKey("Open terminal", "toggleTerminal")} onClick={terminalMenu}>
         <Icon name="terminal" />
+      </button>
+      )}
+      {showSettings && (
+      <button
+        type="button"
+        className="settings-button toolbar-settings-btn"
+        aria-label="Settings"
+        title={tipKey("Settings", "settings")}
+        onClick={() => useStore.getState().openSettings()}
+      >
+        <Icon name="settings" size={16} />
+        <span>Settings</span>
       </button>
       )}
       {controls && controlsSide === "right" && <HeaderControls />}

@@ -213,5 +213,8 @@ describe("FileView UI Elements, Columns, Filters, View Levels & Virtualization",
     expect(fileViewSrc).toContain("sharedListingWorker.schedule(");
     expect(fileViewSrc).toContain("LISTING_WORKER_THRESHOLD");
     expect(fileViewSrc).toContain("[prefetchOn, loading, selected, path, current?.path]");
+    // Inline rename click must never steal focus to scroller or re-select all on subsequent clicks.
+    expect(fileViewSrc).toContain('closest?.(".rename-input, input, textarea, select, [contenteditable]")');
+    expect(fileViewSrc).toContain("renameInitRef.current !== e.name");
   });
 });

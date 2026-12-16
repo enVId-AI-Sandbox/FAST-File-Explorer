@@ -1263,7 +1263,9 @@ export function FileView({ path }: { path: string }) {
 
   // The rename box going away takes the keyboard focus with it; give it back so the arrow keys work straight away.
   const wasRenaming = useRef(false);
+  const renameInitRef = useRef<string | null>(null);
   useEffect(() => {
+    if (renaming === null) renameInitRef.current = null;
     if (renaming === null && wasRenaming.current && !mobile) scroller.current?.focus({ preventScroll: true });
     wasRenaming.current = renaming !== null;
   }, [renaming]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1864,6 +1866,10 @@ export function FileView({ path }: { path: string }) {
     "data-hidden": e.isHidden || undefined,
     "data-kind": kindOf(fullPath(e.name), e.isDir),
     onMouseDown: (ev: React.MouseEvent) => {
+      if ((ev.target as HTMLElement)?.closest?.(".rename-input") || renaming === e.name) {
+        ev.stopPropagation();
+        return;
+      }
       collapseOnClick.current = null;
       toggleOffOnClick.current = null;
       const plain = ev.button === 0 && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
@@ -1931,8 +1937,11 @@ export function FileView({ path }: { path: string }) {
         defaultValue={e.name}
         autoFocus
         onFocus={(ev) => {
-          const dot = e.isDir ? -1 : e.name.lastIndexOf(".");
-          ev.target.setSelectionRange(0, dot > 0 ? dot : e.name.length);
+          if (renameInitRef.current !== e.name) {
+            renameInitRef.current = e.name;
+            const dot = e.isDir ? -1 : e.name.lastIndexOf(".");
+            ev.target.setSelectionRange(0, dot > 0 ? dot : e.name.length);
+          }
         }}
         onBlur={(ev) => void commitRename(e.name, ev.target.value.trim())}
         onKeyDown={(ev) => {
@@ -1941,6 +1950,7 @@ export function FileView({ path }: { path: string }) {
           ev.stopPropagation();
         }}
         onMouseDown={(ev) => ev.stopPropagation()}
+        onClick={(ev) => ev.stopPropagation()}
         onDoubleClick={(ev) => ev.stopPropagation()}
       />
     ) : (
@@ -2323,8 +2333,12 @@ export function FileView({ path }: { path: string }) {
         onScroll={onListScroll}
         onKeyDown={onKeyDown}
         onBlur={() => setFocusName(null)}
-        // Typing goes to the folder only while it has the focus, so a click on it must give it.
-        onMouseDownCapture={() => !mobile && scroller.current?.focus({ preventScroll: true })}
+        // Typing goes to the folder only while it has the focus, so a click on it must give it —
+        // but clicking inside an active inline rename or form input must keep focus on that input so the cursor can be placed.
+        onMouseDownCapture={(ev) => {
+          if ((ev.target as HTMLElement)?.closest?.(".rename-input, input, textarea, select, [contenteditable]")) return;
+          if (!mobile) scroller.current?.focus({ preventScroll: true });
+        }}
         onMouseDown={mobile ? undefined : startBand}
         onContextMenu={(ev) => {
           ev.preventDefault();

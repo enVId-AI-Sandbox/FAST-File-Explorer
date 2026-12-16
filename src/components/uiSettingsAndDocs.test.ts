@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Markdown } from "../docs/markdown";
 import { useStore } from "../store";
 import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../test/uiTestHarness";
@@ -210,5 +210,15 @@ describe("UI Settings, Presets, Icons, Setup, Updates, About & Docs", () => {
         }),
       { repeats: 6, maxMs: 60, mustContain: ["Heading", "code"] },
     );
+  });
+
+  it("gives Settings controls adequate width so dropdown values like Comfortable never truncate", async () => {
+    const { readFileSync } = (await import(/* @vite-ignore */ "node:" + "fs")) as {
+      readFileSync: (p: URL, enc: string) => string;
+    };
+    const appCss = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(appCss).toContain(".setting .cs-trigger, .setting select { min-width: 175px;");
+    expect(appCss).toContain(".setting-text { display: flex; flex-direction: column; gap: 3px; flex: 1 1 260px;");
+    expect(appCss).toContain(".settings-nav .search-box { width: 100%; min-width: 0;");
   });
 });

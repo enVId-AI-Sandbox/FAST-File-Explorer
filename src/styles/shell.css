@@ -1309,12 +1309,17 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .preset-card .preset-pick { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; }
 .preset-card .preset-for { text-align: center; }
 
-/* Minimized or behind other windows with the background saver on: finite entrance animations snap straight to visible (opacity 1) while infinite spinners pause. */
-:root[data-background] *, :root[data-background] *::before, :root[data-background] *::after { animation-duration: 0.001ms !important; transition: none !important; }
+/* Minimized or behind other windows with the background saver on: finite entrance animations snap straight to visible (opacity 1) while infinite bars and spinners stop instead of looping at 100kHz. */
+:root[data-background] *, :root[data-background] *::before, :root[data-background] *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 :root[data-background] .loading-bar::after,
 :root[data-background] .loading-bar[data-indeterminate] > i,
+:root[data-background] .pack-progress-bar[data-indeterminate],
+:root[data-background] .refresh-sweep[data-pulse] > i,
+:root[data-background] .measuring-dot,
+:root[data-background] .task-dot[data-state="running"],
+:root[data-background] .sc-spinner,
 :root[data-background] .reload-drives[data-spinning="loop"] .icon,
-:root[data-background] .reload-btn[data-spinning="loop"] .icon { animation-play-state: paused !important; }
+:root[data-background] .reload-btn[data-spinning="loop"] .icon { animation: none !important; animation-play-state: paused !important; }
 
 /* Settings > Advanced > Transfers: which copy method is in use */
 .methods-panel { display: flex; flex-direction: column; gap: 10px; width: 100%; }
@@ -2699,15 +2704,23 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   transform: scale(0.97);
 }
 
-/* Rough tier (Barebones / Feather): strip decorative entrance slides on dense views, keep ultra-light stepped responsiveness. */
+/* Rough tier & low-fx: strip entrance/indicator animations on bars and side rails so rapid updates never flicker. */
 :root[data-motion="on"][data-anim-tier="rough"] .page,
 :root[data-motion="on"][data-anim-tier="rough"] .details-pane,
 :root[data-motion="on"][data-anim-tier="rough"] .settings-scroll,
 :root[data-motion="on"][data-anim-tier="rough"] .settings-section-stage,
 :root[data-motion="on"][data-anim-tier="rough"] .details-stats-body,
 :root[data-motion="on"][data-anim-tier="rough"] .sidebar-wrap,
-:root[data-motion="on"][data-anim-tier="rough"] .panel {
+:root[data-motion="on"][data-anim-tier="rough"] .panel,
+:root[data-low-fx] .side-item[data-active]::before,
+:root[data-anim-tier="rough"] .side-item[data-active]::before,
+:root[data-low-fx] .loading-bar > i {
   animation-name: fe-fade-in;
+}
+:root[data-low-fx] .side-item[data-active]::before,
+:root[data-anim-tier="rough"] .side-item[data-active]::before,
+:root[data-low-fx] .refresh-sweep[data-pulse] > i {
+  animation: none !important;
 }
 
 /* Expressive macOS & Linux desktop polish (spring lift + Finder/Adwaita tactile feedback). */
@@ -2727,6 +2740,19 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   :root[data-motion="on"] *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .loading-bar::after,
+  .loading-bar[data-indeterminate] > i,
+  .pack-progress-bar[data-indeterminate],
+  .refresh-sweep[data-pulse] > i,
+  .measuring-dot,
+  .task-dot[data-state="running"],
+  .sc-spinner,
+  .reload-drives[data-spinning="loop"] .icon,
+  .reload-btn[data-spinning="loop"] .icon {
+    animation: none !important;
+    transform: none !important;
   }
 }
 

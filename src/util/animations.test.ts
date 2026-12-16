@@ -197,4 +197,12 @@ describe("ease-in-out appear, selection, menu switch, resize & live measuring co
     expect(hookPos).toBeLessThan(earlyRetPos);
     expect(detailsPaneSrc).toContain("statsInFlightFor.current === targetKey");
   });
+
+  it("prevents infinite progress/sweep bars from strobing at 0.001ms under background or prefers-reduced-motion", () => {
+    expect(shellCss).toContain("animation-iteration-count: 1 !important;");
+    expect(shellCss).toContain(":root[data-background] .pack-progress-bar[data-indeterminate]");
+    expect(shellCss).toContain(":root[data-background] .measuring-dot");
+    expect(shellCss).toContain(".loading-bar[data-indeterminate] > i");
+    expect(shellCss).toContain("animation: none !important;");
+  });
 });

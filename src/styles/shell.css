@@ -2503,12 +2503,26 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   font-size: 10px;
 }
 
-/* Disable expensive compositor blurs on Barebones/Feather tiers (animations scale via data-anim-tier). */
+/* Disable expensive compositor blurs, shadows, and decorative gradients on Barebones/Feather & Simplified tiers. */
 :root[data-low-fx] *,
 :root[data-low-fx] *::before,
 :root[data-low-fx] *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+:root[data-low-fx] .app,
+:root[data-chrome="simplified"] .app {
+  background: var(--bg) !important;
+}
+:root[data-chrome="simplified"] .toolbar,
+:root[data-chrome="simplified"] .sidebar-wrap,
+:root[data-chrome="simplified"] .card,
+:root[data-chrome="simplified"] .dialog,
+:root[data-chrome="simplified"] .context-menu {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none;
 }
 
 /* ---- Lightweight GPU-composited UI animations (transform & opacity focus, ease-in-out) --- */

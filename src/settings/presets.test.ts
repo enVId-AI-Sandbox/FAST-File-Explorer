@@ -283,4 +283,26 @@ describe("profiles", () => {
     expect(ids.size).toBe(200);
     expect(snapshotOf(s)).not.toBe(s);
   });
+  it("strips background watchers, shell prefetch, folder-fill probing, and deep caches in Barebones", () => {
+    const s = blank();
+    const bare = PERF_PRESETS.find((p) => p.id === "barebones")!;
+    applyPatch(s, bare.patch);
+    expect(s.performance.maxCacheMb).toBe(4);
+    expect(s.advanced["perf.overscanRows"]).toBe(1);
+    expect(s.advanced["cache.memoryDepth"]).toBe(0);
+    expect(s.advanced["cache.tempMaxFolders"]).toBe(4);
+    expect(s.advanced["cache.thumbnailsMaxMb"]).toBe(0);
+    expect(s.advanced["perf.uiUnload"]).toBe("aggressive");
+    expect(s.advanced["perf.shellMenuCache"]).toBe("off");
+    expect(s.advanced["perf.shellMenuPrefetch"]).toBe("off");
+    expect(s.advanced["files.folderFill"]).toBe("off");
+    expect(s.advanced["live.enabled"]).toBe(false);
+
+    // Stepping back up to Average restores normal interactive helpers automatically.
+    const avg = PERF_PRESETS.find((p) => p.id === "average")!;
+    applyPatch(s, avg.patch);
+    expect(s.advanced["live.enabled"]).toBe(true);
+    expect(s.advanced["files.folderFill"]).toBe("files");
+    expect(s.advanced["perf.shellMenuCache"]).toBe("auto");
+  });
 });

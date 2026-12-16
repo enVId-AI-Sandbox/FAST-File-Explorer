@@ -84,10 +84,10 @@ interface Level {
 
 const LEVELS: Level[] = [
   {
-    id: "barebones", name: "Barebones", threads: 1, cacheMb: 8, index: false, allDrives: false, listings: false, prefetch: false,
-    thumbs: false, thumbPx: 48, overscan: 2, folderSizes: false, sizeCache: false, thumbDiskMb: 8, keepUsage: false,
+    id: "barebones", name: "Barebones", threads: 1, cacheMb: 4, index: false, allDrives: false, listings: false, prefetch: false,
+    thumbs: false, thumbPx: 48, overscan: 1, folderSizes: false, sizeCache: false, thumbDiskMb: 0, keepUsage: false,
     keepHardware: false, batterySaver: true, compactIdle: true,
-    description: "Does the minimum: one worker thread, software rendering, almost no caching, no search index, no thumbnails, no folder sizes, stepped lightest animations when enabled, and nothing saved to disk. Search scans the folder you are in.",
+    description: "True minimum footprint: 1 thread, software rendering, 4 MB cap, 1-row overscan, no disk thumbnail/listing cache, no shell-menu caching/prefetch, no folder-fill probing, and no background watchers.",
     recommendedFor: "Very old or very small devices: a Raspberry Pi Zero, a PC with 2 GB of memory or less, a thin client, or a remote desktop session over a slow link.",
     minRamGb: 0, minCores: 1, cpu: 5, memory: 1,
     renderBackend: "software", hwAccel: false, gpuRaster: false, zeroCopy: false, vsync: true, procPriority: "low", loadRefresh: "gentle", prefetchMs: 250, thumbMs: 250, thumbQuality: "draft", prewarmImages: "off", maxImageMb: 16, bgReadLimitKb: 2048,
@@ -211,6 +211,7 @@ export function thumbViews(l: Pick<Level, "thumbs" | "thumbPx">): Patch {
 }
 
 function perfPatch(l: Level): Patch {
+  const ultraLight = l.id === "barebones" || l.id === "m-essential";
   return {
     "performance.priority": "manual",
     "performance.maxThreads": l.threads,
@@ -261,8 +262,8 @@ function perfPatch(l: Level): Patch {
     "advanced.cache.usageSnapshots": l.keepUsage,
     "advanced.cache.predictions": l.prefetch,
     "advanced.cache.hardware": l.keepHardware,
-    "advanced.cache.tempMaxFolders": !l.listings ? 16 : l.cacheMb === 0 ? 512 : l.cacheMb >= 2048 ? 256 : l.cacheMb >= 512 ? 128 : l.cacheMb >= 128 ? 64 : 32,
-    "advanced.cache.memoryDepth": 1,
+    "advanced.cache.tempMaxFolders": !l.listings ? (ultraLight ? 4 : 16) : l.cacheMb === 0 ? 512 : l.cacheMb >= 2048 ? 256 : l.cacheMb >= 512 ? 128 : l.cacheMb >= 128 ? 64 : 32,
+    "advanced.cache.memoryDepth": ultraLight ? 0 : 1,
     "advanced.cache.everythingInMemory": false,
     "advanced.cache.tempTtlSecs": !l.listings ? 60 : l.cacheMb === 0 || l.cacheMb >= 2048 ? 3600 : l.cacheMb >= 256 ? 900 : 300,
     "advanced.cache.persistentListings": l.listings && l.cacheMb >= 64,
@@ -270,6 +271,11 @@ function perfPatch(l: Level): Patch {
     "advanced.cache.indexSpeed": l.threads === 0 || l.threads >= 16 ? "max" : l.threads >= 8 ? "fast" : l.threads >= 4 ? "balanced" : "gentle",
     "advanced.cache.autoMeasureSelection": l.folderSizes && l.listings,
     "advanced.perf.compactWhenIdle": l.compactIdle,
+    "advanced.perf.uiUnload": ultraLight ? "aggressive" : "auto",
+    "advanced.perf.shellMenuCache": ultraLight ? "off" : "auto",
+    "advanced.perf.shellMenuPrefetch": ultraLight ? "off" : "auto",
+    "advanced.files.folderFill": ultraLight ? "off" : "files",
+    "advanced.live.enabled": !ultraLight,
   };
 }
 

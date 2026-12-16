@@ -33,8 +33,34 @@ export function sameShell(a: MenuItem[] | null | undefined, b: MenuItem[]): bool
 
 /** What the last answers were, so a right-click on the same thing can show them in its very first paint. */
 const seen = new Map<string, { at: number; items: ShellItem[] }>();
+const inFlight = new Map<string, Promise<ShellItem[]>>();
 const KEEP = 64;
 const keyOf = (paths: string[], background: boolean) => `${background ? "bg" : "it"}:${paths.join("\u001f")}`;
+
+let activePrefetches = 0;
+let cooldownUntil = 0;
+let slowStreak = 0;
+
+export function resetShellMenuCircuitForTests() {
+  seen.clear();
+  inFlight.clear();
+  activePrefetches = 0;
+  cooldownUntil = 0;
+  slowStreak = 0;
+}
+
+function isCooldownActive(): boolean {
+  return Date.now() < cooldownUntil;
+}
+
+function noteShellError(err: unknown) {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  if (msg.includes("took too long") || msg.includes("is busy")) {
+    const shift = Math.min(slowStreak, 2);
+    slowStreak++;
+    cooldownUntil = Date.now() + (8_000 << shift);
+  }
+}
 
 /** The entries remembered for this selection, if they are younger than the setting allows. */
 export function peekShell(paths: string[], background: boolean): MenuItem[] | null {
@@ -47,18 +73,48 @@ export function peekShell(paths: string[], background: boolean): MenuItem[] | nu
 /** Ask for the entries now, so they are ready when the right-click comes (the answer is kept, not shown). */
 export function prefetchShell(paths: string[], background: boolean) {
   if (!paths.length) return;
-  void fetchShell(paths, background).catch(() => {});
+  if (activePrefetches > 0 || isCooldownActive()) return;
+  const k = keyOf(paths, background);
+  if (inFlight.has(k)) return;
+  const maxAge = shellCacheSeconds(useStore.getState().settings) * 1000;
+  if (maxAge) {
+    const hit = seen.get(k);
+    if (hit && Date.now() - hit.at < maxAge / 2) return;
+  }
+  activePrefetches++;
+  void fetchShell(paths, background)
+    .catch(() => {})
+    .finally(() => {
+      activePrefetches = Math.max(0, activePrefetches - 1);
+    });
 }
 
 async function fetchShell(paths: string[], background: boolean): Promise<ShellItem[]> {
   const secs = shellCacheSeconds(useStore.getState().settings);
-  const items = await api.shellMenu(paths, background, secs);
-  if (secs) {
-    const k = keyOf(paths, background);
-    seen.set(k, { at: Date.now(), items });
-    while (seen.size > KEEP) seen.delete(seen.keys().next().value as string);
-  } else seen.clear();
-  return items;
+  const k = keyOf(paths, background);
+  const pending = inFlight.get(k);
+  if (pending) return pending;
+
+  const task = (async () => {
+    try {
+      const items = await api.shellMenu(paths, background, secs);
+      slowStreak = 0;
+      cooldownUntil = 0;
+      if (secs) {
+        seen.set(k, { at: Date.now(), items });
+        while (seen.size > KEEP) seen.delete(seen.keys().next().value as string);
+      } else seen.clear();
+      return items;
+    } catch (e) {
+      noteShellError(e);
+      throw e;
+    } finally {
+      inFlight.delete(k);
+    }
+  })();
+
+  inFlight.set(k, task);
+  return task;
 }
 
 export function useShellItems() {

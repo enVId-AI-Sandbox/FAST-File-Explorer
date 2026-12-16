@@ -496,14 +496,34 @@ pub fn crash_open_folder(state: State<'_, Shared>) -> CmdResult<()> {
     fast_core::platform::open_path(&dir).map_err(|e| e.to_string())
 }
 
+/// Combines webview visibility with native window/tray state so minimizing never leaves the freeze watchdog armed.
+pub fn effective_heartbeat_visible(js_visible: bool, in_tray: bool, minimized: bool, window_visible: bool) -> bool {
+    js_visible && !in_tray && !minimized && window_visible
+}
+
 /// The page reports in every second. Cheap on purpose: no logging, one lock-free store.
 #[tauri::command]
-pub fn crash_heartbeat(state: State<'_, Shared>, visible: bool) {
+pub fn crash_heartbeat(state: State<'_, Shared>, window: tauri::WebviewWindow, visible: bool) {
+    let in_tray = state.in_tray.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(desktop)]
+    let (minimized, win_visible) = (
+        window.is_minimized().unwrap_or(false),
+        window.is_visible().unwrap_or(true),
+    );
+    #[cfg(not(desktop))]
+    let (minimized, win_visible) = {
+        let _ = &window;
+        (false, true)
+    };
+    let actual_visible = effective_heartbeat_visible(visible, in_tray, minimized, win_visible);
     let (close, secs) = {
         let s = state.settings.read();
-        (s.advanced.get("crash.closeWhenFrozen").and_then(|v| v.as_bool()).unwrap_or(true), s.advanced.get("crash.freezeSeconds").and_then(|v| v.as_u64()).unwrap_or(15))
+        (
+            s.advanced.get("crash.closeWhenFrozen").and_then(|v| v.as_bool()).unwrap_or(true),
+            s.advanced.get("crash.freezeSeconds").and_then(|v| v.as_u64()).unwrap_or(15),
+        )
     };
-    crashlog::heartbeat(visible, close, secs);
+    crashlog::heartbeat(actual_visible, close, secs);
 }
 
 /// Copies one crash report directly to an explicit in-app chosen folder/file path (no OS dialog).
@@ -652,4 +672,18 @@ pub async fn save_text_file(app: tauri::AppHandle, name: String, variants: Vec<S
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effective_heartbeat_visible;
+
+    #[test]
+    fn minimized_tray_or_hidden_windows_never_keep_watchdog_visible() {
+        assert!(effective_heartbeat_visible(true, false, false, true));
+        assert!(!effective_heartbeat_visible(true, false, true, true));
+        assert!(!effective_heartbeat_visible(true, true, false, true));
+        assert!(!effective_heartbeat_visible(true, false, false, false));
+        assert!(!effective_heartbeat_visible(false, false, false, true));
+    }
 }

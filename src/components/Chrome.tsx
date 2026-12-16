@@ -1042,13 +1042,13 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra }: { parts?
                     data-drop={isAppLocation(c.path) ? undefined : "folder"}
                     data-drop-path={isAppLocation(c.path) ? undefined : c.path}
                     aria-label={c.label || "This PC"}
-                    title={dis ? `${disconnectedBannerCopy(dis).title} — ${RECONNECT_COPY_WARNING}` : undefined}
+                    title={dis ? `${disconnectedBannerCopy(dis).title} — ${RECONNECT_COPY_WARNING}` : c.label || undefined}
                     onClick={(e) => {
                       e.stopPropagation();
                       navigate(c.path);
                     }}
                   >
-                    {c.icon ? <Icon name={c.icon} size={14} /> : c.label}
+                    {c.icon ? <Icon name={c.icon} size={14} /> : <span className="crumb-label">{c.label}</span>}
                   </button>
                   {i < trail.length - 1 && <Icon name="chevron" size={10} />}
                 </span>

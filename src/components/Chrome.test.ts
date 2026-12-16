@@ -99,7 +99,7 @@ describe("Chrome UI Controls (CaptionStrip, TabBar, Toolbar, CommandBar, FilterP
     assertUiRender("Chrome/Toolbar-full", () => createElement(TypedToolbar, { controls: true }), {
       repeats: 5,
       maxMs: 90,
-      mustContain: ["Back", "Forward", "Up", "Search"],
+      mustContain: ["Back", "Forward", "Up", "Search", "crumb-label"],
     });
   });
 

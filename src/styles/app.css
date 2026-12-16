@@ -92,13 +92,17 @@ p { margin: 0 0 8px; }
 .toolbar button:hover:not(:disabled) { background: var(--surface-hover); }
 .toolbar button[data-on] { background: var(--surface-active); }
 .settings-button { border: 1px solid var(--border-strong); padding: 0 10px !important; }
-.address-bar { flex: 1; min-width: 120px; height: 30px; display: flex; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-small); padding: 0 4px; overflow: hidden; }
+.address-bar { flex: 1 1 200px; min-width: 140px; height: 30px; display: flex; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-small); padding: 0 8px 0 4px; overflow: hidden; }
 .address-bar:focus-within { border-color: var(--accent); }
 .address-input { flex: 1; background: none; border: 0; outline: 0; padding: 0 6px; height: 100%; user-select: text; -webkit-user-select: text; }
 .address-static { padding: 0 8px; }
-.breadcrumbs { display: flex; align-items: center; min-width: 0; flex-wrap: nowrap; overflow: hidden; }
-.crumb-wrap { display: inline-flex; align-items: center; color: var(--text-muted); flex: none; }
-.breadcrumbs .crumb { height: 24px; min-width: 0; padding: 0 6px; color: var(--text); white-space: nowrap; }
+.breadcrumbs { display: flex; align-items: center; flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.breadcrumbs::-webkit-scrollbar { display: none; }
+.crumb-wrap { display: inline-flex; align-items: center; color: var(--text-muted); flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.crumb-wrap:first-child { flex: none; }
+.crumb-wrap:last-child { min-width: 32px; }
+.breadcrumbs .crumb { height: 24px; min-width: 0; max-width: 240px; padding: 0 6px; color: var(--text); white-space: nowrap; overflow: hidden; display: inline-flex; align-items: center; }
+.crumb-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .search-box { position: relative; display: flex; align-items: center; gap: 6px; width: 260px; height: 30px; padding: 0 8px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-small); color: var(--text-muted); }
 .search-box:focus-within { border-color: var(--accent); }
 .search-box input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); user-select: text; -webkit-user-select: text; }

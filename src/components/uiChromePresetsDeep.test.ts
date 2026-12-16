@@ -245,4 +245,20 @@ describe("Exhaustive UI Presets, Chrome Orientations & Layout Variants", () => {
     expect(shellCss).toContain(':root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .nav-buttons { gap: 8px; }');
     expect(shellCss).toContain(':root[data-chrome="mac-glass"] .workspace {');
   });
+
+  it("renders full App with Settings accessible under every desktop OS preset and Barebones mode", () => {
+    for (const preset of UI_PRESETS.filter((p) => !p.mobile)) {
+      const s = structuredClone(useStore.getState().settings!);
+      applyUiPreset(s, preset, true);
+      useStore.setState({ settings: s, setupOpen: false });
+      const html = assertUiRender(`App/settings-visible-${preset.id}`, () => createElement(App), {
+        repeats: 2,
+        maxMs: 140,
+        mustContain: ["Settings"],
+      });
+      if (preset.id === "simplified") {
+        expect(html).toContain("toolbar-settings-btn");
+      }
+    }
+  });
 });

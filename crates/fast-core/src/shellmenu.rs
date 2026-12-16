@@ -46,10 +46,21 @@ pub fn invoke(id: u32) -> crate::Result<()> {
 
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// How many selections are remembered.
 const KEEP: usize = 64;
+const COOLDOWN_BASE_MS: u64 = 5_000;
+const COOLDOWN_MAX_MS: u64 = 30_000;
+
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn now_ms() -> u64 {
+    let origin = EPOCH.get_or_init(Instant::now);
+    Instant::now().saturating_duration_since(*origin).as_millis() as u64
+}
 
 struct Kept {
     at: Instant,
@@ -64,13 +75,190 @@ struct State {
     refreshing: HashSet<String>,
 }
 
-static STATE: Mutex<Option<State>> = Mutex::new(None);
-/// Building and invoking take turns, so what `live` says is always what is alive.
-static TURNS: Mutex<()> = Mutex::new(());
+/// Coordinates shell menu requests so slow or stalled OS shell extensions never pile up or freeze UI callers.
+pub struct ShellCircuit {
+    turns: Mutex<()>,
+    in_flight: AtomicBool,
+    cooldown_until_ms: AtomicU64,
+    timeout_streak: AtomicU32,
+    state: Mutex<State>,
+}
+
+impl Default for ShellCircuit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShellCircuit {
+    pub fn new() -> Self {
+        Self {
+            turns: Mutex::new(()),
+            in_flight: AtomicBool::new(false),
+            cooldown_until_ms: AtomicU64::new(0),
+            timeout_streak: AtomicU32::new(0),
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    pub fn is_cooling_down(&self) -> bool {
+        now_ms() < self.cooldown_until_ms.load(Ordering::Acquire)
+    }
+
+    fn note_outcome(&self, res: &crate::Result<Vec<ShellItem>>) {
+        match res {
+            Ok(_) => {
+                self.timeout_streak.store(0, Ordering::Release);
+                self.cooldown_until_ms.store(0, Ordering::Release);
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("took too long") || msg.contains("is busy") {
+                    let prev = self.timeout_streak.fetch_add(1, Ordering::AcqRel);
+                    let shift = prev.min(3);
+                    let wait = (COOLDOWN_BASE_MS << shift).min(COOLDOWN_MAX_MS);
+                    self.cooldown_until_ms.store(now_ms().saturating_add(wait), Ordering::Release);
+                }
+            }
+        }
+    }
+
+    fn with_state<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let mut g = self.state.lock();
+        f(&mut g)
+    }
+
+    fn age_of(&self, key: &str) -> Option<Duration> {
+        self.with_state(|s| s.menus.get(key).map(|k| k.at.elapsed()))
+    }
+
+    fn remember(&self, key: &str, items: &[ShellItem]) {
+        self.with_state(|s| {
+            if s.menus.len() >= KEEP && !s.menus.contains_key(key) {
+                if let Some(oldest) = s.menus.iter().min_by_key(|(_, k)| k.at).map(|(k, _)| k.clone()) {
+                    s.menus.remove(&oldest);
+                }
+            }
+            s.menus.insert(key.to_string(), Kept { at: Instant::now(), items: items.to_vec() });
+        });
+    }
+
+    fn build_now_with<F>(&self, paths: &[PathBuf], background: bool, runner: &F) -> crate::Result<Vec<ShellItem>>
+    where
+        F: Fn(&[PathBuf], bool) -> crate::Result<Vec<ShellItem>>,
+    {
+        let key = key_of(paths, background);
+        self.with_state(|s| s.live.clear());
+        self.in_flight.store(true, Ordering::Release);
+        let res = runner(paths, background);
+        self.in_flight.store(false, Ordering::Release);
+        self.note_outcome(&res);
+        let items = res?;
+        self.with_state(|s| s.live = key.clone());
+        self.remember(&key, &items);
+        Ok(items)
+    }
+
+    /// Cached build using non-blocking contention & cooldown guards.
+    /// Background prefetches never block waiting behind another COM call and skip silently during cooldown.
+    pub fn build_cached_with<F>(&self, paths: Vec<PathBuf>, background: bool, max_age: Duration, runner: F) -> crate::Result<Vec<ShellItem>>
+    where
+        F: Fn(&[PathBuf], bool) -> crate::Result<Vec<ShellItem>> + Send + Sync + 'static,
+    {
+        if max_age.is_zero() {
+            if background && (self.is_cooling_down() || self.is_busy()) {
+                return Ok(Vec::new());
+            }
+            if self.is_cooling_down() {
+                return Err(crate::error::CoreError::Invalid("the system menu is busy; try again shortly".into()));
+            }
+            let Some(_turn) = (if background {
+                self.turns.try_lock()
+            } else {
+                self.turns.try_lock_for(Duration::from_millis(150))
+            }) else {
+                return if background {
+                    Ok(Vec::new())
+                } else {
+                    Err(crate::error::CoreError::Invalid("the system menu is busy; try again shortly".into()))
+                };
+            };
+            return self.build_now_with(&paths, background, &runner);
+        }
+
+        let key = key_of(&paths, background);
+        if let Some(age) = self.age_of(&key) {
+            if age < max_age {
+                let items = self.with_state(|s| s.menus.get(&key).map(|k| k.items.clone())).unwrap_or_default();
+                // Getting old: give this answer now and refresh only if the worker is idle and healthy.
+                if age > max_age / 2
+                    && !self.is_cooling_down()
+                    && !self.is_busy()
+                    && self.with_state(|s| s.refreshing.len() < 2 && s.refreshing.insert(key.clone()))
+                {
+                    let paths = paths.clone();
+                    if std::ptr::eq(self as *const ShellCircuit, global_circuit() as *const ShellCircuit) {
+                        std::thread::Builder::new()
+                            .name("shell-menu-refresh".into())
+                            .spawn(move || {
+                                if let Some(_turn) = global_circuit().turns.try_lock() {
+                                    let _ = global_circuit().build_now_with(&paths, background, &|p, b| imp::build(p.to_vec(), b));
+                                }
+                                global_circuit().with_state(|s| s.refreshing.remove(&key));
+                            })
+                            .ok();
+                    } else {
+                        self.with_state(|s| s.refreshing.remove(&key));
+                    }
+                }
+                return Ok(items);
+            }
+        }
+
+        // During cooldown, prefer stale remembered entries over queueing onto a hung shell extension.
+        if self.is_cooling_down() {
+            if let Some(items) = self.with_state(|s| s.menus.get(&key).map(|k| k.items.clone())) {
+                return Ok(items);
+            }
+            return if background {
+                Ok(Vec::new())
+            } else {
+                Err(crate::error::CoreError::Invalid("the system menu is busy; try again shortly".into()))
+            };
+        }
+
+        if background {
+            if self.is_busy() {
+                return Ok(self.with_state(|s| s.menus.get(&key).map(|k| k.items.clone())).unwrap_or_default());
+            }
+            let Some(_turn) = self.turns.try_lock() else {
+                return Ok(self.with_state(|s| s.menus.get(&key).map(|k| k.items.clone())).unwrap_or_default());
+            };
+            return self.build_now_with(&paths, background, &runner);
+        }
+
+        let Some(_turn) = self.turns.try_lock_for(Duration::from_millis(150)) else {
+            if let Some(items) = self.with_state(|s| s.menus.get(&key).map(|k| k.items.clone())) {
+                return Ok(items);
+            }
+            return Err(crate::error::CoreError::Invalid("the system menu is busy; try again shortly".into()));
+        };
+        self.build_now_with(&paths, background, &runner)
+    }
+}
+
+static GLOBAL_CIRCUIT: OnceLock<ShellCircuit> = OnceLock::new();
+
+fn global_circuit() -> &'static ShellCircuit {
+    GLOBAL_CIRCUIT.get_or_init(ShellCircuit::new)
+}
 
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
-    let mut g = STATE.lock();
-    f(g.get_or_insert_with(State::default))
+    global_circuit().with_state(f)
 }
 
 pub fn key_of(paths: &[PathBuf], background: bool) -> String {
@@ -83,58 +271,31 @@ pub fn key_of(paths: &[PathBuf], background: bool) -> String {
 }
 
 /// How old a remembered menu is, if there is one.
+#[cfg(test)]
 fn age_of(key: &str) -> Option<Duration> {
-    with_state(|s| s.menus.get(key).map(|k| k.at.elapsed()))
+    global_circuit().age_of(key)
 }
 
+#[cfg(test)]
 fn remember(key: &str, items: &[ShellItem]) {
-    with_state(|s| {
-        if s.menus.len() >= KEEP && !s.menus.contains_key(key) {
-            if let Some(oldest) = s.menus.iter().min_by_key(|(_, k)| k.at).map(|(k, _)| k.clone()) {
-                s.menus.remove(&oldest);
-            }
-        }
-        s.menus.insert(key.to_string(), Kept { at: Instant::now(), items: items.to_vec() });
-    });
+    global_circuit().remember(key, items);
 }
 
-/// Build for real (never from memory) and note that this menu is the live one. Call with `TURNS` held.
+/// Build for real (never from memory) and note that this menu is the live one. Call with `turns` held.
 fn build_now(paths: &[PathBuf], background: bool) -> crate::Result<Vec<ShellItem>> {
-    let key = key_of(paths, background);
-    with_state(|s| s.live.clear());
-    let items = imp::build(paths.to_vec(), background)?;
-    with_state(|s| s.live = key.clone());
-    remember(&key, &items);
-    Ok(items)
+    global_circuit().build_now_with(paths, background, &|p, b| imp::build(p.to_vec(), b))
 }
 
 /// Like [`build`], but a menu built within `max_age` is returned from memory. With a zero `max_age` nothing is
-/// remembered or reused.
+/// remembered or reused. Background prefetches return immediately when busy or cooling down.
 pub fn build_cached(paths: Vec<PathBuf>, background: bool, max_age: Duration) -> crate::Result<Vec<ShellItem>> {
-    if max_age.is_zero() {
-        let _turn = TURNS.lock();
-        return build_now(&paths, background);
-    }
-    let key = key_of(&paths, background);
-    if let Some(age) = age_of(&key) {
-        if age < max_age {
-            let items = with_state(|s| s.menus.get(&key).map(|k| k.items.clone())).unwrap_or_default();
-            // Getting old: give this answer now and make the next one fresh.
-            if age > max_age / 2 && with_state(|s| s.refreshing.insert(key.clone())) {
-                let paths = paths.clone();
-                std::thread::spawn(move || {
-                    {
-                        let _turn = TURNS.lock();
-                        let _ = build_now(&paths, background);
-                    }
-                    with_state(|s| s.refreshing.remove(&key));
-                });
-            }
-            return Ok(items);
-        }
-    }
-    let _turn = TURNS.lock();
-    build_now(&paths, background)
+    global_circuit().build_cached_with(paths, background, max_age, |p, b| imp::build(p.to_vec(), b))
+}
+
+/// Returns true when the global shell menu worker is busy or in a timeout cooldown.
+pub fn is_busy_or_cooling_down() -> bool {
+    let c = global_circuit();
+    c.is_busy() || c.is_cooling_down()
 }
 
 /// The id of the entry called `label` in a menu, looking through submenus (`want` is preferred when several match).
@@ -162,7 +323,10 @@ pub fn find_by_label(items: &[ShellItem], label: &str, want: u32) -> Option<u32>
 /// Run an entry of the menu that was shown for `paths`. If the live menu is for something else (the answer came from
 /// memory), it is built again first and the entry is found by its name.
 pub fn invoke_for(paths: Vec<PathBuf>, background: bool, id: u32, label: &str) -> crate::Result<()> {
-    let _turn = TURNS.lock();
+    let _turn = global_circuit()
+        .turns
+        .try_lock_for(Duration::from_millis(200))
+        .ok_or_else(|| crate::error::CoreError::Invalid("the system menu is busy; try again shortly".into()))?;
     let key = key_of(&paths, background);
     if with_state(|s| s.live == key) {
         return imp::invoke(id);
@@ -221,6 +385,9 @@ mod imp {
     }
 
     static WORKER: OnceLock<Sender<Req>> = OnceLock::new();
+    /// True while the single COM STA thread is actively executing a `build_menu` or `invoke_command`.
+    /// Prevents queuing multiple COM calls behind a hung third-party shell extension.
+    static WORKER_STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     fn worker() -> &'static Sender<Req> {
         WORKER.get_or_init(|| {
@@ -236,8 +403,10 @@ mod imp {
                     loop {
                         match rx.recv_timeout(Duration::from_millis(25)) {
                             Ok(Req::Build { paths, background, reply }) => {
+                                WORKER_STUCK.store(true, std::sync::atomic::Ordering::Release);
                                 release(&mut active);
                                 let result = unsafe { build_menu(&paths, background) };
+                                WORKER_STUCK.store(false, std::sync::atomic::Ordering::Release);
                                 let _ = match result {
                                     Ok((items, a)) => {
                                         active = Some(a);
@@ -247,10 +416,12 @@ mod imp {
                                 };
                             }
                             Ok(Req::Invoke { id, reply }) => {
+                                WORKER_STUCK.store(true, std::sync::atomic::Ordering::Release);
                                 let r = match &active {
                                     Some(a) => unsafe { invoke_command(a, id) },
                                     None => Err(Error::Invalid("the menu is no longer open".into())),
                                 };
+                                WORKER_STUCK.store(false, std::sync::atomic::Ordering::Release);
                                 let _ = reply.send(r);
                             }
                             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -279,13 +450,20 @@ mod imp {
     }
 
     pub fn build(paths: Vec<PathBuf>, background: bool) -> Result<Vec<ShellItem>> {
+        if WORKER_STUCK.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::Invalid("the system menu is busy; try again shortly".into()));
+        }
         let (reply, rx) = bounded(1);
         worker().send(Req::Build { paths, background, reply }).map_err(|_| Error::Invalid("shell menu unavailable".into()))?;
-        // Some extensions take seconds; the caller already shows its own menu.
-        rx.recv_timeout(Duration::from_secs(4)).map_err(|_| Error::Invalid("the system menu took too long".into()))?
+        // Keep background prefetches brief and interactive bounded so hung COM extensions trip cooldown fast.
+        let wait = if background { Duration::from_millis(1200) } else { Duration::from_secs(3) };
+        rx.recv_timeout(wait).map_err(|_| Error::Invalid("the system menu took too long".into()))?
     }
 
     pub fn invoke(id: u32) -> Result<()> {
+        if WORKER_STUCK.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::Invalid("the system menu is busy; try again shortly".into()));
+        }
         let (reply, rx) = bounded(1);
         worker().send(Req::Invoke { id, reply }).map_err(|_| Error::Invalid("shell menu unavailable".into()))?;
         rx.recv_timeout(Duration::from_secs(30)).map_err(|_| Error::Invalid("the command did not respond".into()))?
@@ -922,5 +1100,77 @@ mod memory_tests {
         }
         let count = with_state(|s| s.menus.len());
         assert!(count <= KEEP, "{count}");
+    }
+
+    #[test]
+    fn background_prefetch_returns_immediately_when_busy_instead_of_queuing() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let circuit = Arc::new(ShellCircuit::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let c_holder = circuit.clone();
+        let calls_holder = calls.clone();
+        let holder = std::thread::spawn(move || {
+            let _ = c_holder.build_cached_with(vec![PathBuf::from("/x/held")], false, Duration::from_secs(10), move |_, _| {
+                calls_holder.fetch_add(1, Ordering::Relaxed);
+                let _ = tx.send(());
+                std::thread::sleep(Duration::from_millis(250));
+                Ok(vec![item(1, "Open", vec![])])
+            });
+        });
+
+        rx.recv().unwrap();
+        let t0 = Instant::now();
+        let bg = circuit
+            .build_cached_with(vec![PathBuf::from("/x/other")], true, Duration::from_secs(10), |_, _| {
+                panic!("background prefetch must not run while circuit is busy");
+            })
+            .unwrap();
+        assert!(bg.is_empty());
+        assert!(t0.elapsed() < Duration::from_millis(50), "background prefetch blocked for {:?}", t0.elapsed());
+        holder.join().unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn timeout_triggers_cooldown_then_success_clears_it() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let circuit = ShellCircuit::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+
+        let first = circuit.build_cached_with(vec![PathBuf::from("/x/a")], true, Duration::from_secs(10), move |_, _| {
+            calls_ref.fetch_add(1, Ordering::Relaxed);
+            Err(crate::error::CoreError::Invalid("the system menu took too long".into()))
+        });
+        assert!(first.is_err());
+        assert!(circuit.is_cooling_down());
+
+        let t0 = Instant::now();
+        let skipped_bg = circuit
+            .build_cached_with(vec![PathBuf::from("/x/b")], true, Duration::from_secs(10), |_, _| {
+                panic!("runner must not execute during timeout cooldown");
+            })
+            .unwrap();
+        assert!(skipped_bg.is_empty());
+        assert!(t0.elapsed() < Duration::from_millis(20));
+
+        let interactive_fail_fast = circuit.build_cached_with(vec![PathBuf::from("/x/c")], false, Duration::from_secs(10), |_, _| {
+            panic!("runner must not execute while cooling down");
+        });
+        assert!(interactive_fail_fast.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        // Simulate cooldown elapsed and confirm a subsequent success clears cooldown cleanly.
+        circuit.cooldown_until_ms.store(0, Ordering::Release);
+        assert!(!circuit.is_cooling_down());
+        let ok = circuit
+            .build_cached_with(vec![PathBuf::from("/x/c")], false, Duration::from_secs(10), |_, _| {
+                Ok(vec![item(4, "Recovered", vec![])])
+            })
+            .unwrap();
+        assert_eq!(ok.len(), 1);
+        assert!(!circuit.is_cooling_down());
     }
 }

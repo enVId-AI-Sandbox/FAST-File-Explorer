@@ -32,12 +32,13 @@ import {
   useStore,
 } from "../store";
 import { useSelectionBand } from "./useSelectionBand";
-import { applyFilter, facets as facetsOf, isFiltering, sortEntries } from "../util/filter";
+import { facets as facetsOf, isFiltering } from "../util/filter";
+import { LISTING_WORKER_THRESHOLD, runListingPipelineSync, sharedListingWorker } from "../util/listingPipeline";
 import { formatDuration, formatSize, kindOf } from "../util/format";
-import { cellValue, rawValue } from "../util/cellValue";
+import { cellValue } from "../util/cellValue";
 import { flipRange, toggled } from "../util/checkSelect";
 import { columnDef, hideColumn, moveColumn, moveColumnTo, showColumn, widthOf, type ColumnDef } from "../util/columns";
-import { applyColumnFilters, columnFacets } from "../util/columnFilter";
+import { columnFacets } from "../util/columnFilter";
 import { columnsPerFolder } from "../folderViews";
 import { ColumnFilter } from "./ColumnFilter";
 import { pruneThumbsOutsideFrontier } from "../util/thumbQueue";
@@ -714,10 +715,12 @@ export function FileView({ path }: { path: string }) {
         .columnValues(reqPath, chunk, wanted)
         .then((rows) => {
           if (pathRef.current !== reqPath) return;
-          setExtra((prev) => {
-            const next = { ...prev };
-            for (const r of rows) next[r.name] = { ...next[r.name], ...r.values };
-            return next;
+          startTransition(() => {
+            setExtra((prev) => {
+              const next = { ...prev };
+              for (const r of rows) next[r.name] = { ...next[r.name], ...r.values };
+              return next;
+            });
           });
         })
         .catch(() => {
@@ -726,21 +729,93 @@ export function FileView({ path }: { path: string }) {
         });
     }
   };
-  const sorted = useMemo(
-    () =>
-      current
-        ? sortEntries(sized, sort.key, sort.asc, settings.general.foldersFirst, sortSrc && (sortSrc.source === "disk" || sortSrc.derive || sortSrc.kind === "number") ? { kind: sortSrc.kind, get: (e) => rawValue(sortSrc, e, extra[e.name]) } : undefined)
-        : [],
-    // The fetched values only matter for the order when the order is by one of them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [current, sized, sort, settings.general.foldersFirst, sortNeedsDisk ? extra : null],
+  const useListingWorker = !!current && sized.length >= LISTING_WORKER_THRESHOLD;
+  const sortOpts = useMemo(
+    () => ({ natural: adv<boolean>(settings, "files.naturalSort"), caseSensitive: adv<boolean>(settings, "files.caseSensitive") }),
+    [settings],
   );
-  const listed = useMemo(
-    () => applyColumnFilters(applyFilter(sorted, filter), filter.cols, columnDef, extra),
-    // The fetched values only matter when a column is being filtered by them.
+  const [workerPipe, setWorkerPipe] = useState<{ path: string; entries: FileEntry[] } | null>(null);
+  const pipeSeqRef = useRef(0);
+  const workerExtra = sortNeedsDisk || filterNeedsDisk ? extra : undefined;
+  const syncListed = useMemo(
+    () => {
+      if (!current) return [];
+      if (useListingWorker) return null;
+      return runListingPipelineSync({
+        seq: 0,
+        entries: sized,
+        sortKey: sort.key,
+        sortAsc: sort.asc,
+        foldersFirst: settings.general.foldersFirst,
+        sortOpts,
+        filter,
+        extra: workerExtra,
+      }).listed;
+    },
+    // The fetched values only matter when sorting or filtering by one of them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sorted, filter, filterNeedsDisk ? extra : null],
+    [current, sized, useListingWorker, sort, settings.general.foldersFirst, sortOpts, filter, sortNeedsDisk || filterNeedsDisk ? extra : null],
   );
+  useEffect(() => {
+    if (!current || !useListingWorker) {
+      pipeSeqRef.current++;
+      sharedListingWorker.cancelBelow(pipeSeqRef.current);
+      return;
+    }
+    const seq = ++pipeSeqRef.current;
+    const targetPath = path;
+    const scheduled = sharedListingWorker.schedule(
+      {
+        seq,
+        entries: sized,
+        sortKey: sort.key,
+        sortAsc: sort.asc,
+        foldersFirst: settings.general.foldersFirst,
+        sortOpts,
+        filter,
+        extra: workerExtra,
+        computeFacets: true,
+      },
+      (out) => {
+        if (pathRef.current !== targetPath || pipeSeqRef.current !== out.seq) return;
+        startTransition(() => {
+          setWorkerPipe({ path: targetPath, entries: out.listed });
+          if (out.facets) useStore.setState({ facets: out.facets });
+        });
+      },
+    );
+    if (!scheduled) {
+      const fallback = runListingPipelineSync({
+        seq,
+        entries: sized,
+        sortKey: sort.key,
+        sortAsc: sort.asc,
+        foldersFirst: settings.general.foldersFirst,
+        sortOpts,
+        filter,
+        extra: workerExtra,
+        computeFacets: true,
+      });
+      if (pathRef.current === targetPath && pipeSeqRef.current === seq) {
+        startTransition(() => {
+          setWorkerPipe({ path: targetPath, entries: fallback.listed });
+          if (fallback.facets) useStore.setState({ facets: fallback.facets });
+        });
+      }
+    }
+    return () => {
+      pipeSeqRef.current++;
+      sharedListingWorker.cancelBelow(pipeSeqRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, sized, useListingWorker, path, sort, settings.general.foldersFirst, sortOpts, filter, sortNeedsDisk || filterNeedsDisk ? extra : null]);
+
+  const listed = useMemo(() => {
+    if (!current) return [];
+    if (syncListed !== null) return syncListed;
+    if (workerPipe && workerPipe.path === path) return workerPipe.entries;
+    return sized;
+  }, [current, syncListed, workerPipe, path, sized]);
 
   // Files of this folder that are being written: their size (and date) are kept up to date, nothing else is touched.
   // The selector gives text, so the list only redraws when one of those files actually changed.
@@ -820,9 +895,11 @@ export function FileView({ path }: { path: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prewarmOn, prewarmImgsOn, path, current, budget?.intensity]);
 
-  // The filter menu offers what is actually in this folder.
+  // The filter menu offers what is actually in this folder (large listings compute facets on the worker thread).
   useEffect(() => {
-    if (current) useStore.setState({ facets: facetsOf(current.entries) });
+    if (current && current.entries.length < LISTING_WORKER_THRESHOLD) {
+      useStore.setState({ facets: facetsOf(current.entries) });
+    }
   }, [current]);
 
   const globalSelection = useStore((s) => s.selection);
@@ -1135,7 +1212,7 @@ export function FileView({ path }: { path: string }) {
     }, 400);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefetchOn, loading, selected, path, entries]);
+  }, [prefetchOn, loading, selected, path, current?.path]);
 
   const preClickSnapRef = useRef<{ dir: string; name: string; names: Set<string>; anchor: number; at: number } | null>(null);
   const open = (e: FileEntry, fromDoubleClick = false) => {

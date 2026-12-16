@@ -209,5 +209,9 @@ describe("FileView UI Elements, Columns, Filters, View Levels & Virtualization",
     // Source regression guard: never pass `refresh = same` to folderSizesStart.
     expect(fileViewSrc).toContain("api.folderSizesStart(current.path, names, false, policy)");
     expect(fileViewSrc).toContain("folderSizesFrontierWarm(current.path");
+    // Main-thread freeze isolation: large listings & column updates run off the synchronous UI critical path.
+    expect(fileViewSrc).toContain("sharedListingWorker.schedule(");
+    expect(fileViewSrc).toContain("LISTING_WORKER_THRESHOLD");
+    expect(fileViewSrc).toContain("[prefetchOn, loading, selected, path, current?.path]");
   });
 });

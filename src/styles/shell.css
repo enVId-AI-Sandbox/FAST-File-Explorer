@@ -1033,8 +1033,26 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 }
 
 /* ---- Windows XP Luna, Windows 95 Classic 3D, Liquid Glass, Classic Mac OS, KDE Breeze, XFCE ---- */
-:root[data-chrome="winxp"] .title-bar { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 82%, white) 0%, var(--accent) 45%, color-mix(in srgb, var(--accent) 78%, black) 100%); color: var(--accent-text); }
-:root[data-chrome="winxp"] .tab[data-active] { background: var(--surface); color: var(--text); border-top: 2px solid var(--accent); box-shadow: none; }
+:root[data-chrome="winxp"] .caption-strip {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 52%, var(--surface-raised)) 0%, color-mix(in srgb, var(--accent) 34%, var(--bg)) 100%);
+  color: var(--text);
+  border-bottom: 1px solid var(--border-strong);
+}
+:root[data-chrome="winxp"] .title-bar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 18%, var(--surface-raised)) 0%, color-mix(in srgb, var(--accent) 10%, var(--bg)) 100%);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+:root[data-chrome="winxp"] .tab {
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface-raised) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 45%, transparent);
+  border-bottom: 0;
+}
+:root[data-chrome="winxp"] .tab:hover { background: var(--surface-hover); }
+:root[data-chrome="winxp"] .tab[data-active] { background: var(--surface); color: var(--text); font-weight: 600; border-top: 2px solid var(--accent); border-color: var(--border-strong); border-bottom: 0; box-shadow: none; }
+:root[data-chrome="winxp"] .tab-new,
+:root[data-chrome="winxp"] .title-bar .window-controls button { color: var(--text); }
 :root[data-chrome="winxp"] .side-heading { color: var(--accent); font-weight: 700; }
 
 /* True Windows 95 Classic 3D: 0px corners, no blur, navy title bar, 2px outset/inset bevels */
@@ -1071,12 +1089,33 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="win95"] .menu-item,
 :root[data-chrome="win95"] .dialog,
 :root[data-chrome="win95"] .card { border-radius: 0 !important; }
-:root[data-chrome="win95"] .title-bar,
 :root[data-chrome="win95"] .caption-strip {
-  background: var(--accent);
+  background: color-mix(in srgb, var(--accent) 72%, var(--bg));
   color: var(--accent-text);
   border-bottom: 1px solid var(--border-strong);
 }
+:root[data-chrome="win95"] .title-bar {
+  background: var(--bg);
+  color: var(--text);
+  border-top: 3px solid color-mix(in srgb, var(--accent) 75%, var(--bg));
+  border-bottom: 1px solid var(--border-strong);
+}
+:root[data-chrome="win95"] .tab {
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-bottom: 0;
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.72), inset -1px 0 0 var(--border-strong);
+}
+:root[data-chrome="win95"] .tab:hover { background: var(--surface-hover); }
+:root[data-chrome="win95"] .tab[data-active] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  border-top: 2px solid var(--accent);
+}
+:root[data-chrome="win95"] .tab-new,
+:root[data-chrome="win95"] .title-bar .window-controls button { color: var(--text); }
 :root[data-chrome="win95"] .window-controls button {
   width: 18px;
   height: 18px;

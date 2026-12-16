@@ -29,4 +29,12 @@ describe("every built-in theme is readable", () => {
       expect(auditTheme(themeVars(css, t.id))).toEqual([]);
     });
   }
+
+  it("keeps Windows XP and Windows 95 tab bars high-contrast without flooding inactive tabs in bright blue", () => {
+    const shellCss = readFileSync(new URL("../styles/shell.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    expect(shellCss).toContain(':root[data-chrome="winxp"] .tab {');
+    expect(shellCss).toContain(':root[data-chrome="winxp"] .title-bar {\n  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 18%,');
+    expect(shellCss).toContain(':root[data-chrome="win95"] .title-bar {\n  background: var(--bg);\n  color: var(--text);');
+    expect(shellCss).toContain(':root[data-chrome="win95"] .tab {\n  color: var(--text);');
+  });
 });

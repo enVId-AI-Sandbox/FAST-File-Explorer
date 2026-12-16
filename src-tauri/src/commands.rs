@@ -1908,7 +1908,7 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
         *slot = cancel.clone();
     }
     st.multi_stats_cancel.lock().store(true, Ordering::Relaxed);
-    let pool = st.pools.stats();
+    let pool = st.pools.ui_readers();
     blocking_on_pool(pool.clone(), "folder_stats", move |span| {
         let target = Path::new(&path);
         let is_remote_target = fast_core::remote::is_remote(&path);
@@ -2337,7 +2337,7 @@ pub async fn multi_selection_stats(
     }
     let force = force_live.unwrap_or(false);
     let raw_key = paths.join("\n");
-    let pool = st.pools.stats();
+    let pool = st.pools.ui_readers();
     blocking_on_pool(pool.clone(), "multi_selection_stats", move |span| {
         span.beat();
         let capped: Vec<String> = paths.into_iter().take(2000).collect();
@@ -2608,7 +2608,7 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
         *slot = cancel.clone();
     }
     st.cache_activity.sizes_busy.fetch_add(1, Ordering::Relaxed);
-    let pool = st.pools.stats();
+    let pool = st.pools.ui_readers();
     pool.spawn(move || {
         struct SizesBusyGuard(Shared);
         impl Drop for SizesBusyGuard {
@@ -3234,24 +3234,22 @@ pub async fn thumbnail(state: State<'_, Shared>, window: tauri::WebviewWindow, p
 #[tauri::command]
 pub async fn folder_fill(state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<Vec<fast_core::fill::Fill>> {
     let st = state.inner().clone();
-    blocking(move || {
+    blocking_on_pool(st.pools.ui_readers(), "folder_fill", move |_| {
         use rayon::prelude::*;
         let limit = match st.budget.read().folder_fill_limit {
             0 => paths.len(),
             n => n,
         };
-        Ok(st.pools.active_io().install(|| {
-            paths
-                .par_iter()
-                .take(limit)
-                .map(|p| {
-                    if fast_core::remote::is_remote(p) || fast_core::browse::is_loc(p) || guard(&st, p).is_err() || on_network(&st, Path::new(p)) || !bg_ok(&st, Path::new(p)) {
-                        return fast_core::fill::Fill::Files;
-                    }
-                    fast_core::fill::probe(Path::new(p), 8, 2000)
-                })
-                .collect()
-        }))
+        Ok(paths
+            .par_iter()
+            .take(limit)
+            .map(|p| {
+                if fast_core::remote::is_remote(p) || fast_core::browse::is_loc(p) || guard(&st, p).is_err() || on_network(&st, Path::new(p)) || !bg_ok(&st, Path::new(p)) {
+                    return fast_core::fill::Fill::Files;
+                }
+                fast_core::fill::probe(Path::new(p), 8, 2000)
+            })
+            .collect())
     })
     .await
 }
@@ -3690,7 +3688,7 @@ pub async fn access_reset_grant(app: AppHandle, interactive: Option<bool>) -> Cm
 #[tauri::command]
 pub async fn get_devices(state: State<'_, Shared>) -> CmdResult<Vec<fast_core::devices::Device>> {
     let st = state.inner().clone();
-    blocking(move || {
+    blocking_on_pool(st.pools.ui_readers(), "get_devices", move |_| {
         let (show, other) = device_settings(&st);
         let list = if show { fast_core::devices::list_devices(other) } else { Vec::new() };
         let before = st.devices.read().clone();
@@ -5846,11 +5844,9 @@ pub async fn column_values(state: State<'_, Shared>, dir: String, names: Vec<Str
     if fast_core::remote::is_remote(&dir) || fast_core::browse::is_loc(&dir) {
         return Err("These details are not available for this kind of location.".into());
     }
-    blocking(move || {
+    blocking_on_pool(st.pools.ui_readers(), "column_values", move |_| {
         let base = PathBuf::from(dir);
-        Ok(st.pools.active_io().install(|| {
-            names.par_iter().map(|n| ColumnRow { name: n.clone(), values: fast_core::columns::values(&base.join(n), &keys) }).collect()
-        }))
+        Ok(names.par_iter().map(|n| ColumnRow { name: n.clone(), values: fast_core::columns::values(&base.join(n), &keys) }).collect())
     })
     .await
 }
@@ -6457,8 +6453,10 @@ pub fn attention_changed(app: &AppHandle) {
     let focused = win.is_focused().unwrap_or(true);
     let st = app.state::<Shared>().inner().clone();
     if st.in_tray.load(Ordering::Relaxed) {
+        fast_core::crashlog::set_visible(false);
         return;
     }
+    fast_core::crashlog::set_visible(!away);
     let level = if away { 2 } else if focused { 0 } else { 1 };
     if level == 1 {
         if BEHIND_ARMED.swap(true, Ordering::AcqRel) {
@@ -6472,6 +6470,8 @@ pub fn attention_changed(app: &AppHandle) {
             st.pools.background_io().spawn(move || {
                 if let Some(w) = app2.get_webview_window("main") {
                     let away = w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true);
+                    let in_tray = st.in_tray.load(Ordering::Relaxed);
+                    fast_core::crashlog::set_visible(!away && !in_tray);
                     let level = if away { 2 } else if w.is_focused().unwrap_or(true) { 0 } else { 1 };
                     st.attention.store(level, Ordering::Relaxed);
                     apply_budget(&app2, &st);
@@ -6572,18 +6572,43 @@ pub fn get_session(state: State<'_, Shared>) -> Session {
     state.session.lock().clone()
 }
 
+static SESSION_SAVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SESSION_DISK_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+fn flush_session_if_latest(
+    gen: u64,
+    latest_gen: &std::sync::atomic::AtomicU64,
+    disk_lock: &parking_lot::Mutex<()>,
+    snapshot: &Session,
+    path: &Path,
+) -> CmdResult<bool> {
+    if latest_gen.load(Ordering::Acquire) != gen {
+        return Ok(false);
+    }
+    let _guard = disk_lock.lock();
+    if latest_gen.load(Ordering::Acquire) != gen {
+        return Ok(false);
+    }
+    snapshot.save(path).map_err(err)?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn save_session(state: State<'_, Shared>, mut session: Session) -> CmdResult<()> {
     let st = state.inner().clone();
-    blocking(move || {
-        session.normalize();
+    session.normalize();
+    let snap = {
+        let mut s = st.session.lock();
         // The drive cache is owned by the backend.
-        session.drives = st.session.lock().drives.clone();
-        session.save(&st.paths.session).map_err(err)?;
-        *st.session.lock() = session;
-        Ok(())
-    })
-    .await
+        session.drives = s.drives.clone();
+        *s = session.clone();
+        session
+    };
+    let gen = SESSION_SAVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    st.pools.background_io().spawn(move || {
+        let _ = flush_session_if_latest(gen, &SESSION_SAVE_GEN, &SESSION_DISK_LOCK, &snap, &st.paths.session);
+    });
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -8544,11 +8569,16 @@ pub async fn drive_eject(app: AppHandle, state: State<'_, Shared>, mount: String
 /// Entries other programs add to the right-click menu for these items (or for
 /// a folder's background). Slow, so the app shows its own menu first.
 #[tauri::command]
-pub async fn shell_menu(paths: Vec<String>, background: bool, max_age_secs: Option<u64>) -> CmdResult<Vec<fast_core::shellmenu::ShellItem>> {
-    blocking(move || {
+pub async fn shell_menu(state: State<'_, Shared>, paths: Vec<String>, background: bool, max_age_secs: Option<u64>) -> CmdResult<Vec<fast_core::shellmenu::ShellItem>> {
+    let age = max_age_secs.unwrap_or(0);
+    if background && age > 0 && fast_core::shellmenu::is_busy_or_cooling_down() {
+        return Ok(Vec::new());
+    }
+    let pool = state.pools.ui_readers();
+    blocking_on_pool(pool, "shell_menu", move |_| {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         // A menu built within `max_age_secs` is reused (0 or none: always built fresh).
-        let max_age = std::time::Duration::from_secs(max_age_secs.unwrap_or(0));
+        let max_age = std::time::Duration::from_secs(age);
         fast_core::shellmenu::build_cached(paths, background, max_age).map_err(err)
     })
     .await
@@ -9443,5 +9473,27 @@ mod cache_activity_tests {
         assert!(updated_children.iter().any(|(p, _)| p == &tiny_mod));
         assert!(!updated_children.iter().any(|(p, _)| p == &big_unchanged), "unchanged big folder must be reused from cache, not re-walked");
         assert_eq!(sizes_lock.lock().get(&parent).unwrap().bytes, 65_536 + 500);
+    }
+
+    #[test]
+    fn save_session_coalescing_skips_superseded_generations() {
+        use std::sync::atomic::AtomicU64;
+        let dir = std::env::temp_dir().join(format!(
+            "fast-sess-coalesce-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        let latest = AtomicU64::new(5);
+        let lock = parking_lot::Mutex::new(());
+        let sess = super::Session::default();
+
+        assert!(!super::flush_session_if_latest(3, &latest, &lock, &sess, &path).unwrap());
+        assert!(!path.exists(), "superseded generation must skip disk write completely");
+
+        assert!(super::flush_session_if_latest(5, &latest, &lock, &sess, &path).unwrap());
+        assert!(path.exists(), "latest generation must write session to disk");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

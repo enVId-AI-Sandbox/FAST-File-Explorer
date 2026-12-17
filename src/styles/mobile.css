@@ -192,6 +192,8 @@
 .m-app .m-settings-row > svg { flex: none; color: var(--text-muted); opacity: 0.65; }
 
 .m-app .setting { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px; border-radius: 16px; border: 1px solid var(--border); min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; }
+.m-app .setting[data-wide] { display: block; }
+.m-app .setting > .setting-text { flex: 0 0 auto; }
 .m-app .setting .cs-trigger, .m-app .setting input[type="text"], .m-app .setting input[type="password"], .m-app .setting input[type="search"], .m-app .setting input[type="number"] { max-width: 100%; width: 100%; height: 42px; font-size: 15.5px; box-sizing: border-box; }
 .m-app .setting .number-field { flex-wrap: wrap; width: 100%; }
 .m-app .setting .number-field .zoom-range { flex: 1 1 160px; height: 32px; }

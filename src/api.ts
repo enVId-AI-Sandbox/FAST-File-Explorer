@@ -1139,6 +1139,16 @@ export const api = {
   statMany: (paths: string[]) => invoke<LiveStat[]>("stat_many", { paths }),
   getDetails: (path: string) => invoke<Details>("get_details", { path }),
   getPermissions: (path: string) => invoke<FilePermissions>("get_permissions", { path }),
+  setPermissions: (args: {
+    path: string;
+    readonly?: boolean;
+    unixMode?: number;
+    winAccount?: string;
+    winKind?: string;
+    winLevel?: string;
+  }) => invoke<FilePermissions>("set_permissions", args),
+  setFileAttributes: (args: { path: string; readonly?: boolean; hidden?: boolean; archive?: boolean }) =>
+    invoke<Details>("set_file_attributes", args),
   /** `auto`: measured without being asked, so places that need a permission prompt are refused. */
   folderStats: (path: string, auto = false, forceLive = false) => invoke<FolderStats>("folder_stats", { path, auto, forceLive }),
   multiSelectionStats: (paths: string[], measureFolders: boolean, forceLive = false) =>
@@ -1247,6 +1257,8 @@ export const api = {
   deleteStart: (paths: string[], permanent: boolean) => claimed(invoke<number>("delete_start", { paths, permanent })),
   deleteControl: (id: number, action: "cancel") => invoke<void>("delete_control", { id, action }),
   showProperties: (paths: string[]) => invoke<boolean>("show_properties", { paths }),
+  openOsProperties: (paths: string[], page?: "General" | "Security") =>
+    invoke<boolean>("open_os_properties", { paths, page }),
   historyInfo: () => invoke<HistoryInfo>("history_info"),
   transferMethods: () => invoke<MethodsReport>("transfer_methods"),
   toolRun: (id: number, spec: ToolSpec) => invoke<unknown>("tool_run", { id, spec }),

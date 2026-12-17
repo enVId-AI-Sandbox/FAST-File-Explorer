@@ -1335,6 +1335,65 @@ pub async fn get_permissions(state: State<'_, Shared>, path: String) -> CmdResul
     .await
 }
 
+#[tauri::command]
+pub async fn set_permissions(
+    state: State<'_, Shared>,
+    path: String,
+    readonly: Option<bool>,
+    unix_mode: Option<u32>,
+    win_account: Option<String>,
+    win_kind: Option<String>,
+    win_level: Option<String>,
+) -> CmdResult<FilePermissions> {
+    let st = state.inner().clone();
+    blocking(move || {
+        if fast_core::browse::is_loc(&path) || fast_core::remote::is_remote(&path) {
+            return Err("Permissions can only be modified on items on this computer.".into());
+        }
+        guard(&st, &path)?;
+        let p = Path::new(&path);
+        if let Some(ro) = readonly {
+            permissions::set_readonly(p, ro).map_err(err)?;
+        }
+        if let Some(mode) = unix_mode {
+            permissions::set_unix_mode(p, mode).map_err(err)?;
+        }
+        if let (Some(acct), Some(kind)) = (win_account, win_kind) {
+            permissions::set_windows_access(p, &acct, &kind, win_level.as_deref().unwrap_or("read")).map_err(err)?;
+        }
+        if let Some(parent) = p.parent() {
+            st.listings.lock().invalidate(parent);
+        }
+        permissions::permissions(p).map_err(err)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_file_attributes(
+    state: State<'_, Shared>,
+    path: String,
+    readonly: Option<bool>,
+    hidden: Option<bool>,
+    archive: Option<bool>,
+) -> CmdResult<Details> {
+    let st = state.inner().clone();
+    blocking(move || {
+        if fast_core::browse::is_loc(&path) || fast_core::remote::is_remote(&path) {
+            return Err("Attributes can only be modified on items on this computer.".into());
+        }
+        guard(&st, &path)?;
+        let p = Path::new(&path);
+        permissions::set_attributes(p, readonly, hidden, archive).map_err(err)?;
+        if let Some(parent) = p.parent() {
+            st.listings.lock().invalidate(parent);
+        }
+        let drives = st.drives.read().clone();
+        details::details(p, &drives).map_err(err)
+    })
+    .await
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct FolderStatsProgressEvent {
@@ -5794,6 +5853,23 @@ pub async fn show_properties(state: State<'_, Shared>, paths: Vec<String>) -> Cm
     blocking(move || {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         platform::show_properties(&paths).map_err(err)
+    })
+    .await
+}
+
+/// Explicitly open the OS's own Properties or Security dialog even when native_properties is disabled.
+#[tauri::command]
+pub async fn open_os_properties(paths: Vec<String>, page: Option<String>) -> CmdResult<bool> {
+    blocking(move || {
+        let local: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| !fast_core::browse::is_loc(p) && !fast_core::remote::is_remote(p))
+            .map(PathBuf::from)
+            .collect();
+        if local.is_empty() {
+            return Ok(false);
+        }
+        platform::show_properties_page(&local, page.as_deref()).map_err(err)
     })
     .await
 }

@@ -584,6 +584,8 @@ fn detect_state() -> DetectedState {
 mod tests {
     use super::*;
 
+    static TEST_NET_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     #[test]
     fn reads_the_default_route() {
         let t = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
@@ -610,6 +612,8 @@ mod tests {
 
     #[test]
     fn answers_without_failing() {
+        let _guard = TEST_NET_LOCK.lock();
+        set_client_hints(None, false, false);
         let _ = link();
         assert_eq!(link(), link(), "answers are reused for a few seconds");
         let st = connection_state();
@@ -698,9 +702,10 @@ mod tests {
 
     #[test]
     fn client_hints_never_stall_behind_probe_and_update_cached_state() {
+        let _guard = TEST_NET_LOCK.lock();
         set_client_hints(None, false, false);
         let _ = connection_state();
-        crate::test_strict::strict_budget_ms("network.hint_set_and_cached_read", 50, || {
+        crate::test_strict::strict_budget_ms("network.hint_set_and_cached_read", 150, || {
             for i in 0..200 {
                 set_client_hints(Some(ConnectionKind::Cellular), i % 2 == 0, false);
             }

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, type FilePermissions, type PermissionTriple, type UnixPermissions, type WindowsAce } from "../api";
 import { useStore } from "../store";
 import { maskAddresses } from "../util/path";
+import { Select } from "./CustomSelect";
 import { FileIcon, Icon } from "./Icons";
 
 export const WIN_ACL_LEVELS = [
@@ -94,20 +95,15 @@ function AceRow({
           {hasRights && <Icon name={expanded ? "expand" : "chevron"} size={10} />}
         </button>
         <div className="perm-ace-controls">
-          <select
+          <Select
             className="perm-level-select"
-            aria-label={`Access level for ${ace.name}`}
+            ariaLabel={`Access level for ${ace.name}`}
             value={ace.level === "Special" ? "" : levelVal}
+            options={WIN_ACL_LEVELS}
+            placeholder="Special"
             disabled={busy}
-            onChange={(e) => e.target.value && onChangeLevel(e.target.value)}
-          >
-            {ace.level === "Special" && <option value="">Special</option>}
-            {WIN_ACL_LEVELS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => val && onChangeLevel(val)}
+          />
           <button
             type="button"
             className="icon-button perm-remove-btn"
@@ -354,27 +350,23 @@ export function PermissionsDialog() {
                     disabled={busy}
                     onChange={(e) => setNewAccount(e.target.value)}
                   />
-                  <select
-                    aria-label="Access type"
+                  <Select
+                    ariaLabel="Access type"
                     value={newKind}
                     disabled={busy}
-                    onChange={(e) => setNewKind(e.target.value as "allow" | "deny")}
-                  >
-                    <option value="allow">Allow</option>
-                    <option value="deny">Deny</option>
-                  </select>
-                  <select
-                    aria-label="Permission level"
+                    options={[
+                      { value: "allow", label: "Allow" },
+                      { value: "deny", label: "Deny" },
+                    ]}
+                    onChange={(v) => setNewKind(v as "allow" | "deny")}
+                  />
+                  <Select
+                    ariaLabel="Permission level"
                     value={newLevel}
                     disabled={busy}
-                    onChange={(e) => setNewLevel(e.target.value)}
-                  >
-                    {WIN_ACL_LEVELS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={WIN_ACL_LEVELS}
+                    onChange={(v) => setNewLevel(v)}
+                  />
                   <button type="submit" className="secondary" disabled={busy || !newAccount.trim()}>
                     Apply
                   </button>

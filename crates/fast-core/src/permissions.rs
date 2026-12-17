@@ -1,8 +1,7 @@
-//! Read-only file and folder permissions inspection across platforms.
+//! File and folder permissions inspection and modification across platforms.
 //!
-//! * Windows: reads the NTFS security descriptor (owner, group, inheritance,
-//!   and DACL access control entries with resolved account names).
-//! * Unix: reads POSIX mode bits, special flags, and owner/group names.
+//! * Windows: reads and modifies the NTFS security descriptor / DACL entries and file attributes.
+//! * Unix: reads and modifies POSIX mode bits (`chmod`) and read-only state.
 
 use crate::{CoreError, Result};
 use serde::Serialize;
@@ -95,6 +94,154 @@ pub fn permissions(path: &Path) -> Result<FilePermissions> {
     let readonly = meta.permissions().readonly();
 
     platform_permissions(path, &name, is_dir, readonly, &lmeta, &meta)
+}
+
+/// Set or clear the standard read-only permission bit on `path`.
+pub fn set_readonly(path: &Path, readonly: bool) -> Result<()> {
+    let meta = fs::metadata(path).map_err(|e| CoreError::io(path, e))?;
+    let mut perms = meta.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(readonly);
+    fs::set_permissions(path, perms).map_err(|e| CoreError::io(path, e))
+}
+
+/// Modify OS file attributes (`readonly`, `hidden`, `archive`) on `path`.
+/// On Windows uses Win32 `SetFileAttributesW`; on Unix updates `readonly`.
+pub fn set_attributes(
+    path: &Path,
+    readonly: Option<bool>,
+    hidden: Option<bool>,
+    archive: Option<bool>,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN,
+            FILE_ATTRIBUTE_READONLY, INVALID_FILE_ATTRIBUTES,
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let cur = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        if cur == INVALID_FILE_ATTRIBUTES {
+            return Err(CoreError::io(path, std::io::Error::last_os_error()));
+        }
+        let mut next = cur;
+        if let Some(v) = readonly {
+            if v { next |= FILE_ATTRIBUTE_READONLY; } else { next &= !FILE_ATTRIBUTE_READONLY; }
+        }
+        if let Some(v) = hidden {
+            if v { next |= FILE_ATTRIBUTE_HIDDEN; } else { next &= !FILE_ATTRIBUTE_HIDDEN; }
+        }
+        if let Some(v) = archive {
+            if v { next |= FILE_ATTRIBUTE_ARCHIVE; } else { next &= !FILE_ATTRIBUTE_ARCHIVE; }
+        }
+        if unsafe { SetFileAttributesW(wide.as_ptr(), next) } == 0 {
+            return Err(CoreError::io(path, std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hidden, archive);
+        if let Some(v) = readonly {
+            set_readonly(path, v)?;
+        } else {
+            let _ = fs::metadata(path).map_err(|e| CoreError::io(path, e))?;
+        }
+        Ok(())
+    }
+}
+
+/// Update POSIX permission bits (`0o7777`) cleanly on Unix platforms.
+pub fn set_unix_mode(path: &Path, mode: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::metadata(path).map_err(|e| CoreError::io(path, e))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777)).map_err(|e| CoreError::io(path, e))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Err(CoreError::Unsupported("POSIX permissions"))
+    }
+}
+
+/// Validate and normalize Windows ACL account, kind (`"allow" | "deny" | "remove"`), and level (`"full" | "modify" | "read_execute" | "read" | "write"`).
+pub fn validate_windows_acl_request(account: &str, kind: &str, level: &str) -> Result<(String, &'static str, &'static str)> {
+    let clean_acct = account.trim();
+    if clean_acct.is_empty()
+        || clean_acct.len() > 256
+        || clean_acct.starts_with('/')
+        || clean_acct.chars().any(|c| c == '\0' || c.is_control())
+    {
+        return Err(CoreError::Invalid("Invalid Windows account or SID name.".into()));
+    }
+    let clean_kind = match kind.trim().to_ascii_lowercase().as_str() {
+        "allow" | "grant" => "allow",
+        "deny" => "deny",
+        "remove" | "revoke" => "remove",
+        _ => return Err(CoreError::Invalid("Invalid ACL action (expected allow, deny, or remove).".into())),
+    };
+    let clean_level = match level.trim().to_ascii_lowercase().as_str() {
+        "full" | "full_control" | "full control" | "f" => "F",
+        "modify" | "m" => "M",
+        "read_execute" | "read & execute" | "rx" => "RX",
+        "read" | "r" => "R",
+        "write" | "w" => "W",
+        _ if clean_kind == "remove" => "",
+        _ => return Err(CoreError::Invalid("Invalid permission level (expected Full control, Modify, Read & execute, Read, or Write).".into())),
+    };
+    Ok((clean_acct.to_string(), clean_kind, clean_level))
+}
+
+/// Build validated `icacls` command arguments without shell expansion.
+pub fn icacls_args(path: &Path, account: &str, kind: &str, level: &str) -> Result<Vec<std::ffi::OsString>> {
+    let (acct, norm_kind, perm_code) = validate_windows_acl_request(account, kind, level)?;
+    let mut args = vec![path.as_os_str().to_os_string()];
+    match norm_kind {
+        "remove" => {
+            args.push("/remove".into());
+            args.push(acct.into());
+        }
+        "deny" => {
+            args.push("/deny".into());
+            args.push(format!("{acct}:({perm_code})").into());
+        }
+        _ => {
+            args.push("/grant".into());
+            args.push(format!("{acct}:({perm_code})").into());
+        }
+    }
+    Ok(args)
+}
+
+/// Grant, deny, or remove an access control entry on Windows via `icacls`.
+pub fn set_windows_access(path: &Path, account: &str, kind: &str, level: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let args = icacls_args(path, account, kind, level)?;
+        let out = std::process::Command::new("icacls")
+            .args(&args)
+            .output()
+            .map_err(|e| CoreError::io(path, e))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let msg = if !stderr.trim().is_empty() { stderr.trim().to_string() } else { stdout.trim().to_string() };
+            return Err(CoreError::Invalid(if msg.is_empty() {
+                "Windows refused the permission change (administrator rights may be required).".into()
+            } else {
+                msg
+            }));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, account, kind, level);
+        Err(CoreError::Unsupported("Windows ACLs"))
+    }
 }
 
 #[cfg(windows)]
@@ -653,5 +800,50 @@ mod tests {
                 }
             });
         });
+    }
+
+    #[test]
+    fn set_readonly_and_attributes_modify_metadata_cleanly() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("attr_edit.txt");
+        fs::write(&file, b"editable").unwrap();
+
+        set_readonly(&file, true).unwrap();
+        assert!(permissions(&file).unwrap().readonly);
+
+        set_attributes(&file, Some(false), Some(true), Some(true)).unwrap();
+        assert!(!permissions(&file).unwrap().readonly);
+
+        #[cfg(windows)]
+        {
+            let det = crate::details::details(&file, &[]).unwrap();
+            assert!(det.attributes.iter().any(|a| a == "Hidden"), "expected Hidden attribute in {:?}", det.attributes);
+            assert!(det.attributes.iter().any(|a| a == "Archive"), "expected Archive attribute in {:?}", det.attributes);
+            set_attributes(&file, Some(false), Some(false), Some(false)).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            set_unix_mode(&file, 0o640).unwrap();
+            assert_eq!(permissions(&file).unwrap().unix.unwrap().octal, "640");
+        }
+    }
+
+    #[test]
+    fn validates_windows_acl_args_strictly() {
+        assert_eq!(
+            icacls_args(Path::new("C:\\test.txt"), "Users", "allow", "Modify").unwrap(),
+            vec![std::ffi::OsString::from("C:\\test.txt"), "/grant".into(), "Users:(M)".into()]
+        );
+        assert_eq!(
+            icacls_args(Path::new("C:\\test.txt"), "Everyone", "deny", "Write").unwrap(),
+            vec![std::ffi::OsString::from("C:\\test.txt"), "/deny".into(), "Everyone:(W)".into()]
+        );
+        assert_eq!(
+            icacls_args(Path::new("C:\\test.txt"), "Users", "remove", "").unwrap(),
+            vec![std::ffi::OsString::from("C:\\test.txt"), "/remove".into(), "Users".into()]
+        );
+        assert!(icacls_args(Path::new("C:\\test.txt"), "", "allow", "R").is_err());
+        assert!(icacls_args(Path::new("C:\\test.txt"), "/grant", "allow", "R").is_err());
+        assert!(icacls_args(Path::new("C:\\test.txt"), "Users", "bogus", "R").is_err());
     }
 }

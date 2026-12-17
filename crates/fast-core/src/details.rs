@@ -2102,6 +2102,62 @@ impl FolderStatsCache {
         self.map.is_empty()
     }
 
+    /// Remove one exact cached directory entry from RAM, dirty queue, and Tier-2 disk storage.
+    pub fn remove_exact(&mut self, dir: &Path) -> bool {
+        let key = stats_cache_key(dir);
+        let removed_ram = self.map.remove(&key).is_some();
+        let removed_dirty = self.dirty.remove(&key).is_some();
+        if removed_ram {
+            self.order.retain(|k| k != &key);
+        }
+        let mut removed_disk = false;
+        if let Some(d) = &self.disk_dir {
+            removed_disk = fs::remove_file(stats_disk_file(d, &key)).is_ok();
+        }
+        removed_ram || removed_dirty || removed_disk
+    }
+
+    /// Prune RAM, dirty, and cached entries strictly under `root` whose normalized key is absent from `live_norm_keys`.
+    pub fn prune_missing_under(
+        &mut self,
+        root: &Path,
+        live_norm_keys: &std::collections::HashSet<String>,
+    ) -> usize {
+        let rule = stats_cache_key(root);
+        let drop_keys: Vec<String> = self
+            .map
+            .keys()
+            .filter(|k| key_is_under(k.as_str(), &rule) && k.as_str() != rule.as_str() && !live_norm_keys.contains(*k))
+            .cloned()
+            .collect();
+        let mut removed = 0usize;
+        for k in &drop_keys {
+            self.map.remove(k);
+            self.dirty.remove(k);
+            if let Some(d) = &self.disk_dir {
+                let _ = fs::remove_file(stats_disk_file(d, k));
+            }
+            removed += 1;
+        }
+        if !drop_keys.is_empty() {
+            self.order.retain(|k| !drop_keys.iter().any(|d| d == k));
+        }
+        let dirty_drop: Vec<String> = self
+            .dirty
+            .keys()
+            .filter(|k| key_is_under(k.as_str(), &rule) && k.as_str() != rule.as_str() && !live_norm_keys.contains(*k))
+            .cloned()
+            .collect();
+        for k in dirty_drop {
+            self.dirty.remove(&k);
+            if let Some(d) = &self.disk_dir {
+                let _ = fs::remove_file(stats_disk_file(d, &k));
+            }
+            removed += 1;
+        }
+        removed
+    }
+
     /// Invalidate any cached entry that either contains `dir` (ancestors) or lies inside `dir`.
     pub fn invalidate_affecting(&mut self, dir: &Path) {
         let key = stats_cache_key(dir);
@@ -3029,5 +3085,13 @@ mod tests {
         assert_eq!(ancestors[0].1.total_bytes, combined.total_bytes + 4096);
         assert_eq!(cache.get(d.path(), 120, 3600).unwrap().total_bytes, combined.total_bytes + 4096);
         assert_eq!(cache.get(&photos, 120, 3600).unwrap().total_bytes, photos_stats.total_bytes);
+
+        let mut live = std::collections::HashSet::new();
+        live.insert(crate::foldercache::norm_key(&docs.to_string_lossy()));
+        let dropped = cache.prune_missing_under(d.path(), &live);
+        assert_eq!(dropped, 1);
+        assert!(cache.get(&photos, 120, 3600).is_none());
+        assert!(cache.get(&docs, 120, 3600).is_some());
+        assert!(cache.get(d.path(), 120, 3600).is_some());
     }
 }

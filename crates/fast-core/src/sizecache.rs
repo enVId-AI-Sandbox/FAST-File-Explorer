@@ -598,6 +598,53 @@ impl SizeCache {
         (dir_items, dir_bytes, self.map.len(), total_bytes)
     }
 
+    /// Enumerate all cached folder entries at or under `root` in a single fast pass over RAM.
+    pub fn entries_under(&self, root: &Path) -> Vec<(PathBuf, SizeEntry, SizeMeta)> {
+        let rule = root.to_string_lossy().into_owned();
+        let mut out = Vec::new();
+        for (k, entry) in &self.map {
+            if crate::cachepolicy::is_under(Path::new(k), &rule) {
+                let meta = self.meta.get(k).copied().unwrap_or_default();
+                out.push((PathBuf::from(k), *entry, meta));
+            }
+        }
+        out
+    }
+
+    /// Prune any cached entries strictly under `root` whose normalized key is absent from `live_norm_keys`,
+    /// returning the removed paths so sibling caches can also drop deleted directories cleanly.
+    pub fn prune_missing_under(
+        &mut self,
+        root: &Path,
+        live_norm_keys: &std::collections::HashSet<String>,
+    ) -> Vec<PathBuf> {
+        let rule = root.to_string_lossy().into_owned();
+        let root_norm = crate::foldercache::norm_key(&rule);
+        let gone_keys: Vec<String> = self
+            .map
+            .keys()
+            .filter(|k| {
+                if !crate::cachepolicy::is_under(Path::new(k), &rule) {
+                    return false;
+                }
+                let nk = crate::foldercache::norm_key(k);
+                nk != root_norm && !live_norm_keys.contains(&nk)
+            })
+            .cloned()
+            .collect();
+        if gone_keys.is_empty() {
+            return Vec::new();
+        }
+        self.dirty = true;
+        gone_keys
+            .into_iter()
+            .filter_map(|k| {
+                self.meta.remove(&k);
+                self.map.remove(&k).map(|_| PathBuf::from(k))
+            })
+            .collect()
+    }
+
     /// Writes the file if anything changed since the last save.
     pub fn save(&mut self, file: &Path) -> crate::Result<()> {
         if let Some(bytes) = self.take_save_bytes()? {
@@ -886,5 +933,33 @@ mod tests {
         assert_eq!(reused[0].0, big_unchanged);
         assert_eq!(reused[0].1.bytes, 90 * 1024 * 1024 * 1024);
         assert_eq!(dirty, vec![touched_sub, brand_new]);
+    }
+
+    #[test]
+    fn entries_under_and_prune_missing_under_remove_only_deleted_descendants() {
+        let mut c = SizeCache::default();
+        let root = Path::new("/pool");
+        let keep_a = Path::new("/pool/alpha");
+        let keep_b = Path::new("/pool/alpha/sub");
+        let ghost = Path::new("/pool/deleted_dir");
+        let outside = Path::new("/other/kept");
+        for (p, sz) in [(root, 500), (keep_a, 300), (keep_b, 100), (ghost, 200), (outside, 999)] {
+            c.put_full(p, sz, 2, 1, 1000, true, 50);
+        }
+        let under = c.entries_under(root);
+        assert_eq!(under.len(), 4);
+
+        let mut live = std::collections::HashSet::new();
+        live.insert(crate::foldercache::norm_key(&keep_a.to_string_lossy()));
+        live.insert(crate::foldercache::norm_key(&keep_b.to_string_lossy()));
+
+        let removed = c.prune_missing_under(root, &live);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(crate::foldercache::norm_key(&removed[0].to_string_lossy()), crate::foldercache::norm_key("/pool/deleted_dir"));
+        assert!(c.get(root).is_some());
+        assert!(c.get(keep_a).is_some());
+        assert!(c.get(keep_b).is_some());
+        assert!(c.get(ghost).is_none());
+        assert!(c.get(outside).is_some());
     }
 }

@@ -627,14 +627,26 @@ pub fn run_elevated(program: &Path, args: &[String]) -> Result<Elevation> {
 // Properties
 // ---------------------------------------------------------------------------
 
-/// Ask the OS to show its own properties window for `paths`. Returns false
-/// when the OS has none for this request (several items on Windows, no file
-/// manager service on Linux, mobile); the caller then shows the app's own.
-#[cfg(windows)]
+/// Normalizes an optional requested native properties sheet tab (`"General"` or `"Security"`).
+pub fn normalize_properties_page(page: Option<&str>) -> Option<&'static str> {
+    match page?.trim().to_ascii_lowercase().as_str() {
+        "security" | "permissions" => Some("Security"),
+        "general" => Some("General"),
+        _ => None,
+    }
+}
+
+/// Ask the OS to show its own properties window for `paths` (optionally focused on `page`, e.g. `"Security"`).
+/// Returns false when the OS has none for this request (several items on Windows, no file manager service on Linux, mobile).
 pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
+    show_properties_page(paths, None)
+}
+
+#[cfg(windows)]
+pub fn show_properties_page(paths: &[std::path::PathBuf], page: Option<&str>) -> Result<bool> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::Shell::{SHObjectProperties, ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHOP_FILEPATH};
     use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, SW_SHOW};
 
     // The shell's properties verb takes one item. Several items use the
@@ -642,6 +654,8 @@ pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
     let [path] = paths else { return Ok(false) };
     let file: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let verb: Vec<u16> = "properties".encode_utf16().chain(std::iter::once(0)).collect();
+    let page_norm = normalize_properties_page(page);
+    let page_wide: Option<Vec<u16>> = page_norm.map(|p| p.encode_utf16().chain(std::iter::once(0)).collect());
     let (tx, rx) = std::sync::mpsc::channel();
     // The window belongs to the thread that asked for it, so that thread needs
     // COM and a message loop for as long as the shell is setting it up.
@@ -649,13 +663,18 @@ pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
         .name("properties".into())
         .spawn(move || unsafe {
             CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
-            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
-            info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-            info.fMask = SEE_MASK_INVOKEIDLIST;
-            info.lpVerb = verb.as_ptr();
-            info.lpFile = file.as_ptr();
-            info.nShow = SW_SHOW;
-            let ok = ShellExecuteExW(&mut info) != 0;
+            let page_ptr = page_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+            let mut ok = SHObjectProperties(std::ptr::null_mut(), SHOP_FILEPATH as u32, file.as_ptr(), page_ptr) != 0;
+            if !ok {
+                let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+                info.fMask = SEE_MASK_INVOKEIDLIST;
+                info.lpVerb = verb.as_ptr();
+                info.lpFile = file.as_ptr();
+                info.lpParameters = page_ptr;
+                info.nShow = SW_SHOW;
+                ok = ShellExecuteExW(&mut info) != 0;
+            }
             let _ = tx.send(ok);
             let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
             let mut msg: MSG = std::mem::zeroed();
@@ -673,7 +692,7 @@ pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
+pub fn show_properties_page(paths: &[std::path::PathBuf], _page: Option<&str>) -> Result<bool> {
     let [path] = paths else { return Ok(false) };
     let quoted = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     let status = Command::new("osascript")
@@ -689,7 +708,7 @@ pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
 }
 
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
-pub fn show_properties(paths: &[std::path::PathBuf]) -> Result<bool> {
+pub fn show_properties_page(paths: &[std::path::PathBuf], _page: Option<&str>) -> Result<bool> {
     if paths.is_empty() {
         return Ok(false);
     }
@@ -764,7 +783,7 @@ pub fn run_elevated(_program: &Path, _args: &[String]) -> Result<Elevation> {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn show_properties(_paths: &[std::path::PathBuf]) -> Result<bool> {
+pub fn show_properties_page(_paths: &[std::path::PathBuf], _page: Option<&str>) -> Result<bool> {
     Ok(false)
 }
 
@@ -861,6 +880,14 @@ mod tests {
         let here = std::env::current_dir().unwrap();
         let root = drive_root(&here);
         assert!(here.starts_with(&root));
+    }
+    #[test]
+    fn normalizes_properties_page_names() {
+        assert_eq!(normalize_properties_page(Some("security")), Some("Security"));
+        assert_eq!(normalize_properties_page(Some("Permissions")), Some("Security"));
+        assert_eq!(normalize_properties_page(Some(" general ")), Some("General"));
+        assert_eq!(normalize_properties_page(Some("unknown")), None);
+        assert_eq!(normalize_properties_page(None), None);
     }
 }
 

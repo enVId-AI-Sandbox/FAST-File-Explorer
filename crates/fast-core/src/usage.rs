@@ -1876,4 +1876,83 @@ mod tests {
         });
         assert_eq!(bulk_res.file_count, 10_000);
     }
+
+    #[test]
+    fn scan_with_cache_concurrent_incremental_reuse_hits_perf_budget() {
+        let d = tempfile::tempdir().unwrap();
+        let mut leaves = Vec::with_capacity(20);
+        for i in 0..20 {
+            let sub = d.path().join(format!("mod_{i:02}"));
+            fs::create_dir_all(&sub).unwrap();
+            for j in 0..20 {
+                fs::write(sub.join(format!("item_{j:02}.dat")), vec![5u8; 128]).unwrap();
+            }
+            leaves.push(sub);
+        }
+        let first_opts = UsageOptions {
+            threads: 4,
+            collect_cache: true,
+            tree: TreeOptions { min_fraction: 0.0, ..Default::default() },
+            skip: vec![],
+            ..Default::default()
+        };
+        let (first_analysis, first_sync) = scan_with_cache(d.path(), &first_opts).unwrap();
+        assert_eq!(first_analysis.file_count, 400);
+        assert_eq!(first_analysis.total_bytes, 400 * 128);
+
+        // Cache all 20 leaf records keyed by path.
+        let mut cached_leaves: HashMap<PathBuf, (ScannedDirRecord, i64)> = HashMap::new();
+        for rec in first_sync.live_dirs {
+            if rec.folders == 0 && rec.path != d.path() {
+                let mt = rec.dir_mtime_ms.max(1);
+                cached_leaves.insert(rec.path.clone(), (rec, mt));
+            }
+        }
+        assert_eq!(cached_leaves.len(), 20);
+
+        // Modify leaf #7 externally (force mtime drift so filesystem timestamp granularity never interferes).
+        let dirty_leaf = leaves[7].clone();
+        fs::write(dirty_leaf.join("added.dat"), vec![9u8; 256]).unwrap();
+        if let Some((_, mt)) = cached_leaves.get_mut(&dirty_leaf) {
+            *mt = mt.saturating_sub(10_000);
+        }
+
+        let lookup = |p: &Path, live_mt: Option<i64>| -> Option<CachedSubtreeHit> {
+            let (rec, cached_mt) = cached_leaves.get(p)?;
+            if live_mt.is_none_or(|m| m != *cached_mt) {
+                return None;
+            }
+            Some(CachedSubtreeHit {
+                bytes: rec.bytes,
+                files: rec.files,
+                folders: 0,
+                dir_mtime_ms: *cached_mt,
+                empty_folders: rec.empty_folders,
+                max_depth: rec.max_depth,
+                by_type: rec.by_type.iter().map(|t| (t.extension.clone(), t.count, t.bytes)).collect(),
+                largest: rec.largest.iter().map(|l| (l.value.max(0) as u64, l.path.clone(), 0)).collect(),
+                newest: None,
+                oldest: None,
+            })
+        };
+
+        let (second_analysis, second_sync) = crate::test_strict::strict_budget_ms("usage.incremental_cache_rescan", 250, || {
+            scan_with_cache(
+                d.path(),
+                &UsageOptions {
+                    threads: 4,
+                    cache_lookup: Some(&lookup),
+                    collect_cache: true,
+                    tree: TreeOptions { min_fraction: 0.0, ..Default::default() },
+                    skip: vec![],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        });
+        assert_eq!(second_analysis.file_count, 401);
+        assert_eq!(second_analysis.total_bytes, 400 * 128 + 256);
+        assert_eq!(second_sync.cache_hits, 19, "19 unchanged leaves must skip file reads via shared cache");
+        assert_eq!(second_sync.scanned_dirs, 2, "only root and modified leaf #7 scan on disk");
+    }
 }

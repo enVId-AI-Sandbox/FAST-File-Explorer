@@ -9918,4 +9918,100 @@ mod cache_activity_tests {
         assert_eq!(cached_listing.len(), 1);
         assert_eq!(cached_listing[0].name, "note.txt");
     }
+
+    #[test]
+    fn disk_usage_cache_sync_persists_across_reloads_and_feeds_explorer_and_analyzer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path().join("scan_src");
+        let assets = data_root.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("tex.png"), vec![4u8; 8_192]).unwrap();
+
+        let sizes_file = tmp.path().join("cache_base/sizes.bin");
+        let stats_dir = tmp.path().join("cache_base/folder-stats");
+        let listings_dir = tmp.path().join("cache_base/listings");
+        std::fs::create_dir_all(&stats_dir).unwrap();
+        std::fs::create_dir_all(&listings_dir).unwrap();
+
+        let stats_lock = parking_lot::Mutex::new(fast_core::details::FolderStatsCache::with_disk(
+            32,
+            Some(stats_dir.clone()),
+            true,
+            16,
+        ));
+        let sizes_lock = parking_lot::Mutex::new(fast_core::sizecache::SizeCache::default());
+        let listings_lock = parking_lot::Mutex::new(fast_core::foldercache::FolderCache::new(
+            32,
+            600,
+            Some(listings_dir.clone()),
+            true,
+            16,
+        ));
+
+        let (_, sync) = fast_core::usage::scan_with_cache(
+            &data_root,
+            &fast_core::usage::UsageOptions {
+                threads: 1,
+                collect_cache: true,
+                skip: Vec::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let now = 8_000u64;
+        super::apply_usage_cache_sync(
+            &data_root,
+            &sync,
+            &stats_lock,
+            &sizes_lock,
+            &listings_lock,
+            now,
+            10_000,
+            false,
+            &|_| true,
+        );
+
+        // Persist sizes, folder stats, and directory listings to disk.
+        sizes_lock.lock().save(&sizes_file).unwrap();
+        if let Some((dir, max_b, items)) = stats_lock.lock().take_dirty_for_disk() {
+            fast_core::details::flush_stats_to_disk(&dir, max_b, &items).unwrap();
+        }
+        let dirty_listings = listings_lock.lock().take_all_dirty();
+        fast_core::foldercache::flush_items_to_disk(&listings_dir, &dirty_listings, u64::MAX).unwrap();
+
+        // Reload fresh cache instances simulating cold app restart.
+        let reloaded_sizes = parking_lot::Mutex::new(fast_core::sizecache::SizeCache::load(&sizes_file));
+        let reloaded_stats = parking_lot::Mutex::new(fast_core::details::FolderStatsCache::with_disk(
+            32,
+            Some(stats_dir),
+            true,
+            16,
+        ));
+
+        assert_eq!(reloaded_sizes.lock().get(&assets).unwrap().bytes, 8_192);
+        assert!(reloaded_stats.lock().get_or_load(&assets, now + 5, 3600).is_some());
+        let (disk_entries, _, _, _) = fast_core::foldercache::read_disk_entry(
+            &listings_dir,
+            &assets.to_string_lossy(),
+            false,
+            600,
+            now + 5,
+        )
+        .expect("Disk Usage persisted listing must load from Tier-2 disk cache after restart");
+        assert_eq!(disk_entries.len(), 1);
+        assert_eq!(disk_entries[0].name, "tex.png");
+
+        let instant = super::synthesize_analysis_from_caches(
+            &reloaded_stats,
+            &reloaded_sizes,
+            &data_root,
+            now + 5,
+            3600,
+            &fast_core::treemap::TreeOptions { min_fraction: 0.0, ..Default::default() },
+        )
+        .expect("reloaded shared caches must synthesize Disk Usage cleanly");
+        assert_eq!(instant.total_bytes, 8_192);
+        assert_eq!(instant.file_count, 1);
+    }
 }

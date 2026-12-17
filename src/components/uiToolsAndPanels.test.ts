@@ -250,4 +250,20 @@ describe("UI Feature Panels, Transfers, Terminal, Metrics & Tools", () => {
     assertUiRender("UserCommands/ButtonBar", () => createElement(TypedButtonBar), { allowEmpty: true });
     assertUiRender("UserCommands/CommandLine", () => createElement(TypedCommandLine), { allowEmpty: true });
   });
+
+  it("renders AnalyzerView cleanly across Windows, macOS, and Linux drive targets within strict budget", () => {
+    for (const [os, path] of [
+      ["windows", "C:\\"],
+      ["macos", "/System/Volumes/Data"],
+      ["linux", "/mnt/data"],
+    ] as const) {
+      setupUiTestEnv(os);
+      assertUiRender(`Analyzer/${os}`, () => createElement(AnalyzerView, { path }), {
+        repeats: 4,
+        maxMs: 80,
+        mustContain: ["Measuring"],
+      });
+      teardownUiTestEnv();
+    }
+  });
 });

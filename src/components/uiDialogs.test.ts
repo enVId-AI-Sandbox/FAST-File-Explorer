@@ -1,5 +1,5 @@
 import { createElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDragView } from "../dnd";
 import { useStore } from "../store";
 import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../test/uiTestHarness";
@@ -13,7 +13,15 @@ import { MacAccessHelp, MacAccessNote, MacAccessPanel, MacAccessPrompt } from ".
 import { MergeOffer } from "./MergeOffer";
 import { NetworkSignIn } from "./NetworkSignIn";
 import { Notices } from "./Notices";
-import { Dialog, DragOverlay, OpenWithDialog, PropertiesDialog, Toast } from "./Overlays";
+import {
+  Dialog,
+  DragOverlay,
+  isLocalPropertiesTarget,
+  OpenWithDialog,
+  parseDetailsArchiveFlag,
+  PropertiesDialog,
+  Toast,
+} from "./Overlays";
 import { PermissionsDialog } from "./PermissionsDialog";
 import { QuickSearchModal } from "./QuickSearchModal";
 
@@ -87,7 +95,16 @@ describe("UI Dialogs, Overlays, Context Menus & Notices", () => {
 
     assertUiRender("Overlays/Dialog-open", () => createElement(Dialog), { mustContain: ["Create folder", "Enter folder name"] });
     assertUiRender("Overlays/Toast-open", () => createElement(Toast), { mustContain: ["Copied 3 items"] });
-    assertUiRender("Overlays/Properties-open", () => createElement(PropertiesDialog), { mustContain: ["Properties"] });
+    assertUiRender("Overlays/Properties-open", () => createElement(PropertiesDialog), {
+      mustContain: ["Properties", "Read-only", "Hidden", "Archive", "Permissions", "Open OS Properties"],
+    });
+    expect(isLocalPropertiesTarget(["C:\\Users\\test\\report.pdf"])).toBe("C:\\Users\\test\\report.pdf");
+    expect(isLocalPropertiesTarget(["/home/user/notes.txt"])).toBe("/home/user/notes.txt");
+    expect(isLocalPropertiesTarget(["C:\\a", "C:\\b"])).toBeNull();
+    expect(isLocalPropertiesTarget(["ssh://server/var/log"])).toBeNull();
+    expect(isLocalPropertiesTarget(["archive:C:\\demo.zip!/"])).toBeNull();
+    expect(parseDetailsArchiveFlag(["Hidden", "Archive"])).toBe(true);
+    expect(parseDetailsArchiveFlag(["Read-only"])).toBe(false);
     assertUiRender("Overlays/Drag-open", () => createElement(DragOverlay), { mustContain: ["report.pdf"] });
     assertUiRender("Overlays/OpenWith-open", () => createElement(OpenWithDialog), { mustContain: ["archive.zip"] });
   });

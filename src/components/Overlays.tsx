@@ -3,13 +3,13 @@
 import { forgetOpeners } from "../util/opener";
 import { useEffect, useRef, useState } from "react";
 import { useDragView } from "../dnd";
-import { api, type OpenApp, type OpenChoices } from "../api";
+import { api, type Details, type OpenApp, type OpenChoices } from "../api";
 import { useStore, type DialogRequest } from "../store";
 import { formatDate, formatSize } from "../util/format";
 import { looksLikeError } from "../util/errorText";
 import { Thumb } from "./Thumb";
 import { adv } from "../settings/advanced";
-import { baseName } from "../util/path";
+import { baseName, dirKey, parentPath } from "../util/path";
 import { pickFile } from "../util/pickFile";
 import { DetailsPane } from "./DetailsPane";
 import { Icon } from "./Icons";
@@ -134,11 +134,83 @@ export function Toast() {
   );
 }
 
-/** Our own Properties window, for systems without one (or when it is switched off). */
+export function isLocalPropertiesTarget(paths: string[] | null): string | null {
+  if (!paths || paths.length !== 1) return null;
+  const p = paths[0];
+  if (!p || /^(archive:|ssh:\/\/|sftp:\/\/|ftp:\/\/|mtp:\/\/|trash:|drives:|home:|usage:)/i.test(p)) return null;
+  return p;
+}
+
+export function parseDetailsArchiveFlag(attributes: string[]): boolean {
+  return attributes.some((a) => a.toLowerCase() === "archive");
+}
+
+/** In-app editable Properties window with an always-available escape hatch to the native OS Properties sheet. */
 export function PropertiesDialog() {
   const paths = useStore((s) => s.properties);
+  const os = useStore((s) => s.info?.os);
+  const singleTarget = isLocalPropertiesTarget(paths);
+  const [details, setDetails] = useState<Details | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDetails(null);
+    setError(null);
+    setBusy(false);
+    if (!singleTarget) return;
+    let alive = true;
+    api
+      .getDetails(singleTarget)
+      .then((d) => alive && setDetails(d))
+      .catch((e) => alive && setError(String(e)));
+    return () => {
+      alive = false;
+    };
+  }, [singleTarget]);
+
   if (!paths) return null;
   const close = () => useStore.setState({ properties: null });
+
+  const toggleAttribute = async (patch: { readonly?: boolean; hidden?: boolean; archive?: boolean }) => {
+    if (!singleTarget || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.setFileAttributes({ path: singleTarget, ...patch });
+      setDetails(updated);
+      const tKey = dirKey(singleTarget);
+      const p = parentPath(singleTarget);
+      const pKey = p ? dirKey(p) : "";
+      useStore.setState((s) => ({
+        dirVersion: {
+          ...s.dirVersion,
+          ...(tKey ? { [tKey]: (s.dirVersion[tKey] ?? 0) + 1 } : {}),
+          ...(pKey ? { [pKey]: (s.dirVersion[pKey] ?? 0) + 1 } : {}),
+        },
+      }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openOsWindow = async () => {
+    setError(null);
+    try {
+      const ok = await api.openOsProperties(paths, "General");
+      if (!ok) {
+        setError("No native OS Properties dialog is available for this selection.");
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const isWin = !os || os === "windows";
+  const archiveChecked = details ? parseDetailsArchiveFlag(details.attributes) : false;
+
   return (
     <div className="modal-backdrop" onMouseDown={close}>
       <div
@@ -151,11 +223,78 @@ export function PropertiesDialog() {
       >
         <div className="dialog-title-row">
           <h3>Properties</h3>
+          <span className="grow" />
           <button className="icon-button" aria-label="Close" onClick={close} autoFocus>
             <Icon name="close" />
           </button>
         </div>
+
+        {singleTarget && (
+          <div className="properties-attr-bar" aria-label="Editable file attributes">
+            <label>
+              <input
+                type="checkbox"
+                checked={details?.readonly ?? false}
+                disabled={busy || !details}
+                onChange={() => details && void toggleAttribute({ readonly: !details.readonly })}
+              />
+              <span>Read-only</span>
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={details?.hidden ?? false}
+                disabled={busy || !details}
+                onChange={() => details && void toggleAttribute({ hidden: !details.hidden })}
+              />
+              <span>Hidden</span>
+            </label>
+            {isWin && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={archiveChecked}
+                  disabled={busy || !details}
+                  onChange={() => details && void toggleAttribute({ archive: !archiveChecked })}
+                />
+                <span>Archive</span>
+              </label>
+            )}
+            <span className="grow" />
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => useStore.setState({ properties: null, permissionsFor: singleTarget })}
+            >
+              Permissions…
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <p className="dialog-error" role="alert">
+            {error}
+          </p>
+        )}
+
         <DetailsPane paths={paths} embedded />
+
+        <div className="properties-footer">
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void openOsWindow()}
+            title="Open the original OS Properties dialog"
+          >
+            Open OS Properties…
+          </button>
+          <span className="grow" />
+          <button type="button" className="primary" onClick={close}>
+            Close
+          </button>
+        </div>
       </div>
     </div>
   );

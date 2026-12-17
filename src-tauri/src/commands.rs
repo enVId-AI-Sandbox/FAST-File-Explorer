@@ -4589,9 +4589,212 @@ fn live_activity_wanted(st: &crate::state::AppState) -> bool {
     }
 }
 
+fn synthesize_analysis_from_caches(
+    folder_stats: &parking_lot::Mutex<fast_core::details::FolderStatsCache>,
+    folder_sizes: &parking_lot::Mutex<fast_core::sizecache::SizeCache>,
+    root: &Path,
+    now_u64: u64,
+    ttl_secs: u64,
+    tree_opts: &fast_core::treemap::TreeOptions,
+) -> Option<Analysis> {
+    let cached_entries = folder_sizes.lock().entries_under(root);
+    let mut nodes: Vec<usage::CachedFolderNode> = Vec::with_capacity(cached_entries.len().max(1));
+    let mut seen_root = false;
+    let root_norm = fast_core::foldercache::norm_key(&root.to_string_lossy());
+    {
+        let mut sc = folder_stats.lock();
+        if let Some(root_stats) = sc.get_or_load(root, now_u64, ttl_secs) {
+            seen_root = true;
+            nodes.push(usage::CachedFolderNode {
+                path: root.to_path_buf(),
+                stats: root_stats,
+            });
+        }
+        for (p, entry, meta) in cached_entries {
+            if !meta.complete {
+                continue;
+            }
+            let pk = fast_core::foldercache::norm_key(&p.to_string_lossy());
+            if pk == root_norm {
+                if seen_root {
+                    continue;
+                }
+                seen_root = true;
+            }
+            let stats = sc.get_or_load(&p, now_u64, ttl_secs).unwrap_or(FolderStats {
+                files: entry.files,
+                folders: meta.folders,
+                total_bytes: entry.bytes,
+                max_depth: 0,
+                largest: Vec::new(),
+                by_type: Vec::new(),
+                newest: None,
+                oldest: None,
+                empty_folders: 0,
+                complete: meta.complete,
+            });
+            nodes.push(usage::CachedFolderNode { path: p, stats });
+        }
+    }
+    if nodes.is_empty() {
+        return None;
+    }
+    usage::analysis_from_cached_entries(root, &nodes, tree_opts)
+}
+
+fn lookup_usage_cached_subtree(
+    folder_stats: &parking_lot::Mutex<fast_core::details::FolderStatsCache>,
+    folder_sizes: &parking_lot::Mutex<fast_core::sizecache::SizeCache>,
+    dir: &Path,
+    live_mtime_ms: Option<i64>,
+    now_u64: u64,
+    fresh_secs: u64,
+) -> Option<usage::CachedSubtreeHit> {
+    let live_mt = live_mtime_ms.filter(|&m| m > 0)?;
+    let (stats, stats_mt, saved_at) = {
+        let mut sc = folder_stats.lock();
+        sc.get_with_meta(dir, now_u64, LONG_TERM_STATS_TTL_SECS)?
+    };
+    // Only skip scanning when this folder has zero subdirectories (a leaf folder) so external
+    // modifications or new/deleted folders inside nested branches are always detected cleanly.
+    if !stats.complete || stats.folders > 0 || stats_mt <= 0 || stats_mt != live_mt {
+        return None;
+    }
+    let size_fresh = folder_sizes
+        .try_lock()
+        .and_then(|sz| sz.get_full(dir))
+        .is_some_and(|(e, m)| m.complete && (fresh_secs == 0 || now_u64.saturating_sub(e.at) < fresh_secs));
+    let stats_fresh = fresh_secs == 0 || now_u64.saturating_sub(saved_at) < fresh_secs;
+    if !size_fresh && !stats_fresh {
+        return None;
+    }
+    Some(usage::CachedSubtreeHit {
+        bytes: stats.total_bytes,
+        files: stats.files,
+        folders: stats.folders,
+        dir_mtime_ms: stats_mt,
+        empty_folders: stats.empty_folders,
+        max_depth: stats.max_depth,
+        by_type: stats
+            .by_type
+            .iter()
+            .map(|t| (t.extension.clone(), t.count, t.bytes))
+            .collect(),
+        largest: stats
+            .largest
+            .iter()
+            .map(|l| (l.value.max(0) as u64, l.path.clone(), 0))
+            .collect(),
+        newest: stats.newest.as_ref().map(|n| (n.path.clone(), n.value)),
+        oldest: stats.oldest.as_ref().map(|o| (o.path.clone(), o.value)),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_usage_cache_sync(
+    root: &Path,
+    sync: &usage::CacheSyncOutput,
+    folder_stats: &parking_lot::Mutex<fast_core::details::FolderStatsCache>,
+    folder_sizes: &parking_lot::Mutex<fast_core::sizecache::SizeCache>,
+    listings: &parking_lot::Mutex<fast_core::foldercache::FolderCache>,
+    now_u64: u64,
+    max_size_entries: usize,
+    show_hidden: bool,
+    allow_ram_fn: &dyn Fn(&str) -> bool,
+) {
+    // 1) Identify directories previously cached under any enumerated parent that are no longer on disk.
+    let parent_children: std::collections::HashMap<String, std::collections::HashSet<String>> = sync
+        .visited_parents
+        .iter()
+        .map(|(p, kids)| {
+            (
+                fast_core::foldercache::norm_key(&p.to_string_lossy()),
+                kids.iter().cloned().collect(),
+            )
+        })
+        .collect();
+    let existing_cached = folder_sizes.lock().entries_under(root);
+    let mut deleted_subtrees: Vec<PathBuf> = Vec::new();
+    for (cached_path, _, _) in existing_cached {
+        let Some(parent) = cached_path.parent() else { continue };
+        let parent_key = fast_core::foldercache::norm_key(&parent.to_string_lossy());
+        if let Some(live_kids) = parent_children.get(&parent_key) {
+            let child_key = fast_core::foldercache::norm_key(&cached_path.to_string_lossy());
+            if !live_kids.contains(&child_key) {
+                deleted_subtrees.push(cached_path);
+            }
+        }
+    }
+    if !deleted_subtrees.is_empty() {
+        for missing in &deleted_subtrees {
+            let _ = folder_sizes.lock().remove_under(missing);
+            folder_stats.lock().remove_under(missing);
+            let (_, disk_prune) = listings.lock().remove_under_ram(missing);
+            if let Some((disk_dir, rule)) = disk_prune {
+                fast_core::foldercache::prune_disk_under(&disk_dir, &[rule]);
+            }
+        }
+    }
+
+    // 2) Write newly scanned folder stats, sizes, and directory listings back to the shared caches.
+    {
+        let mut sz = folder_sizes.lock();
+        let mut sc = folder_stats.lock();
+        for rec in &sync.live_dirs {
+            let stats = FolderStats {
+                files: rec.files,
+                folders: rec.folders,
+                total_bytes: rec.bytes,
+                max_depth: rec.max_depth,
+                largest: rec.largest.clone(),
+                by_type: rec.by_type.clone(),
+                newest: rec.newest.clone(),
+                oldest: rec.oldest.clone(),
+                empty_folders: rec.empty_folders,
+                complete: true,
+            };
+            sc.put_with_meta(&rec.path, stats, rec.dir_mtime_ms, now_u64);
+            sz.put_full(
+                &rec.path,
+                rec.bytes,
+                rec.files,
+                rec.folders,
+                rec.dir_mtime_ms,
+                true,
+                now_u64,
+            );
+        }
+        sz.trim(max_size_entries.max(100));
+    }
+
+    {
+        let mut lc = listings.lock();
+        for rec in &sync.live_dirs {
+            if let Some(entries) = &rec.direct_entries {
+                let path_str = rec.path.to_string_lossy().into_owned();
+                let list: Vec<FileEntry> = if show_hidden {
+                    entries.clone()
+                } else {
+                    entries.iter().filter(|e| !e.is_hidden).cloned().collect()
+                };
+                lc.put_with_policy(
+                    &path_str,
+                    Arc::new(list),
+                    show_hidden,
+                    fast_core::foldercache::SourceKind::Local,
+                    now_u64,
+                    true,
+                    0.0,
+                    allow_ram_fn(&path_str),
+                );
+            }
+        }
+    }
+}
+
 /// The last saved result for a folder, if any: tiny to read, so the view
 /// can show it immediately while a fresh scan runs. Also synthesizes an instant
-/// analysis from the persistent drive index when a snapshot is absent or older.
+/// analysis from the persistent drive index or shared folder size/stats caches.
 #[tauri::command]
 pub async fn analysis_snapshot(state: State<'_, Shared>, path: String) -> CmdResult<Option<AnalysisResult>> {
     let st = state.inner().clone();
@@ -4617,6 +4820,19 @@ pub async fn analysis_snapshot(state: State<'_, Shared>, path: String) -> CmdRes
                             return Ok(Some(AnalysisResult { path, analysis, taken_at: part.built_at.max(0) }));
                         }
                     }
+                }
+            }
+            if saved.is_none() {
+                let now_u64 = now_secs().max(0) as u64;
+                if let Some(cached_analysis) = synthesize_analysis_from_caches(
+                    &st.folder_stats_cache,
+                    &st.folder_sizes,
+                    target,
+                    now_u64,
+                    LONG_TERM_STATS_TTL_SECS,
+                    &fast_core::treemap::TreeOptions { max_depth: 6, ..Default::default() },
+                ) {
+                    return Ok(Some(AnalysisResult { path, analysis: cached_analysis, taken_at: now_secs() }));
                 }
             }
         }
@@ -4726,6 +4942,7 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
                         std::thread::sleep(std::time::Duration::from_millis(250));
                     }
                 });
+                let mut sync_batch: Option<usage::CacheSyncOutput> = None;
                 let r = if is_remote {
                     if kind == fast_core::foldercache::SourceKind::Mobile && !is_mobile_consented(&st, &path) {
                         None
@@ -4734,21 +4951,68 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: Strin
                         crate::remote::analyze_remote(&st, &path, &opts)
                     }
                 } else {
-                    usage::scan(
+                    let now_u64 = now_secs().max(0) as u64;
+                    let fresh_secs = st
+                        .settings
+                        .read()
+                        .advanced
+                        .get("files.sizeCacheFreshMin")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(15)
+                        * 60;
+                    let lookup = |dir: &Path, live_mt: Option<i64>| -> Option<usage::CachedSubtreeHit> {
+                        if !keep {
+                            return None;
+                        }
+                        lookup_usage_cached_subtree(&st.folder_stats_cache, &st.folder_sizes, dir, live_mt, now_u64, fresh_secs)
+                    };
+                    usage::scan_with_cache(
                         &root,
-                        &UsageOptions { threads, cancel: Some(&cancel), progress: Some(&progress), partial: Some(&on_partial), skip: usage_skip(&st, &root), ..Default::default() },
+                        &UsageOptions {
+                            threads,
+                            cancel: Some(&cancel),
+                            progress: Some(&progress),
+                            partial: Some(&on_partial),
+                            skip: usage_skip(&st, &root),
+                            cache_lookup: keep.then_some(&lookup),
+                            collect_cache: keep,
+                            ..Default::default()
+                        },
                     )
+                    .map(|(analysis, sync)| {
+                        sync_batch = Some(sync);
+                        analysis
+                    })
                 };
                 finished.store(true, Ordering::Relaxed);
-                r
+                (r, sync_batch)
             });
-            match result {
+            let (analysis_opt, sync_batch) = result;
+            match analysis_opt {
                 Some(analysis) => {
                     let taken_at = now_secs();
                     if keep {
                         let _ = usage::save_snapshot(&st.paths.usage, &root, &analysis, taken_at);
                         usage::prune_snapshots(&st.paths.usage, 40, 8 * 1024 * 1024);
                         st.mark_cache_write("usage");
+                        if let Some(sync) = sync_batch {
+                            let now_u64 = taken_at.max(0) as u64;
+                            let max_entries = advanced_u64(&st, "files.sizeCacheMax", 50_000) as usize;
+                            let show_hidden = st.settings.read().general.show_hidden;
+                            apply_usage_cache_sync(
+                                &root,
+                                &sync,
+                                &st.folder_stats_cache,
+                                &st.folder_sizes,
+                                &st.listings,
+                                now_u64,
+                                max_entries,
+                                show_hidden,
+                                &|p| allow_listing_ram(&st, p),
+                            );
+                            flush_size_and_stats_disk(&st);
+                            schedule_folder_cache_flush(&st);
+                        }
                     }
                     let _ = app.emit("analysis-done", AnalysisResult { path: path.clone(), analysis, taken_at });
                 }
@@ -9571,5 +9835,87 @@ mod cache_activity_tests {
         assert!(super::flush_session_if_latest(5, &latest, &lock, &sess, &path).unwrap());
         assert!(path.exists(), "latest generation must write session to disk");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_usage_reads_from_and_writes_back_to_shared_folder_caches_and_prunes_deleted_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("drive_root");
+        let cached_leaf = root.join("cached_leaf");
+        let fresh_dir = root.join("fresh_folder");
+        let ghost_dir = root.join("deleted_elsewhere");
+        std::fs::create_dir_all(&cached_leaf).unwrap();
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        std::fs::write(cached_leaf.join("asset.pak"), vec![1u8; 40_000]).unwrap();
+        std::fs::write(fresh_dir.join("note.txt"), vec![2u8; 1_200]).unwrap();
+
+        let stats_lock = parking_lot::Mutex::new(fast_core::details::FolderStatsCache::with_capacity(64));
+        let sizes_lock = parking_lot::Mutex::new(fast_core::sizecache::SizeCache::default());
+        let listings_lock = parking_lot::Mutex::new(fast_core::foldercache::FolderCache::new(64, 600, None, false, 0));
+
+        let now = 5_000u64;
+        let leaf_mt = fast_core::sizecache::read_dir_mtime_ms(&cached_leaf).unwrap().max(1);
+        let leaf_stats = fast_core::details::folder_stats(&cached_leaf, 2, None);
+        {
+            let mut sc = stats_lock.lock();
+            sc.put_with_meta(&cached_leaf, leaf_stats.clone(), leaf_mt, now);
+            sc.put_with_meta(&ghost_dir, leaf_stats.clone(), leaf_mt, now);
+            let mut sz = sizes_lock.lock();
+            sz.put_full(&cached_leaf, 40_000, 1, 0, leaf_mt, true, now);
+            sz.put_full(&ghost_dir, 99_999, 9, 2, leaf_mt, true, now);
+        }
+
+        // Phase 1: Instant Disk Usage synthesis from Explorer's shared caches (no snapshot file needed).
+        let snap = super::synthesize_analysis_from_caches(
+            &stats_lock,
+            &sizes_lock,
+            &root,
+            now + 5,
+            3600,
+            &fast_core::treemap::TreeOptions { min_fraction: 0.0, ..Default::default() },
+        )
+        .expect("cached folder sizes must synthesize instant disk usage view");
+        assert!(snap.total_bytes >= 40_000);
+
+        // Phase 2: Delete/omit `ghost_dir` from disk (already absent), run cache-aware Disk Usage scan.
+        let lookup = |d: &std::path::Path, live_mt: Option<i64>| {
+            super::lookup_usage_cached_subtree(&stats_lock, &sizes_lock, d, live_mt, now + 10, 900)
+        };
+        let (analysis, sync) = fast_core::usage::scan_with_cache(
+            &root,
+            &fast_core::usage::UsageOptions {
+                threads: 2,
+                cache_lookup: Some(&lookup),
+                collect_cache: true,
+                tree: fast_core::treemap::TreeOptions { min_fraction: 0.0, ..Default::default() },
+                skip: Vec::new(),
+                ..Default::default()
+            },
+        )
+        .expect("scan_with_cache succeeds");
+        assert_eq!(analysis.total_bytes, 41_200);
+        assert_eq!(analysis.file_count, 2);
+        assert_eq!(sync.cache_hits, 1, "unchanged leaf folder cached_leaf must reuse cache in O(1)");
+
+        // Phase 3: Write back discovered folders and prune missing/deleted directory across ALL caches.
+        super::apply_usage_cache_sync(
+            &root,
+            &sync,
+            &stats_lock,
+            &sizes_lock,
+            &listings_lock,
+            now + 10,
+            10_000,
+            false,
+            &|_| true,
+        );
+
+        assert!(sizes_lock.lock().get(&ghost_dir).is_none(), "deleted directory must be pruned from SizeCache");
+        assert!(stats_lock.lock().get(&ghost_dir, now + 10, 3600).is_none(), "deleted directory must be pruned from FolderStatsCache");
+        assert_eq!(sizes_lock.lock().get(&fresh_dir).unwrap().bytes, 1_200, "newly scanned folder must populate SizeCache");
+        assert_eq!(sizes_lock.lock().get(&root).unwrap().bytes, 41_200, "root total must write back to SizeCache");
+        let cached_listing = listings_lock.lock().get(&fresh_dir, false).expect("Disk Usage must populate FolderCache for instant Explorer open");
+        assert_eq!(cached_listing.len(), 1);
+        assert_eq!(cached_listing[0].name, "note.txt");
     }
 }

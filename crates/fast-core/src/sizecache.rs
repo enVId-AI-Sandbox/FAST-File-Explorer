@@ -111,6 +111,17 @@ fn key(path: &Path) -> String {
     crate::foldercache::norm_key(&path.to_string_lossy())
 }
 
+fn norm_is_under(norm_path: &str, norm_rule: &str) -> bool {
+    if norm_rule.is_empty() {
+        return false;
+    }
+    if norm_path == norm_rule {
+        return true;
+    }
+    let sep_ok = norm_rule.ends_with('/');
+    norm_path.starts_with(norm_rule) && (sep_ok || norm_path[norm_rule.len()..].starts_with('/'))
+}
+
 fn ancestors_of(path: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let self_key = key(path);
@@ -509,9 +520,9 @@ impl SizeCache {
 
     /// Forget everything remembered for `root` and the folders below it; how many entries went.
     pub fn remove_under(&mut self, root: &Path) -> usize {
-        let rule = root.to_string_lossy().into_owned();
+        let root_norm = key(root);
         let before = self.map.len();
-        self.map.retain(|k, _| !crate::cachepolicy::is_under(Path::new(k), &rule));
+        self.map.retain(|k, _| !norm_is_under(&crate::foldercache::norm_key(k), &root_norm));
         self.meta.retain(|k, _| self.map.contains_key(k));
         let gone = before - self.map.len();
         if gone > 0 {
@@ -600,10 +611,11 @@ impl SizeCache {
 
     /// Enumerate all cached folder entries at or under `root` in a single fast pass over RAM.
     pub fn entries_under(&self, root: &Path) -> Vec<(PathBuf, SizeEntry, SizeMeta)> {
-        let rule = root.to_string_lossy().into_owned();
+        let root_norm = key(root);
         let mut out = Vec::new();
         for (k, entry) in &self.map {
-            if crate::cachepolicy::is_under(Path::new(k), &rule) {
+            let kn = crate::foldercache::norm_key(k);
+            if norm_is_under(&kn, &root_norm) {
                 let meta = self.meta.get(k).copied().unwrap_or_default();
                 out.push((PathBuf::from(k), *entry, meta));
             }
@@ -618,17 +630,13 @@ impl SizeCache {
         root: &Path,
         live_norm_keys: &std::collections::HashSet<String>,
     ) -> Vec<PathBuf> {
-        let rule = root.to_string_lossy().into_owned();
-        let root_norm = crate::foldercache::norm_key(&rule);
+        let root_norm = key(root);
         let gone_keys: Vec<String> = self
             .map
             .keys()
             .filter(|k| {
-                if !crate::cachepolicy::is_under(Path::new(k), &rule) {
-                    return false;
-                }
                 let nk = crate::foldercache::norm_key(k);
-                nk != root_norm && !live_norm_keys.contains(&nk)
+                norm_is_under(&nk, &root_norm) && nk != root_norm && !live_norm_keys.contains(&nk)
             })
             .cloned()
             .collect();

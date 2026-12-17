@@ -14,7 +14,12 @@ pub const KEY: &str = "cache.exclude";
 fn normal(p: &str) -> String {
     let t = p.trim_end_matches(['/', '\\']);
     let t = if t.is_empty() { p } else { t }; // "/" stays "/"
-    if cfg!(any(windows, target_os = "macos")) { t.to_lowercase() } else { t.to_string() }
+    let norm: std::borrow::Cow<'_, str> = if cfg!(windows) && t.contains('\\') {
+        std::borrow::Cow::Owned(t.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(t)
+    };
+    if cfg!(any(windows, target_os = "macos")) { norm.to_lowercase() } else { norm.into_owned() }
 }
 
 /// Is `path` the folder `rule` or inside it?

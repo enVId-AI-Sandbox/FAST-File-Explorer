@@ -839,7 +839,9 @@ pub fn analysis_from_cached_entries(
     let mut by_key: HashMap<String, CachedFolderNode> = HashMap::new();
     for item in entries {
         let k = crate::foldercache::norm_key(&item.path.to_string_lossy());
-        if k == root_norm || crate::cachepolicy::is_under(&item.path, &root.to_string_lossy()) {
+        let sep_ok = root_norm.ends_with('/');
+        let is_under = k == root_norm || (k.starts_with(&root_norm) && (sep_ok || k[root_norm.len()..].starts_with('/')));
+        if is_under {
             by_key.entry(k).or_insert_with(|| item.clone());
         }
     }

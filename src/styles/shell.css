@@ -207,6 +207,17 @@
 .perm-target-text strong, .perm-target-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .perm-target-text span { font-size: var(--font-size-small); }
 .perm-tag { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--surface-active); color: var(--text-muted); }
+.perm-readonly-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-size-small); cursor: pointer; flex: none; }
+.perm-ace-header { display: flex; align-items: center; gap: 6px; padding-right: 6px; }
+.perm-ace-controls { display: flex; align-items: center; gap: 4px; flex: none; }
+.perm-level-select { padding: 2px 6px; border-radius: var(--radius-small); font-size: var(--font-size-small); background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+.perm-remove-btn { flex: none; width: 22px; height: 22px; }
+.perm-add-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 2px; }
+.perm-add-account { flex: 1; min-width: 140px; }
+.perm-unix-special { display: flex; gap: 14px; flex-wrap: wrap; padding-top: 4px; }
+.properties-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.properties-attr-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 6px 8px; margin-bottom: 8px; border-radius: var(--radius-small); background: var(--bg); border: 1px solid var(--border); font-size: var(--font-size-small); }
+.properties-attr-bar label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .perm-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 14px; margin: 0; font-size: var(--font-size-small); user-select: text; -webkit-user-select: text; }
 .perm-facts dt { color: var(--text-muted); font-size: 11px; margin-bottom: 1px; }
 .perm-facts dd { margin: 0; overflow-wrap: anywhere; }

@@ -143,7 +143,9 @@ describe("UI Dialogs, Overlays, Context Menus & Notices", () => {
 
     assertUiRender("PermissionsDialog/closed", () => createElement(PermissionsDialog), { allowEmpty: true });
     useStore.setState({ permissionsFor: "C:\\Users\\test\\report.pdf" });
-    assertUiRender("PermissionsDialog/open", () => createElement(PermissionsDialog), { mustContain: ["Permissions"] });
+    assertUiRender("PermissionsDialog/open", () => createElement(PermissionsDialog), {
+      mustContain: ["Permissions", "System view"],
+    });
 
     assertUiRender("BatchRename/closed", () => createElement(BatchRename), { allowEmpty: true });
     useStore.setState({

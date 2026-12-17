@@ -6,7 +6,12 @@ import { CommandPalette, filterPaletteActions, type PaletteAction } from "./Comm
 import { ContextMenu, GlobalContextMenu, MENU_CATALOG, clampMenuPos, closeGlobalContextMenu, openGlobalContextMenu } from "./ContextMenu";
 import { GoToDialog, splitAutocompletePath } from "./GoToDialog";
 import { DeleteGuardPanel, LocksPanel, SshLoginsPanel } from "./Locks";
-import { PermissionsDialog } from "./PermissionsDialog";
+import {
+  computeUnixMode,
+  mapAceLevelToOption,
+  PermissionsDialog,
+  WIN_ACL_LEVELS,
+} from "./PermissionsDialog";
 import { QuickSearchModal } from "./QuickSearchModal";
 
 vi.mock("react", async (importOriginal) => {
@@ -125,11 +130,54 @@ describe("Dialogs, ContextMenus, CommandPalette, GoTo, QuickSearch, Locks & Perm
 
     useStore.setState({ permissionsFor: "C:\\Users\\test\\script.sh" });
     assertUiRender("PermissionsDialog/open", () => createElement(PermissionsDialog), {
-      mustContain: ["Permissions", "Reading permissions"],
+      mustContain: ["Permissions", "Reading permissions", "System view"],
     });
 
     assertUiRender("LocksPanel/full", () => createElement(LocksPanel), { mustContain: ["Loading"] });
     assertUiRender("DeleteGuardPanel/full", () => createElement(DeleteGuardPanel), { mustContain: ["Loading"] });
     assertUiRender("SshLoginsPanel/full", () => createElement(SshLoginsPanel), { mustContain: ["Save SSH key file location"] });
+  });
+
+  it("computes Unix chmod bitmasks and normalizes Windows ACL levels strictly", () => {
+    expect(WIN_ACL_LEVELS.map((l) => l.value)).toEqual([
+      "full",
+      "modify",
+      "read_execute",
+      "read",
+      "write",
+    ]);
+    expect(
+      computeUnixMode({
+        modeText: "-rwsr-sr-t",
+        octal: "7755",
+        uid: 1000,
+        gid: 1000,
+        setuid: true,
+        setgid: true,
+        sticky: true,
+        ownerBits: { read: true, write: true, execute: true },
+        groupBits: { read: true, write: false, execute: true },
+        otherBits: { read: true, write: false, execute: true },
+      }),
+    ).toBe(0o7755);
+    expect(
+      computeUnixMode({
+        modeText: "-rw-r--r--",
+        octal: "0644",
+        uid: 1000,
+        gid: 1000,
+        setuid: false,
+        setgid: false,
+        sticky: false,
+        ownerBits: { read: true, write: true, execute: false },
+        groupBits: { read: true, write: false, execute: false },
+        otherBits: { read: true, write: false, execute: false },
+      }),
+    ).toBe(0o0644);
+    expect(mapAceLevelToOption("Full control")).toBe("full");
+    expect(mapAceLevelToOption("Modify")).toBe("modify");
+    expect(mapAceLevelToOption("Read & execute")).toBe("read_execute");
+    expect(mapAceLevelToOption("Write")).toBe("write");
+    expect(mapAceLevelToOption("Read")).toBe("read");
   });
 });

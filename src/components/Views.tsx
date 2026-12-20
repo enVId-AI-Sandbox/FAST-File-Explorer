@@ -544,6 +544,7 @@ export function DrivesView() {
 // ---------------------------------------------------------------------------
 
 let searchSeq = 0;
+const EMPTY_HITS: Hit[] = [];
 
 type HitSortKey = "relevance" | SortKey;
 
@@ -707,7 +708,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   // Filter with the same panel as a folder (Filter in the command bar) or the
   // strip below, then sort. Entries are matched back to hits by identity, so two
   // files with the same name in different folders stay separate.
-  const all = result?.hits ?? [];
+  const all = result?.hits ?? EMPTY_HITS;
   const hits = useMemo(() => {
     const entries = all.map((h) => ({ h, e: asEntry(h) }));
     const byEntry = new Map(entries.map((x) => [x.e, x.h]));

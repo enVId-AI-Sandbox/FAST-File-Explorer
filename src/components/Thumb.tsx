@@ -176,7 +176,7 @@ export function Thumb({
     }
     const cached = getCachedThumbWithKey(path, modified, px, videoPercent);
     if (cached) {
-      setHit(cached);
+      setHit((prev) => (prev && prev.key === cached.key && prev.url === cached.url ? prev : cached));
       return;
     }
     // Keep displaying the previous thumbnail while the updated file decodes a fresh frame, preventing blank flashes.

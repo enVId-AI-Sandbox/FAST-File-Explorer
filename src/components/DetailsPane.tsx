@@ -1097,10 +1097,11 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   }, [statsLoading, target, targetKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Handle enabling "Show folder sizes" or network/remote policy changes while viewing an unmeasured folder.
+  // NOTE: Do NOT include `stats` in deps (setting `statsState` to `"loading"` would immediately abort our own listener!).
   useEffect(() => {
     if (!target || autoPath !== target || autoKind !== "folder") return;
     if (!shouldAutoMeasurePath(target, drives, settings, connectionState, details?.volume?.media)) return;
-    if (stats !== null || statsMemo.has(targetKey) || statsInFlightFor.current === targetKey) return;
+    if (statsRef.current !== null || statsMemo.has(targetKey) || statsInFlightFor.current === targetKey) return;
     let alive = true;
     statsInFlightFor.current = targetKey;
     const seedProg = progressMemo.get(targetKey)?.data;
@@ -1148,7 +1149,8 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
       alive = false;
       offEarly?.();
     };
-  }, [autoSizes, target, targetKey, autoPath, autoKind, selfVersion, stats, drives, settings, connectionState, details?.volume?.media]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSizes, target, targetKey, autoPath, autoKind, selfVersion, drives, settings, connectionState, details?.volume?.media]);
   const liveOn = !!settings && adv<boolean>(settings, "live.enabled") && adv<boolean>(settings, "live.details");
   const growing = useGrowing(target ? [target] : [], liveOn);
   const live = growing[0];

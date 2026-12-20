@@ -653,11 +653,16 @@ export function FileView({
       if (keys.length === 0) return;
       pendingSizesRef.current = {};
       setFolderSizes((prev) => {
+        let changed = false;
         const next = { ...prev };
         for (const name of keys) {
-          next[name] = mergeFolderSizeEvent(next[name], batch[name]);
+          const merged = mergeFolderSizeEvent(next[name], batch[name]);
+          if (merged !== next[name]) {
+            next[name] = merged;
+            changed = true;
+          }
         }
-        return next;
+        return changed ? next : prev;
       });
     };
     const off = on("folder-size", (m) => {

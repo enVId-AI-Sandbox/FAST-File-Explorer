@@ -305,8 +305,8 @@ impl Index {
         if total_nodes == 0 {
             return Ok((Vec::new(), 0, false));
         }
+        let mut scope_id: Option<u32> = None;
         if let Some(sp) = scope {
-            let sp_str = sp.to_string_lossy();
             let mut covers_scope = false;
             let roots = reader.roots.clone();
             for r in roots {
@@ -320,8 +320,49 @@ impl Index {
             if !covers_scope {
                 return Ok((Vec::new(), total_nodes, false));
             }
-            let _ = sp_str;
+            // If scope is a subfolder of a root, locate its node id so we filter BEFORE hitting MAX_CANDIDATES.
+            let found = reader.find_path_cancel_with(sp, Some(cancel), None);
+            if cancel.load(Ordering::Relaxed) {
+                return Ok((Vec::new(), total_nodes, true));
+            }
+            if found.is_none() {
+                // Scope directory is not present in the disk index snapshot yet; let live_search cover it.
+                return Ok((Vec::new(), total_nodes, false));
+            }
+            scope_id = found;
         }
+        let mut scope_memo: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+        let in_scope = |reader: &mut crate::index::DiskIndexReader,
+                        start_parent: u32,
+                        target: u32,
+                        memo: &mut std::collections::HashMap<u32, bool>|
+         -> bool {
+            let mut trail: Vec<u32> = Vec::new();
+            let mut cur = start_parent;
+            let ans = loop {
+                if cur == target {
+                    break true;
+                }
+                if cur == crate::index::NO_PARENT {
+                    break false;
+                }
+                if let Some(&cached) = memo.get(&cur) {
+                    break cached;
+                }
+                trail.push(cur);
+                if trail.len() > 512 {
+                    break false;
+                }
+                let Some(n) = reader.read_node(cur) else {
+                    break false;
+                };
+                cur = n.parent;
+            };
+            for id in trail {
+                memo.insert(id, ans);
+            }
+            ans
+        };
 
         const CHUNK_CAP: usize = 2 * 1024 * 1024;
         let lower_len = reader.hdr.lower_len;
@@ -336,7 +377,8 @@ impl Index {
         let mut cur_id = 0u32;
         let mut exact_hits = 0usize;
         let mut min_needed_score = 0u32;
-        let name_only_filters = q.want_dir.is_none() && q.min_size.is_none() && q.max_size.is_none();
+        let name_only_filters =
+            q.want_dir.is_none() && q.min_size.is_none() && q.max_size.is_none() && q.ext.is_none();
         let pack_prefix = |name: &[u8]| -> u64 {
             let mut p = [0u8; 8];
             let k = name.len().min(8);
@@ -416,6 +458,11 @@ impl Index {
                     if !name_only_filters && !q.matches_name(name_bytes, node.is_dir(), node.size) {
                         continue;
                     }
+                    if let Some(target_id) = scope_id {
+                        if !in_scope(&mut reader, node.parent, target_id, &mut scope_memo) {
+                            continue;
+                        }
+                    }
                     if sc == 100 && scope.is_none() {
                         exact_hits += 1;
                         if limit > 0 && exact_hits >= limit {
@@ -449,6 +496,7 @@ impl Index {
                         if node.parent != crate::index::NO_PARENT
                             && (include_hidden || !node.is_hidden())
                             && q.matches_name(name_bytes, node.is_dir(), node.size)
+                            && scope_id.is_none_or(|t| in_scope(&mut reader, node.parent, t, &mut scope_memo))
                         {
                             scored.push((score(name_bytes, anchor_bytes), name_bytes.len() as u16, pack_prefix(name_bytes), id));
                             if scored.len() >= MAX_CANDIDATES {

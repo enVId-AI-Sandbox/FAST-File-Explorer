@@ -84,7 +84,7 @@ describe("Windows 7 Aero, Windows 95 Classic, and macOS Liquid Glass looks", () 
     expect(tokensCss).toContain(':root[data-theme="win7-light"]');
     expect(tokensCss).toContain(':root[data-theme="win7-dark"]');
     expect(shellCss).toContain(':root[data-chrome="win7"] .toolbar .nav-buttons button:first-child');
-    expect(shellCss).toContain("backdrop-filter: blur(22px) saturate(1.5)");
+    expect(shellCss).toContain("backdrop-filter: blur(10px) saturate(1.25)");
   });
 
   it("enforces authentic Windows 95 Classic 0px corners, zero blur, navy header, and 3D bevels", () => {
@@ -99,6 +99,6 @@ describe("Windows 7 Aero, Windows 95 Classic, and macOS Liquid Glass looks", () 
     expect(appSrc).toContain('chrome === "macos" || chrome === "mac-glass"');
     expect(appSrc).toContain('{(chrome === "macos" || chrome === "mac-glass") && loc.kind === "folder" && <Toolbar parts={["address"]} />}');
     expect(shellCss).toContain(':root[data-chrome="mac-glass"] .sidebar-wrap');
-    expect(shellCss).toContain("blur(36px) saturate(1.9)");
+    expect(shellCss).toContain("blur(12px) saturate(1.35)");
   });
 });

@@ -81,11 +81,26 @@ export function SplitArea({ main, mainTabs, folder, allowed }: { main: React.Rea
   useEffect(() => {
     const el = host.current;
     if (!el) return;
-    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
-    measure();
+    let raf = 0;
+    const measureNow = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    const measure = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measureNow();
+      });
+    };
+    measureNow();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, []);
 
   // Preserve focused split pane when clicking shared chrome action bars, menus, or dialogs.

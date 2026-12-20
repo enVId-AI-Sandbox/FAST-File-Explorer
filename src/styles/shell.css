@@ -917,7 +917,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="macos"] .nav-buttons [data-nav], :root[data-chrome="mac-glass"] .nav-buttons [data-nav], :root[data-chrome="linux"] .nav-buttons [data-nav] { display: none; }
 
 /* ---- macOS: Finder & Liquid Glass ---- */
-:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) { min-height: 52px; padding: 0 12px 0 0; gap: 8px; background: color-mix(in srgb, var(--surface) 70%, transparent); backdrop-filter: blur(22px); border-bottom: 1px solid var(--border); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar:not([data-parts="address"]) { min-height: 52px; padding: 0 12px 0 0; gap: 8px; background: color-mix(in srgb, var(--surface) 84%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .window-controls[data-side="left"] { padding-left: 14px; margin-right: 10px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .traffic-light-space { width: 78px; align-self: stretch; flex: none; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .toolbar .nav-buttons { gap: 6px; align-items: center; }
@@ -936,7 +936,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .status-bar { justify-content: center; border-top: 0; height: 22px; font-size: 12px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .status-bar .status-clipboard { margin-left: 0; }
 /* Sidebar: translucent, small gray headings */
-:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .sidebar-wrap { background: color-mix(in srgb, var(--surface) 55%, transparent); backdrop-filter: blur(26px); }
+:root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .sidebar-wrap { background: color-mix(in srgb, var(--surface) 80%, transparent); backdrop-filter: blur(10px); }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .side-heading { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; color: var(--text-muted); padding: 12px 10px 3px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .sidebar .side-item { height: 28px; border-radius: 6px; font-size: 13px; }
 :root:is([data-chrome="macos"], [data-chrome="mac-glass"]) .title-bar:not(.caption-strip) { justify-content: center; }
@@ -994,14 +994,14 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 /* ---- Windows 7 Aero Glass ---- */
 :root[data-chrome="win7"] .title-bar,
 :root[data-chrome="win7"] .caption-strip {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 22%, var(--surface-raised)) 0%, color-mix(in srgb, var(--bg) 78%, transparent) 100%);
-  backdrop-filter: blur(22px) saturate(1.5);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 22%, var(--surface-raised)) 0%, color-mix(in srgb, var(--bg) 88%, transparent) 100%);
+  backdrop-filter: blur(10px) saturate(1.25);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
   border-bottom: 1px solid var(--border);
 }
 :root[data-chrome="win7"] .toolbar {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 88%, white) 0%, color-mix(in srgb, var(--bg) 74%, transparent) 100%);
-  backdrop-filter: blur(20px) saturate(1.45);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 92%, white) 0%, color-mix(in srgb, var(--bg) 84%, transparent) 100%);
+  backdrop-filter: blur(8px) saturate(1.2);
   border-bottom: 1px solid var(--border);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
   padding: 4px 8px;
@@ -1173,9 +1173,9 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
   padding: 0 14px 0 0;
   gap: 10px;
   align-items: center;
-  background: color-mix(in srgb, var(--surface) 46%, transparent);
-  backdrop-filter: blur(36px) saturate(1.9);
-  -webkit-backdrop-filter: blur(36px) saturate(1.9);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  backdrop-filter: blur(12px) saturate(1.35);
+  -webkit-backdrop-filter: blur(12px) saturate(1.35);
   border-bottom: 1px solid color-mix(in srgb, var(--border-strong) 80%, rgba(255, 255, 255, 0.35));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
@@ -1190,8 +1190,8 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="mac-glass"] .toolbar:not([data-parts="address"]) .nav-buttons button,
 :root[data-chrome="mac-glass"] .toolbar .header-actions {
   border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-raised) 52%, transparent);
-  backdrop-filter: blur(18px) saturate(1.6);
+  background: color-mix(in srgb, var(--surface-raised) 68%, transparent);
+  backdrop-filter: blur(8px) saturate(1.3);
   border: 1px solid color-mix(in srgb, var(--border-strong) 65%, rgba(255, 255, 255, 0.35));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 8px rgba(0, 0, 0, 0.12);
 }
@@ -1237,9 +1237,9 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="mac-glass"] .sidebar-wrap {
   margin: 0;
   border-radius: 16px;
-  background: color-mix(in srgb, var(--surface) 44%, transparent);
-  backdrop-filter: blur(36px) saturate(1.9);
-  -webkit-backdrop-filter: blur(36px) saturate(1.9);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  backdrop-filter: blur(12px) saturate(1.35);
+  -webkit-backdrop-filter: blur(12px) saturate(1.35);
   border: 1px solid color-mix(in srgb, var(--border-strong) 70%, rgba(255, 255, 255, 0.35));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 12px 30px rgba(0, 0, 0, 0.16);
 }
@@ -1247,7 +1247,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 :root[data-chrome="mac-glass"] .sidebar .side-item { border-radius: 999px; height: 30px; }
 :root[data-chrome="mac-glass"] .dialog,
 :root[data-chrome="mac-glass"] .context-menu {
-  backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(12px) saturate(1.3);
   border-radius: 16px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), var(--shadow);
 }

@@ -306,7 +306,16 @@ export function DragOverlay() {
   if (!view) return null;
   const z = getAppZoom();
   return (
-    <div className="drag-ghost" data-ok={view.ok || undefined} style={{ left: toZoomCss(view.x + 14, z), top: toZoomCss(view.y + 12, z) }}>
+    <div
+      className="drag-ghost"
+      data-ok={view.ok || undefined}
+      style={{
+        left: 0,
+        top: 0,
+        transform: `translate3d(${toZoomCss(view.x + 14, z)}px, ${toZoomCss(view.y + 12, z)}px, 0)`,
+        willChange: "transform",
+      }}
+    >
       <span className="drag-ghost-name">{view.label}</span>
       {view.count > 1 && <span className="drag-ghost-count">{view.count}</span>}
       {view.text && <span className="drag-ghost-text">{view.text}</span>}

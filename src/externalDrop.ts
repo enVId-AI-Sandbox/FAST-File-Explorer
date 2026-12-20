@@ -36,7 +36,18 @@ function targetAt(x: number, y: number): Target {
   return { dest: openFolder(), el: null };
 }
 
-const clearMarks = () => document.querySelectorAll("[data-drop-over]").forEach((el) => el.removeAttribute("data-drop-over"));
+let markedEl: HTMLElement | null = null;
+const clearMarks = () => {
+  if (markedEl) {
+    markedEl.removeAttribute("data-drop-over");
+    markedEl = null;
+  }
+};
+const setMark = (el: HTMLElement | null) => {
+  if (markedEl && markedEl !== el) markedEl.removeAttribute("data-drop-over");
+  if (el) el.setAttribute("data-drop-over", "");
+  markedEl = el;
+};
 
 /** A file dropped on the page must never be opened by the page itself: the web view would navigate to it and leave the
  * app (a text file shown instead of the explorer, then nothing). The window's own drop handler takes real file drops
@@ -58,10 +69,17 @@ function keepPageFromOpeningDrops(): () => void {
 /** Start listening. Returns a function that stops. */
 export async function listenForExternalDrops(): Promise<() => void> {
   let alive = true;
+  let overRaf = 0;
+  let pendingOver: { x: number; y: number; paths?: string[] } | null = null;
   const unguard = keepPageFromOpeningDrops();
   const off = await getCurrentWebview().onDragDropEvent((event) => {
     const p = event.payload;
     if (p.type === "leave") {
+      if (overRaf) {
+        cancelAnimationFrame(overRaf);
+        overRaf = 0;
+      }
+      pendingOver = null;
       clearMarks();
       useDragView.setState({ view: null });
       return;
@@ -69,26 +87,36 @@ export async function listenForExternalDrops(): Promise<() => void> {
     if (p.type === "enter" || p.type === "over") {
       const paths = p.type === "enter" ? p.paths : undefined;
       if (paths && isOwnDrag(paths)) return;
-      // macOS AppKit draggingLocation is already in logical points; Windows/Linux report physical pixels.
-      const dpr = useStore.getState().info?.os === "macos" ? 1 : (window.devicePixelRatio || 1);
-      const { dest, el } = targetAt(p.position.x / dpr, p.position.y / dpr);
-      clearMarks();
-      if (el) el.setAttribute("data-drop-over", "");
-      const prev = useDragView.getState().view;
-      const count = paths?.length ?? prev?.count ?? 1;
-      useDragView.setState({
-        view: {
-          x: p.position.x / dpr,
-          y: p.position.y / dpr,
-          label: paths?.length ? baseName(paths[0]) : (prev?.label ?? ""),
-          count,
-          ok: !!dest,
-          text: dest ? (insideArchive(dest) ? `Add to ${baseName(insideArchive(dest) ?? "")}` : `Copy to ${baseName(dest) || dest}`) : "Open a folder to drop files here",
-        },
-      });
+      pendingOver = { x: p.position.x, y: p.position.y, paths: paths ?? pendingOver?.paths };
+      if (!overRaf) {
+        overRaf = requestAnimationFrame(() => {
+          overRaf = 0;
+          const next = pendingOver;
+          pendingOver = null;
+          if (!next) return;
+          // macOS AppKit draggingLocation is already in logical points; Windows/Linux report physical pixels.
+          const dpr = useStore.getState().info?.os === "macos" ? 1 : (window.devicePixelRatio || 1);
+          const lx = next.x / dpr;
+          const ly = next.y / dpr;
+          const { dest, el } = targetAt(lx, ly);
+          setMark(el);
+          const prev = useDragView.getState().view;
+          const count = next.paths?.length ?? prev?.count ?? 1;
+          const label = next.paths?.length ? baseName(next.paths[0]) : (prev?.label ?? "");
+          const ok = !!dest;
+          const text = dest ? (insideArchive(dest) ? `Add to ${baseName(insideArchive(dest) ?? "")}` : `Copy to ${baseName(dest) || dest}`) : "Open a folder to drop files here";
+          if (prev && prev.x === lx && prev.y === ly && prev.label === label && prev.count === count && prev.ok === ok && prev.text === text) return;
+          useDragView.setState({ view: { x: lx, y: ly, label, count, ok, text } });
+        });
+      }
       return;
     }
     // drop
+    if (overRaf) {
+      cancelAnimationFrame(overRaf);
+      overRaf = 0;
+    }
+    pendingOver = null;
     clearMarks();
     useDragView.setState({ view: null });
     if (isOwnDrag(p.paths) || !p.paths.length) return;

@@ -96,11 +96,24 @@ import { useLayoutFlip } from "../util/useReflowFlip";
 function WindowControls({ side = "right" }: { side?: "left" | "right" }) {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
+    let alive = true;
+    let raf = 0;
     const win = getCurrentWindow();
-    const sync = () => void win.isMaximized().then(setMaximized).catch(() => {});
-    sync();
+    const syncNow = () => void win.isMaximized().then((v) => alive && setMaximized(v)).catch(() => {});
+    const sync = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        syncNow();
+      });
+    };
+    syncNow();
     const off = win.onResized(sync);
-    return () => void off.then((f) => f());
+    return () => {
+      alive = false;
+      if (raf) cancelAnimationFrame(raf);
+      void off.then((f) => f());
+    };
   }, []);
   const win = () => getCurrentWindow();
   return (
@@ -123,12 +136,21 @@ function useFullscreen(): boolean {
   const [full, setFull] = useState(false);
   useEffect(() => {
     let alive = true;
+    let raf = 0;
     const win = getCurrentWindow();
-    const sync = () => void win.isFullscreen().then((v) => alive && setFull(v)).catch(() => {});
-    sync();
+    const syncNow = () => void win.isFullscreen().then((v) => alive && setFull(v)).catch(() => {});
+    const sync = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        syncNow();
+      });
+    };
+    syncNow();
     const off = win.onResized(sync);
     return () => {
       alive = false;
+      if (raf) cancelAnimationFrame(raf);
       void off.then((f) => f());
     };
   }, []);

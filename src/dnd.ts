@@ -127,7 +127,23 @@ export function isOwnDrag(paths: string[]): boolean {
 }
 
 export const useDragView = create<{ view: DragView | null }>(() => ({ view: null }));
-const setView = (view: DragView | null) => useDragView.setState({ view });
+const setView = (view: DragView | null) => {
+  const prev = useDragView.getState().view;
+  if (prev === view) return;
+  if (
+    prev &&
+    view &&
+    prev.x === view.x &&
+    prev.y === view.y &&
+    prev.label === view.label &&
+    prev.count === view.count &&
+    prev.text === view.text &&
+    prev.ok === view.ok
+  ) {
+    return;
+  }
+  useDragView.setState({ view });
+};
 
 // ---------------------------------------------------------------------------
 // The drag itself
@@ -143,8 +159,29 @@ type Hit =
   | { kind: "frequent"; el: HTMLElement }
   | null;
 
-const marks = ["data-drop-over", "data-insert"];
-const clearMarks = () => marks.forEach((m) => document.querySelectorAll(`[${m}]`).forEach((n) => n.removeAttribute(m)));
+// Track the currently marked elements instead of scanning the entire DOM via querySelectorAll on every pixel.
+let markedDropEl: HTMLElement | null = null;
+let markedInsertEl: HTMLElement | null = null;
+const clearMarks = () => {
+  if (markedDropEl) {
+    markedDropEl.removeAttribute("data-drop-over");
+    markedDropEl = null;
+  }
+  if (markedInsertEl) {
+    markedInsertEl.removeAttribute("data-insert");
+    markedInsertEl = null;
+  }
+};
+const setDropMark = (el: HTMLElement) => {
+  if (markedDropEl && markedDropEl !== el) markedDropEl.removeAttribute("data-drop-over");
+  el.setAttribute("data-drop-over", "");
+  markedDropEl = el;
+};
+const setInsertMark = (el: HTMLElement, where: string) => {
+  if (markedInsertEl && markedInsertEl !== el) markedInsertEl.removeAttribute("data-insert");
+  el.setAttribute("data-insert", where);
+  markedInsertEl = el;
+};
 
 function targetAt(x: number, y: number, p: DragPayload): Hit {
   if (p.navItem) {
@@ -219,6 +256,7 @@ export function beginDrag(
   let springTimer: number | undefined;
   let springId = "";
   let scrollRaf = 0;
+  let evalRaf = 0;
 
   const evaluate = () => {
     if (!payload) return;
@@ -228,11 +266,11 @@ export function beginDrag(
     verdict = { ok: false, text: "" };
     if (hit?.kind === "folder") {
       verdict = resolveFolderDrop(payload.paths, hit.path, mods, drives);
-      if (verdict.ok) hit.el.setAttribute("data-drop-over", "");
+      if (verdict.ok) setDropMark(hit.el);
     } else if (hit?.kind === "tab") {
       if (hit.path) {
         verdict = resolveFolderDrop(payload.paths, hit.path, mods, drives);
-        if (verdict.ok) hit.el.setAttribute("data-drop-over", "");
+        if (verdict.ok) setDropMark(hit.el);
       }
       if (springId !== hit.id) {
         window.clearTimeout(springTimer);
@@ -245,20 +283,20 @@ export function beginDrag(
       verdict = folders
         ? { ok: true, text: payload.pinIndex !== undefined ? "Move here" : payload.paths.length > 1 ? "Pin these folders here" : "Pin here" }
         : { ok: false, text: "Only folders can be pinned" };
-      if (verdict.ok) hit.el.setAttribute("data-insert", hit.where);
+      if (verdict.ok) setInsertMark(hit.el, hit.where);
     } else if (hit?.kind === "section") {
       verdict = { ok: true, text: "Move section here" };
-      hit.el.setAttribute("data-insert", hit.where);
+      setInsertMark(hit.el, hit.where);
     } else if (hit?.kind === "nav") {
       verdict = { ok: true, text: "Move here" };
-      hit.el.setAttribute("data-insert", hit.where);
+      setInsertMark(hit.el, hit.where);
     } else if (hit?.kind === "zone") {
       verdict = { ok: true, text: hit.zone === "top" ? "Move to the top" : isBetween(hit.zone) ? "Put between sections" : `Move into ${SECTION_NAMES[hit.zone] ?? "this section"}` };
-      hit.el.setAttribute("data-drop-over", "");
+      setDropMark(hit.el);
     } else if (hit?.kind === "frequent") {
       const folders = payload.dirs.length > 0 && payload.dirs.every(Boolean);
       verdict = folders ? { ok: true, text: "Add to Frequently used" } : { ok: false, text: "Only folders can be added" };
-      if (verdict.ok) hit.el.setAttribute("data-drop-over", "");
+      if (verdict.ok) setDropMark(hit.el);
     }
     if (hit?.kind !== "tab") {
       window.clearTimeout(springTimer);
@@ -437,7 +475,12 @@ export function beginDrag(
     if (outside && handoffExternal()) {
       return;
     }
-    evaluate();
+    if (!evalRaf) {
+      evalRaf = requestAnimationFrame(() => {
+        evalRaf = 0;
+        evaluate();
+      });
+    }
     if (!scrollRaf) scrollRaf = requestAnimationFrame(autoscroll);
   };
   const keys = (e: KeyboardEvent) => {
@@ -477,6 +520,7 @@ export function beginDrag(
     window.removeEventListener("keyup", keys, true);
     window.clearTimeout(springTimer);
     cancelAnimationFrame(scrollRaf);
+    if (evalRaf) cancelAnimationFrame(evalRaf);
     const started = payload !== null;
     const done = { payload, hit, verdict };
     clearMarks();

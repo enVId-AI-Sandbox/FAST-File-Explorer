@@ -514,6 +514,7 @@ impl FolderCache {
     /// Clear Tier 1 RAM only (never wipes persistent Tier 2 disk cache).
     pub fn clear_ram(&mut self) {
         self.ram.clear();
+        self.ram.shrink_to_fit();
         self.current_ram_bytes = 0;
     }
 

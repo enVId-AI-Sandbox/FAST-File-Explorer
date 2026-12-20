@@ -2257,7 +2257,9 @@ impl FolderStatsCache {
     /// Clear Tier-1 RAM entries only (never wipes pending dirty writes or persistent Tier-2 disk storage).
     pub fn clear_ram(&mut self) {
         self.map.clear();
+        self.map.shrink_to_fit();
         self.order.clear();
+        self.order.shrink_to_fit();
     }
 
     /// Clear both Tier-1 RAM and Tier-2 disk cache (explicit user Clear Cache).

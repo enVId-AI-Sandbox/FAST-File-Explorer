@@ -89,6 +89,13 @@ pub fn sniff_path(path: &Path) -> io::Result<Option<&'static str>> {
     Ok(found)
 }
 
+/// Drop all cached sniff results and free the backing map allocation.
+pub fn clear_cache() {
+    if let Ok(mut seen) = SEEN.lock() {
+        *seen = None;
+    }
+}
+
 /// Is this file a video, whatever its extension says?
 pub fn is_video(path: &Path) -> bool {
     matches!(sniff_path(path), Ok(Some(kind)) if kind.ends_with(":video"))
@@ -165,6 +172,9 @@ mod tests {
         assert!(!is_video(&code));
         assert!(!is_video(&dir.join("missing.ts")));
         assert!(!is_video(&dir.join("x.mp4")));
+        assert!(SEEN.lock().unwrap().as_ref().is_some_and(|m| !m.is_empty()));
+        clear_cache();
+        assert!(SEEN.lock().unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -964,7 +964,9 @@ impl ThumbMemoryCache {
 
     pub fn clear(&mut self) {
         self.by_key.clear();
+        self.by_key.shrink_to_fit();
         self.sizes_by_file.clear();
+        self.sizes_by_file.shrink_to_fit();
         self.lru.clear();
         self.total_bytes = 0;
     }

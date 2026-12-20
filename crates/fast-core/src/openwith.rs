@@ -681,9 +681,20 @@ mod platform {
         out
     }
 
+    fn exe_icon_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
+        static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+        CACHE.get_or_init(Default::default)
+    }
+
+    pub(super) fn clear_icon_cache() {
+        if let Ok(mut guard) = exe_icon_cache().lock() {
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+    }
+
     /// Extract a 32x32 PNG data URL icon from an `.exe` / program path, cached in memory.
     pub(super) fn exe_icon_url(id: &str) -> Option<String> {
-        static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
         let path_str = id.trim().trim_matches('"');
         if path_str.is_empty() {
             return None;
@@ -694,7 +705,7 @@ mod platform {
             app_path(path_str)?
         };
         let key = resolved.to_lowercase();
-        let cache = CACHE.get_or_init(Default::default);
+        let cache = exe_icon_cache();
         if let Ok(guard) = cache.lock() {
             if let Some(cached) = guard.get(&key) {
                 return cached.clone();
@@ -1424,7 +1435,18 @@ fn memory() -> &'static std::sync::Mutex<OpenerMemory> {
 pub fn forget_openers() {
     if let Ok(mut m) = memory().lock() {
         m.clear();
+        m.shrink_to_fit();
     }
+}
+
+/// Drop all cached opener associations, installed app lists, and extracted program icons.
+pub fn clear_cache() {
+    forget_openers();
+    if let Ok(mut guard) = system_apps_cache().lock() {
+        *guard = None;
+    }
+    #[cfg(windows)]
+    platform::clear_icon_cache();
 }
 
 /// What a file opens with, remembered per extension (a file without one is looked at by name), for two minutes.
@@ -1850,12 +1872,16 @@ fn as_other_type(path: &Path) -> Option<std::path::PathBuf> {
     Some(Path::new("stand-in").with_extension(&ext[1..]))
 }
 
+type AppCacheEntry = (std::time::Instant, Vec<App>);
+
+fn system_apps_cache() -> &'static std::sync::Mutex<Option<AppCacheEntry>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<AppCacheEntry>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 fn cached_system_apps() -> Vec<App> {
-    use std::sync::{Mutex, OnceLock};
     const TTL: std::time::Duration = std::time::Duration::from_secs(60);
-    type AppCacheEntry = (std::time::Instant, Vec<App>);
-    static CACHE: OnceLock<Mutex<Option<AppCacheEntry>>> = OnceLock::new();
-    let lock = CACHE.get_or_init(Default::default);
+    let lock = system_apps_cache();
     if let Ok(guard) = lock.lock() {
         if let Some((at, apps)) = &*guard {
             if at.elapsed() < TTL {
@@ -2688,5 +2714,18 @@ mod shared_extension_tests {
 
         load_app_defaults(&dir.path().join("reset.json"));
         forget_openers();
+    }
+
+    #[test]
+    fn clear_cache_clears_openers_and_system_apps() {
+        *system_apps_cache().lock().unwrap() = Some((std::time::Instant::now(), Vec::new()));
+        memory().lock().unwrap().insert("test.ext".into(), (std::time::Instant::now(), Opener::of("ok", "", ""), String::new()));
+        #[cfg(windows)]
+        {
+            platform::clear_icon_cache();
+        }
+        clear_cache();
+        assert!(system_apps_cache().lock().unwrap().is_none());
+        assert!(memory().lock().unwrap().is_empty());
     }
 }

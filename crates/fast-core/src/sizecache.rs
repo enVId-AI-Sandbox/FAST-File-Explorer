@@ -555,7 +555,9 @@ impl SizeCache {
     /// Clear RAM entries without marking dirty or deleting the persisted `FASTSZ2` file on disk.
     pub fn clear_ram(&mut self) {
         self.map.clear();
+        self.map.shrink_to_fit();
         self.meta.clear();
+        self.meta.shrink_to_fit();
     }
 
     /// Clear both RAM and disk state (explicit user Clear Cache).

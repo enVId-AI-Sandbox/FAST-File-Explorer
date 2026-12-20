@@ -298,6 +298,14 @@ pub fn is_busy_or_cooling_down() -> bool {
     c.is_busy() || c.is_cooling_down()
 }
 
+/// Drop all cached shell menus and release backing map capacity.
+pub fn clear_cache() {
+    global_circuit().with_state(|s| {
+        s.menus.clear();
+        s.menus.shrink_to_fit();
+    });
+}
+
 /// The id of the entry called `label` in a menu, looking through submenus (`want` is preferred when several match).
 pub fn find_by_label(items: &[ShellItem], label: &str, want: u32) -> Option<u32> {
     fn walk(items: &[ShellItem], label: &str, out: &mut Vec<u32>) {
@@ -1172,5 +1180,14 @@ mod memory_tests {
             .unwrap();
         assert_eq!(ok.len(), 1);
         assert!(!circuit.is_cooling_down());
+    }
+
+    #[test]
+    fn clear_cache_empties_remembered_menus() {
+        let key = "test:clear_cache_empties_remembered_menus";
+        remember(key, &[item(1, "Open", vec![])]);
+        assert!(age_of(key).is_some());
+        clear_cache();
+        assert!(age_of(key).is_none());
     }
 }

@@ -113,4 +113,17 @@ describe("filter and natural sort behavior and performance budgets", () => {
     const exactDesc = samples.slice().sort((a, b) => -compareEntryNames(a.name, b.name)).map((x) => x.name);
     expect(fastDesc).toEqual(exactDesc);
   });
+
+  it("handles null modified timestamps cleanly with notModified 'older' and keeps rare extensions in 100k facets", () => {
+    const nullDate = mk("unknown_date.txt", { modified: null });
+    const oldDate = mk("old.txt", { modified: new Date(2000, 0, 1).getTime() });
+    const kept = applyFilter([nullDate, oldDate], { ...NO_FILTER, notModified: "older" });
+    expect(kept.map((x) => x.name)).toEqual(["unknown_date.txt"]);
+
+    const corpus: FileEntry[] = Array.from({ length: 100_000 }, (_, i) => mk(`item_${i}.txt`));
+    corpus[99_999] = mk("rare.pdf");
+    const f = assertPerformanceTarget("filter.facets_100k_exact", 120, () => facets(corpus));
+    expect(f.extensions.some(([x, c]) => x === "pdf" && c === 1)).toBe(true);
+    expect(f.extensions.some(([x, c]) => x === "txt" && c === 99_999)).toBe(true);
+  });
 });

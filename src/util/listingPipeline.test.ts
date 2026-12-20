@@ -3,6 +3,7 @@ import type { FileEntry } from "../api";
 import { NO_FILTER } from "../store";
 import {
   ListingWorkerDispatcher,
+  nextListingSeq,
   runListingPipelineSync,
   type ListingPipelineInput,
   type ListingPipelineOutput,
@@ -99,5 +100,13 @@ describe("listingPipeline & ListingWorkerDispatcher", () => {
     msgListeners.forEach((fn) => fn({ data: { seq: 10, listed: [] } }));
     expect(cb).not.toHaveBeenCalled();
     dispatcher.dispose();
+  });
+
+  it("generates strictly monotonic global sequences across simulated FileView remounts", () => {
+    const a = nextListingSeq();
+    const b = nextListingSeq();
+    const c = nextListingSeq();
+    expect(b).toBeGreaterThan(a);
+    expect(c).toBeGreaterThan(b);
   });
 });

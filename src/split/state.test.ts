@@ -11,8 +11,10 @@ import {
   closePaneTab,
   ensurePanes,
   evenOutPanes,
+  focusedFolder,
   focusedPane,
   focusPane,
+  paneCommand,
   navigatePane,
   openPaneTab,
   otherPane,
@@ -84,5 +86,26 @@ describe("split/state multi-pane state transitions, sanitization & perf budgets"
         focusPane(i % 2);
       }
     });
+  });
+
+  it("routes paneCommand navigation, duplicate, and tab jumps to focused extra split pane", () => {
+    applyPreset(presetsFor(2)[0]);
+    navigatePane(1, "C:\\Users\\test\\Alpha");
+    navigatePane(1, "C:\\Users\\test\\Alpha\\Sub");
+    focusPane(1);
+    expect(focusedFolder("C:\\Main")).toBe("C:\\Users\\test\\Alpha\\Sub");
+    expect(paneCommand("back")).toBe(true);
+    expect(activeTabOf(1)?.path).toBe("C:\\Users\\test\\Alpha");
+    expect(paneCommand("forward")).toBe(true);
+    expect(activeTabOf(1)?.path).toBe("C:\\Users\\test\\Alpha\\Sub");
+    expect(paneCommand("goUp")).toBe(true);
+    expect(activeTabOf(1)?.path).toBe("C:\\Users\\test\\Alpha");
+    expect(paneCommand("duplicateTab")).toBe(true);
+    expect(useSplit.getState().panes[1].tabs.length).toBe(2);
+    expect(paneCommand("tab1")).toBe(true);
+    expect(paneCommand("tabLast")).toBe(true);
+    focusPane(0);
+    expect(focusedFolder("C:\\Main")).toBe("C:\\Main");
+    expect(paneCommand("back")).toBe(false);
   });
 });

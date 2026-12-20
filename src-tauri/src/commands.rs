@@ -7825,12 +7825,18 @@ fn thread_count() -> usize {
 }
 
 /// Give back memory the app is not using: flush dirty caches to disk, drop in-memory
-/// listings, folder sizes, and (when full-RAM caching is off) the in-memory index slice,
+/// listings, folder sizes, stats, thumbnails, auxiliary caches, and (when `aggressive`
+/// is true or omitted, or when full-RAM caching is off) the in-memory search index slice,
 /// hint WebView2 low memory, and ask the OS allocator to release freed pages. Returns (before, after).
 #[tauri::command]
-pub async fn compact_memory(app: AppHandle, state: State<'_, Shared>) -> CmdResult<(u64, u64)> {
+pub async fn compact_memory(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    aggressive: Option<bool>,
+) -> CmdResult<(u64, u64)> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
     let st = state.inner().clone();
+    let force_all = aggressive.unwrap_or(true);
     crate::webview_perf::set_memory_target(&app, true);
     blocking(move || {
         let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
@@ -7856,15 +7862,17 @@ pub async fn compact_memory(app: AppHandle, state: State<'_, Shared>) -> CmdResu
             }
         }
 
-        // Flush folder sizes to disk, then release RAM.
+        // Flush folder sizes and folder stats to disk, then release RAM.
+        // An explicit/aggressive GC strips everything non-essential even when `cache.everythingInMemory` is on.
         let everything = advanced_bool(&st, "cache.everythingInMemory", false);
+        let strip_all = force_all || !everything;
         let size_bytes = {
             let mut sz = st.folder_sizes.lock();
             let bytes = sz.take_save_bytes().ok().flatten();
-            if everything {
-                sz.trim(64);
-            } else {
+            if strip_all {
                 sz.clear_ram();
+            } else {
+                sz.trim(64);
             }
             bytes
         };
@@ -7872,26 +7880,35 @@ pub async fn compact_memory(app: AppHandle, state: State<'_, Shared>) -> CmdResu
         if let Some((dir, max_b, items)) = stats_flush {
             let _ = fast_core::details::flush_stats_to_disk(&dir, max_b, &items);
         }
-        if everything {
+        if strip_all {
+            st.folder_stats_cache.lock().clear_ram();
+            st.thumb_cache.lock().clear();
+        } else {
             st.folder_stats_cache.lock().trim(24);
             let keep_t = st.thumb_cache.lock().max_bytes() / 2;
             st.thumb_cache.lock().trim_to_bytes(keep_t);
-        } else {
-            st.folder_stats_cache.lock().clear_ram();
-            st.thumb_cache.lock().clear();
         }
         if let Some(bytes) = size_bytes {
             let _ = fast_core::sizecache::SizeCache::write_save_bytes(&st.paths.sizes, &bytes);
         }
 
-        // Release in-memory search index unless user opted into caching everything in RAM
+        // Release in-memory search index and stale tracking when stripping all RAM
         // (full drive index stays safely saved on disk in cache/index/*.bin).
-        if !everything && !st.index.read().is_empty() {
-            *st.index.write() = Arc::new(fast_core::indexset::IndexSet::default());
-            publish_index_status(&app, &st, "idle");
+        if strip_all {
+            if !st.index.read().is_empty() {
+                *st.index.write() = Arc::new(fast_core::indexset::IndexSet::default());
+                let status = if st.index_busy.load(std::sync::atomic::Ordering::Relaxed) { "scanning" } else { "idle" };
+                publish_index_status(&app, &st, status);
+            }
+            let mut stale = st.stale_index_dirs.lock();
+            stale.clear();
+            stale.shrink_to_fit();
         }
 
         fast_core::browse::clear_cache();
+        fast_core::shellmenu::clear_cache();
+        fast_core::sniff::clear_cache();
+        fast_core::openwith::clear_cache();
         fast_core::proc::trim_memory();
         Ok((before, read(&st)))
     })

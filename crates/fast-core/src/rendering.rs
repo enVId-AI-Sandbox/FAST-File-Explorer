@@ -272,8 +272,10 @@ pub fn configure_webview(perf: &Performance, budget: &Budget) {
 
     #[cfg(windows)]
     if LAUNCH.get().is_none() {
+        // Strip any flags we manage so restarting or updating from an older copy of the app never
+        // concatenates conflicting `--use-angle` / GPU / feature flags (which leaves WebView2 solid gray).
         let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
-        let combined = if existing.trim().is_empty() { args.clone() } else { format!("{} {args}", existing.trim()) };
+        let combined = merge_webview_args(&existing, &args);
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", &combined);
     }
 
@@ -311,6 +313,49 @@ pub fn configure_webview(perf: &Performance, budget: &Budget) {
         vsync: perf.vsync,
         args,
     });
+}
+
+const MANAGED_FLAG_PREFIXES: &[&str] = &[
+    "--use-angle=",
+    "--enable-features=",
+    "--disable-features=",
+    "--ignore-gpu-blocklist",
+    "--enable-gpu-rasterization",
+    "--enable-zero-copy",
+    "--enable-native-gpu-memory-buffers",
+    "--disable-gpu",
+    "--disable-gpu-compositing",
+    "--disable-gpu-vsync",
+    "--disable-frame-rate-limit",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-domain-reliability",
+    "--no-pings",
+    "--renderer-process-limit=",
+    "--num-raster-threads=",
+    "--force-gpu-mem-available-mb=",
+    "--js-flags=",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+];
+
+/// Preserve any unknown user-supplied browser flags while dropping flags managed by this app so
+/// inherited environments from update/restart never produce duplicate or conflicting `--use-angle` flags.
+pub fn merge_webview_args(existing: &str, managed: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for tok in existing.split_whitespace() {
+        if MANAGED_FLAG_PREFIXES.iter().any(|p| tok.starts_with(p)) {
+            continue;
+        }
+        if !kept.contains(&tok) {
+            kept.push(tok);
+        }
+    }
+    if kept.is_empty() {
+        managed.to_string()
+    } else {
+        format!("{} {managed}", kept.join(" "))
+    }
 }
 
 /// Convenience helper for early startup before `AppState` is constructed.
@@ -443,5 +488,19 @@ mod tests {
                 assert!(avail.contains(&b) || b == "software");
             }
         });
+    }
+
+    #[test]
+    fn merge_webview_args_strips_stale_managed_flags_and_keeps_custom_ones() {
+        let stale = "--use-angle=d3d11on12 --enable-features=D3D12VideoDecoder --enable-zero-copy --enable-native-gpu-memory-buffers --custom-flag=1 --disable-features=Old --force-gpu-mem-available-mb=256 --custom-flag=1";
+        let fresh = "--use-angle=d3d11 --ignore-gpu-blocklist --enable-gpu-rasterization --num-raster-threads=4";
+        let merged = merge_webview_args(stale, fresh);
+        assert_eq!(
+            merged,
+            "--custom-flag=1 --use-angle=d3d11 --ignore-gpu-blocklist --enable-gpu-rasterization --num-raster-threads=4"
+        );
+        assert!(!merged.contains("d3d11on12"));
+        assert!(!merged.contains("zero-copy"));
+        assert!(!merged.contains("force-gpu-mem-available-mb"));
     }
 }

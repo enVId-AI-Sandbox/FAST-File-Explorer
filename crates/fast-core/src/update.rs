@@ -385,7 +385,7 @@ pub fn windows_script(installer: &Path, kind: InstallerKind, app_exe: &Path, res
     // The installer's exit code is written down (the redirection comes first: "echo 1> file" would redirect handle 1),
     // so that the app can say what happened if it comes back as the same build. The wait lets the old app finish closing.
     format!(
-        "@echo off\r\nrem Finishes an update of FAST File Explorer.\r\nping -n 7 127.0.0.1 >nul\r\n{install}\r\n>\"{result}\" echo %errorlevel%\r\nstart \"\" \"{app}\"\r\ndel \"%~f0\"\r\n",
+        "@echo off\r\nrem Finishes an update of FAST File Explorer.\r\nset \"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=\"\r\nping -n 7 127.0.0.1 >nul\r\n{install}\r\n>\"{result}\" echo %errorlevel%\r\nstart \"\" \"{app}\"\r\ndel \"%~f0\"\r\n",
         app = app_exe.display(),
         result = result_file.display()
     )
@@ -691,5 +691,19 @@ mod tests {
         assert_eq!(android.download_url, "https://example.com/app.apk");
         let ios = pick_release(&listing, Target { os: "ios", arm: true, appimage: false }).unwrap();
         assert_eq!(ios.download_url, "https://example.com/app.ipa");
+    }
+
+    #[test]
+    fn windows_update_script_clears_inherited_webview2_args_before_launch() {
+        let script = windows_script(
+            Path::new("C:\\tmp\\setup.exe"),
+            InstallerKind::Nsis,
+            Path::new("C:\\app\\fast.exe"),
+            Path::new("C:\\tmp\\result.txt"),
+        );
+        assert!(script.contains("set \"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=\""));
+        let clear_pos = script.find("set \"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=\"").unwrap();
+        let start_pos = script.find("start \"\" \"C:\\app\\fast.exe\"").unwrap();
+        assert!(clear_pos < start_pos);
     }
 }

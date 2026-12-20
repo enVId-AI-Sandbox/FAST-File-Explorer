@@ -1810,7 +1810,7 @@ export function FileView({
   const onHover = (e: FileEntry) => {
     clearTimeout(hoverTimer.current);
     if (!e.isDir || !settings.performance.predictivePrefetch) return;
-    if (!isRemote(path) && !isArchiveLoc(path)) hoverTimer.current = setTimeout(() => void api.prefetch([fullPath(e.name)]).catch(() => {}), adv<number>(settings, "perf.prefetchDelayMs"));
+    if (!isRemote(path) && !isArchiveLoc(path)) hoverTimer.current = setTimeout(() => void api.prefetch([fullPath(e.name)]).catch(() => {}), Math.max(120, adv<number>(settings, "perf.prefetchDelayMs")));
   };
 
   const cut = clipboard?.op === "move" ? new Set(clipboard.paths) : null;

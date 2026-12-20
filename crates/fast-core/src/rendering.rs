@@ -162,11 +162,13 @@ pub fn resolve_backend(requested: &str, hardware_acceleration: bool, tier: Tier,
                 return "software".into();
             }
             if cfg!(windows) {
-                if (tier == Tier::Full || tier == Tier::Manual || intensity >= 65) && has("directx12") {
-                    return "directx12".into();
-                }
+                // Default to native DirectX 11 (DirectComposition) on Windows so OS window moves/resizes
+                // never stall inside ANGLE's d3d11on12 translation layer. Users can still opt into directx12 explicitly.
                 if has("directx11") {
                     return "directx11".into();
+                }
+                if (tier == Tier::Full || tier == Tier::Manual || intensity >= 65) && has("directx12") {
+                    return "directx12".into();
                 }
             }
             if has("vulkan") {
@@ -223,7 +225,9 @@ pub fn webview_args_for(perf: &Performance, budget: &Budget, backend: &str) -> S
     if perf.gpu_rasterization {
         args.push("--enable-gpu-rasterization".into());
     }
-    if perf.zero_copy {
+    // Do not force zero-copy / native GPU memory buffers on Windows: they frequently cause DWM/DirectComposition
+    // swapchain stalls during OS window move/resize (WM_MOVING / WM_SIZING).
+    if perf.zero_copy && !cfg!(windows) {
         args.push("--enable-zero-copy".into());
         args.push("--enable-native-gpu-memory-buffers".into());
     }
@@ -248,11 +252,9 @@ pub fn webview_args_for(perf: &Performance, budget: &Budget, backend: &str) -> S
         let gpu_mb = (budget.cache_mb / 2).clamp(256, 4096);
         args.push(format!("--force-gpu-mem-available-mb={gpu_mb}"));
     } else {
-        // Active everyday/balanced tiers keep normal V8 speed and healthy GPU staging memory.
+        // Active everyday/balanced tiers keep normal V8 speed and let WebView2 manage GPU staging memory natively.
         let raster_threads = budget.io_threads.clamp(2, 6);
         args.push(format!("--num-raster-threads={raster_threads}"));
-        let gpu_mb = (budget.cache_mb / 2).clamp(256, 512);
-        args.push(format!("--force-gpu-mem-available-mb={gpu_mb}"));
     }
     if perf.background_mode == "off" || budget.intensity >= 95 {
         args.push("--disable-backgrounding-occluded-windows".into());
@@ -365,7 +367,7 @@ mod tests {
             let no_metal: Vec<String> = ["auto", "opengl", "software"].iter().map(|s| (*s).into()).collect();
             assert_eq!(resolve_backend("auto", true, Tier::Manual, 100, &no_metal), "opengl");
         } else if cfg!(windows) {
-            assert_eq!(auto_hi, "directx12");
+            assert_eq!(auto_hi, "directx11");
         } else {
             assert_eq!(auto_hi, "vulkan");
         }
@@ -386,7 +388,7 @@ mod tests {
         let dx12 = webview_args_for(&perf, &b, "directx12");
         assert!(dx12.contains("--use-angle=d3d11on12"));
         assert!(dx12.contains("--enable-gpu-rasterization"));
-        assert!(dx12.contains("--enable-zero-copy"));
+        assert_eq!(dx12.contains("--enable-zero-copy"), !cfg!(windows));
         assert!(dx12.contains("--disable-gpu-vsync"));
         assert!(dx12.contains("--disable-frame-rate-limit"));
         assert!(dx12.contains("--num-raster-threads=12"));
@@ -406,9 +408,9 @@ mod tests {
         b.io_threads = 16;
         b.cache_mb = 384;
         b.intensity = 80;
-        let active = webview_args_for(&Performance::default(), &b, "directx12");
+        let active = webview_args_for(&Performance::default(), &b, "directx11");
         assert!(active.contains("--num-raster-threads=6"));
-        assert!(active.contains("--force-gpu-mem-available-mb=256"));
+        assert!(!active.contains("--force-gpu-mem-available-mb=256"));
         assert!(!active.contains("--renderer-process-limit=1"));
         assert!(!active.contains("--optimize-for-size"));
 

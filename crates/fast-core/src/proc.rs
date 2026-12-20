@@ -37,7 +37,9 @@ pub fn apply_process_priority(mode: &str, intensity: u8, background: bool) {
             if background { 0 } else { 1 }
         }
         _ => {
-            if background && intensity < 50 {
+            // Keep visible/desktop-adjacent windows at NORMAL priority so dragging, resizing, or
+            // interacting with the desktop never wakes up at BELOW_NORMAL priority.
+            if background && intensity <= 10 {
                 -1
             } else if !background && intensity >= 80 {
                 1

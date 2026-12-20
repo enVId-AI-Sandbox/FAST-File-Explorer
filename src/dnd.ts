@@ -206,7 +206,9 @@ export function beginDrag(
   if (down.button !== 0) return;
   clearOwnDrag();
   const [sx, sy] = [down.clientX, down.clientY];
-  const captureEl = (down.currentTarget ?? down.target) as Element | null;
+  // Capture on the root document element instead of a virtualized row so scrolling/re-renders
+  // never unmount the capture target and cancel the drag via `lostpointercapture`.
+  const captureEl = (typeof document !== "undefined" ? document.documentElement : (down.currentTarget ?? down.target)) as Element | null;
   const pointerId = typeof down.pointerId === "number" ? down.pointerId : null;
   let captured = false;
   let payload: DragPayload | null = null;
@@ -332,6 +334,55 @@ export function beginDrag(
       });
   };
 
+  const handoffExternal = () => {
+    if (!payload || !payload.paths.length || payload.section) return false;
+    const paths = payload.paths;
+    const pending = staging;
+    if (!pending) {
+      handingOver = true;
+      finish(false);
+      noteOwnDrag(paths);
+      crumb(`drag out of the window: ${paths.length} item(s)`);
+      flushTrail();
+      void api.dragOut(paths).catch((err) => useStore.getState().showToast(String(err)));
+      return true;
+    }
+    if (!stagingWait) {
+      stagingWait = true;
+      const token = stagingToken;
+      void pending.then((real) => {
+        stagingWait = false;
+        if (!real || token !== stagingToken) return;
+        handingOver = true;
+        finish(false);
+        noteOwnDrag(real);
+        crumb(`drag out of the window: ${real.length} item(s)`);
+        flushTrail();
+        return api.dragOut(real).catch((err) => useStore.getState().showToast(String(err)));
+      });
+    }
+    setView({ x: last.x, y: last.y, label: payload.label, count: payload.paths.length, text: "Unpacking archive to hand over…", ok: true });
+    return true;
+  };
+
+  const leaveWindow = (e: MouseEvent | PointerEvent) => {
+    // Fast mouse flicks can exit the WebView HWND before a `pointermove` crosses the 5px threshold.
+    if (e.type === "mouseout" && (e as MouseEvent).relatedTarget !== null) return;
+    if (e.buttons === 0) return;
+    if (!payload) {
+      payload = get();
+      if (!payload) return;
+    }
+    if (payload.paths.length && !payload.section) {
+      if (payload.paths.every(isRemote)) {
+        if (!fetching) beginFetching(payload.paths);
+        setView({ x: e.clientX, y: e.clientY, label: payload.label, count: payload.paths.length, text: "Getting the files to hand over…", ok: true });
+        return;
+      }
+      handoffExternal();
+    }
+  };
+
   const move = (e: PointerEvent) => {
     // The button is already up but the release never reached the page (it happened over another window, a menu, or
     // while the system took over): the drag must not stay stuck to the pointer. It ends where the button was let go.
@@ -370,7 +421,7 @@ export function beginDrag(
     }
     // Out past the edge of the window: hand over to the system's own drag, so
     // another program receives the files as if they were dropped from a file manager.
-    const outside = e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth - 1 || e.clientY > window.innerHeight - 1;
+    const outside = e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth - 1 || e.clientY >= window.innerHeight - 1;
     if (!outside && stagingWait) {
       stagingWait = false;
       stagingToken++;
@@ -383,32 +434,7 @@ export function beginDrag(
       }
       if (fetching) stopFetching();
     }
-    if (outside && payload.paths.length && !payload.section) {
-      const paths = payload.paths;
-      const pending = staging;
-      if (!pending) {
-        finish(false);
-        noteOwnDrag(paths);
-        crumb(`drag out of the window: ${paths.length} item(s)`);
-        flushTrail();
-        void api.dragOut(paths).catch((err) => useStore.getState().showToast(String(err)));
-        return;
-      }
-      if (!stagingWait) {
-        stagingWait = true;
-        const token = stagingToken;
-        void pending.then((real) => {
-          stagingWait = false;
-          if (!real || token !== stagingToken) return;
-          handingOver = true;
-          finish(false);
-          noteOwnDrag(real);
-          crumb(`drag out of the window: ${real.length} item(s)`);
-          flushTrail();
-          return api.dragOut(real).catch((err) => useStore.getState().showToast(String(err)));
-        });
-      }
-      setView({ x: last.x, y: last.y, label: payload.label, count: payload.paths.length, text: "Unpacking archive to hand over…", ok: true });
+    if (outside && handoffExternal()) {
       return;
     }
     evaluate();
@@ -442,6 +468,8 @@ export function beginDrag(
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
     window.removeEventListener("pointercancel", cancel);
+    document.documentElement?.removeEventListener("pointerleave", leaveWindow);
+    document.removeEventListener("mouseout", leaveWindow);
     window.removeEventListener("blur", lost);
     window.removeEventListener("dragstart", nativeDrag, true);
     document.removeEventListener("visibilitychange", lost);
@@ -468,6 +496,8 @@ export function beginDrag(
 
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
+  document.documentElement?.addEventListener("pointerleave", leaveWindow);
+  document.addEventListener("mouseout", leaveWindow);
   window.addEventListener("pointercancel", cancel);
   window.addEventListener("blur", lost);
   window.addEventListener("dragstart", nativeDrag, true);

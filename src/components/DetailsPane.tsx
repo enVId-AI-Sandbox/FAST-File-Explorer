@@ -525,7 +525,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
         .finally(() => {
           inFlightRef.current = false;
           const queued = pendingRef.current;
-          if (queued) {
+          if (alive && queued) {
             pendingRef.current = null;
             runFetch(queued);
           }
@@ -553,6 +553,7 @@ function MultiSummary({ paths }: { paths: string[] }) {
     }
     return () => {
       alive = false;
+      pendingRef.current = null;
       void unlisten.then((off) => off());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1093,13 +1094,13 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
       void unlistenProg?.then((off) => off());
       void unlistenUpd.then((off) => off());
     };
-  }, [statsLoading, target, targetKey, selfVersion]);
+  }, [statsLoading, target, targetKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Handle enabling "Show folder sizes" or network/remote policy changes while viewing an unmeasured folder.
   useEffect(() => {
     if (!target || autoPath !== target || autoKind !== "folder") return;
     if (!shouldAutoMeasurePath(target, drives, settings, connectionState, details?.volume?.media)) return;
-    if (stats !== null || statsInFlightFor.current === targetKey) return;
+    if (stats !== null || statsMemo.has(targetKey) || statsInFlightFor.current === targetKey) return;
     let alive = true;
     statsInFlightFor.current = targetKey;
     const seedProg = progressMemo.get(targetKey)?.data;
@@ -1196,8 +1197,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
     const statsFreshEnough =
       !isManual &&
       !!memoS &&
-      memoS.version === selfVersion &&
-      now - memoS.at < FRESH_STATS_MS;
+      ((memoS.version === selfVersion && now - memoS.at < FRESH_STATS_MS) || now - memoS.at < 5_000);
 
     // Zero wait on folder switches, manual refresh, or single clicks; only micro-debounce rapid keyboard bursts.
     const isBurst = !isManual && switchedTarget && selection.length > 0 && sincePrevSwitch < 90;
@@ -1317,11 +1317,17 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   }, [target, version, manualNonce, retryTick, targetDisconnected?.root]);
 
   const liveMatches = !!(liveProgress && targetKey && dirKey(liveProgress.path) === targetKey);
+  const lastKnownStats = targetKey ? statsMemo.get(targetKey)?.data ?? null : null;
   const seededPartial = useMemo(
-    () => (stats === "loading" && target && !liveMatches ? seedFolderStatsFromListing(target, showHidden) : null),
-    [stats, target, liveMatches, showHidden],
+    () => (stats === "loading" && target && !liveMatches && !lastKnownStats ? seedFolderStatsFromListing(target, showHidden) : null),
+    [stats, target, liveMatches, lastKnownStats, showHidden],
   );
-  const displayStats = liveMatches ? liveProgress!.stats : stats === "loading" ? seededPartial : stats;
+  // Never replace populated stats with empty/partial data during a background refresh, preventing scroll resets and flashes.
+  const displayStats = liveMatches
+    ? liveProgress!.stats
+    : stats && stats !== "loading"
+      ? stats
+      : lastKnownStats ?? seededPartial;
   const stillReading = statsLoading;
 
   if (selection.length > 1) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type FileEntry } from "../api";
 import { useStore } from "../store";
 import { formatSize, kindOf } from "../util/format";
@@ -100,10 +100,14 @@ export function InspectorPeek({
     setZoomPct(100);
   }, [path]);
 
+  const lastPeekPathRef = useRef<string>("");
   useEffect(() => {
     let cancelled = false;
     let imageUrlToRevoke: string | null = null;
-    setPeek(null);
+    // Keep displaying existing peek when only a growing file's size ticked up (no blank flash / scroll reset).
+    const sameTarget = lastPeekPathRef.current === effectivePath;
+    lastPeekPathRef.current = effectivePath;
+    if (!sameTarget) setPeek(null);
 
     const timer = setTimeout(() => {
       void loadBoundedPeek(effectivePath, effectiveName, isDir || !!subPath, size, () => cancelled)
@@ -118,7 +122,7 @@ export function InspectorPeek({
         .catch((err) => {
           if (!cancelled) setPeek({ kind: "error", message: String(err) });
         });
-    }, 85);
+    }, sameTarget ? 600 : 85);
 
     return () => {
       cancelled = true;

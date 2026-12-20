@@ -33,7 +33,8 @@ import {
 } from "../store";
 import { useSelectionBand } from "./useSelectionBand";
 import { facets as facetsOf, isFiltering } from "../util/filter";
-import { LISTING_WORKER_THRESHOLD, runListingPipelineSync, sharedListingWorker } from "../util/listingPipeline";
+import { LISTING_WORKER_THRESHOLD, nextListingSeq, runListingPipelineSync, sharedListingWorker } from "../util/listingPipeline";
+import { useSplit } from "../split/state";
 import { formatDuration, formatSize, kindOf } from "../util/format";
 import { cellValue } from "../util/cellValue";
 import { flipRange, toggled } from "../util/checkSelect";
@@ -189,7 +190,18 @@ export function capFolderSizeRequestNames(entries: FileEntry[], limit = MAX_SIZE
 
 let listTickets = 0;
 
-export function FileView({ path }: { path: string }) {
+export function FileView({
+  path,
+  paneSlot = 0,
+  onPaneNavigate,
+  onPaneNewTab,
+}: {
+  path: string;
+  paneSlot?: number;
+  onPaneNavigate?: (p: string) => void;
+  onPaneNewTab?: (p: string, opts?: { background?: boolean }) => void;
+}) {
+  const paneFocused = useSplit((s) => (s.allowed ? (s.history[0] ?? 0) === paneSlot : paneSlot === 0));
   const settings = useStore((s) => s.settings)!;
   const budgetIntensity = useStore((s) => s.budget?.intensity ?? 50);
   const key = dirKey(path);
@@ -210,8 +222,30 @@ export function FileView({ path }: { path: string }) {
   const filter = useStore((s) => s.filter);
   const command = useStore((s) => s.command);
   const pendingSelect = useStore((s) => s.pendingSelect);
-  const { navigate, newTab, setSelection, setClipboard, startTransfer, pasteInto, togglePin, addRecent, showToast, setSort, setViewLevel } =
+  const storeNav = useStore.getState().navigate;
+  const storeNewTab = useStore.getState().newTab;
+  const { setSelection, setClipboard, startTransfer, pasteInto, togglePin, addRecent, showToast, setSort, setViewLevel } =
     useStore.getState();
+  const navigate = useCallback(
+    (p: string, opts?: { replace?: boolean }) => {
+      if (paneSlot > 0 && onPaneNavigate && !p.startsWith("fast://")) {
+        onPaneNavigate(p);
+        return;
+      }
+      storeNav(p, opts);
+    },
+    [paneSlot, onPaneNavigate, storeNav],
+  );
+  const newTab = useCallback(
+    (p?: string, opts?: { background?: boolean }) => {
+      if (paneSlot > 0 && onPaneNewTab && p && !p.startsWith("fast://")) {
+        onPaneNewTab(p, opts);
+        return;
+      }
+      storeNewTab(p, opts);
+    },
+    [paneSlot, onPaneNewTab, storeNewTab],
+  );
 
   const folderView = useStore((s) => s.folderView);
   const level = VIEW_LEVELS[Math.max(0, Math.min(VIEW_LEVELS.length - 1, viewLevelOf(settings, folderView)))];
@@ -462,9 +496,6 @@ export function FileView({ path }: { path: string }) {
           }
           off = un;
           const l = await api.listDir(path, ticket, forceRefresh);
-          if (l.streamed) {
-            await new Promise((r) => setTimeout(r, 16));
-          }
           pacer.cancel();
           if (alive) {
             partialStreamRef.current = false;
@@ -548,16 +579,17 @@ export function FileView({ path }: { path: string }) {
     useStore.setState({ selecting: false });
     if (!resumed) scroller.current?.scrollTo({ top: 0 });
     // On a phone, focusing would do nothing useful and can bring up the keyboard's accessory bar.
-    if (!mobile) scroller.current?.focus();
+    // Only focus when this pane is the active split pane so slot 0 never steals focus from split panes.
+    if (!mobile && paneFocused) scroller.current?.focus();
   }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
   // Leaving the folder view (to Settings, another page) ends select mode.
-  useEffect(() => () => useStore.setState({ selecting: false }), []);
+  useEffect(() => () => { if (paneSlot === 0) useStore.setState({ selecting: false }); }, [paneSlot]);
 
   const current = (listing && dirKey(listing.path) === key ? listing : null) ?? instantHit;
 
-  // Warm parent & immediate subfolders (listings + 1-up/1-down cached folder sizes & stats) right after paint.
+  // Warm parent & immediate subfolders only after the active folder finishes loading so cold loads stay instant.
   useEffect(() => {
-    if (!current || isRemote(current.path) || isArchiveLoc(current.path)) return;
+    if (!current || loading || isRemote(current.path) || isArchiveLoc(current.path)) return;
     let alive = true;
     const timer = setTimeout(() => {
       void api
@@ -593,12 +625,12 @@ export function FileView({ path }: { path: string }) {
           }
         })
         .catch(() => {});
-    }, 20);
+    }, 120);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [current?.path, settings.general.showHidden]);
+  }, [current?.path, loading, settings.general.showHidden]);
 
   // ---- Folder sizes: measured in the background, shown as they arrive -----
   const wantSizes = adv<boolean>(settings, "files.folderSizes");
@@ -647,13 +679,31 @@ export function FileView({ path }: { path: string }) {
     };
   }, [path, wantSizes, remember]);
   useEffect(() => {
-    if (!current || loading || !wantSizes || isArchiveLoc(current.path)) return;
+    if (!current || !wantSizes || isArchiveLoc(current.path)) return;
     const onNetOrRemote = isServerNetworkOrMobilePath(current.path, drives);
     const same = sizedPath.current === current.path;
     sizedPath.current = current.path;
     if (!same) setFolderSizes(remember ? { ...(peekSessionFolderSizes(current.path) ?? {}) } : {});
     if (onNetOrRemote && !allowRemoteSizes && !remember) return;
-    const names = capFolderSizeRequestNames(current.entries);
+    // Wait until streaming finishes only for very large directories; otherwise request visible folders immediately.
+    if (loading && current.entries.length > 500) return;
+    const rawNames = capFolderSizeRequestNames(current.entries);
+    // Prioritize folders currently near the top of the viewport before off-screen folders.
+    const visSlice = entriesRefForSizes.current;
+    const visSet = new Set<string>();
+    const prioritized: string[] = [];
+    if (visSlice.length) {
+      for (const n of visSlice) {
+        if (!visSet.has(n)) {
+          visSet.add(n);
+          prioritized.push(n);
+        }
+      }
+    }
+    for (const n of rawNames) {
+      if (!visSet.has(n)) prioritized.push(n);
+    }
+    const names = prioritized.slice(0, MAX_SIZE_IPC_NAMES);
     const reqSpec = {
       pathKey: dirKey(current.path),
       namesSig: names.join("\0"),
@@ -736,6 +786,8 @@ export function FileView({ path }: { path: string }) {
   );
   const [workerPipe, setWorkerPipe] = useState<{ path: string; entries: FileEntry[] } | null>(null);
   const pipeSeqRef = useRef(0);
+  const entriesRefForSizes = useRef<string[]>([]);
+  const latestDragStateRef = useRef<{ selected: Set<string>; entries: FileEntry[] }>({ selected: EMPTY_SEL, entries: [] });
   const workerExtra = sortNeedsDisk || filterNeedsDisk ? extra : undefined;
   const syncListed = useMemo(
     () => {
@@ -758,11 +810,13 @@ export function FileView({ path }: { path: string }) {
   );
   useEffect(() => {
     if (!current || !useListingWorker) {
-      pipeSeqRef.current++;
+      pipeSeqRef.current = nextListingSeq();
       sharedListingWorker.cancelBelow(pipeSeqRef.current);
       return;
     }
-    const seq = ++pipeSeqRef.current;
+    // Use a module-level monotonic sequence so remounting FileView never drops jobs below sharedListingWorker.latestSeq.
+    const seq = nextListingSeq();
+    pipeSeqRef.current = seq;
     const targetPath = path;
     const scheduled = sharedListingWorker.schedule(
       {
@@ -774,13 +828,13 @@ export function FileView({ path }: { path: string }) {
         sortOpts,
         filter,
         extra: workerExtra,
-        computeFacets: true,
+        computeFacets: false,
       },
       (out) => {
         if (pathRef.current !== targetPath || pipeSeqRef.current !== out.seq) return;
         startTransition(() => {
           setWorkerPipe({ path: targetPath, entries: out.listed });
-          if (out.facets) useStore.setState({ facets: out.facets });
+          if (out.facets && paneFocused) useStore.setState({ facets: out.facets });
         });
       },
     );
@@ -794,17 +848,17 @@ export function FileView({ path }: { path: string }) {
         sortOpts,
         filter,
         extra: workerExtra,
-        computeFacets: true,
+        computeFacets: false,
       });
       if (pathRef.current === targetPath && pipeSeqRef.current === seq) {
         startTransition(() => {
           setWorkerPipe({ path: targetPath, entries: fallback.listed });
-          if (fallback.facets) useStore.setState({ facets: fallback.facets });
+          if (fallback.facets && paneFocused) useStore.setState({ facets: fallback.facets });
         });
       }
     }
     return () => {
-      pipeSeqRef.current++;
+      pipeSeqRef.current = nextListingSeq();
       sharedListingWorker.cancelBelow(pipeSeqRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -873,8 +927,8 @@ export function FileView({ path }: { path: string }) {
         pruneThumbsOutsideFrontier(path, adv<number>(settings, "thumbs.memoryDepth") ?? 1);
       }
     }
-    if ((!prewarmOn && !prewarmImgsOn) || isRemote(path) || isArchiveLoc(path) || !current?.entries.length) return;
-    const delayMs = (budget?.intensity ?? 50) >= 90 ? 0 : 300;
+    if ((!prewarmOn && !prewarmImgsOn) || loading || isRemote(path) || isArchiveLoc(path) || !current?.entries.length) return;
+    const delayMs = (budget?.intensity ?? 50) >= 90 ? 100 : 400;
     const timer = setTimeout(() => {
       const slow = prewarmOn
         ? current.entries.filter((e) => !e.isDir && /\.(mp4|m4v|mov|mkv|avi|webm|wmv|flv|mpg|mpeg|3gp|mts|m2ts|pdf|docx?|xlsx?|pptx?)$/i.test(e.name))
@@ -895,15 +949,15 @@ export function FileView({ path }: { path: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prewarmOn, prewarmImgsOn, path, current, budget?.intensity]);
 
-  // The filter menu offers what is actually in this folder (large listings compute facets on the worker thread).
+  // Always compute facets directly from `current.entries` (decoupled from folderSizes streaming and worker sequence starvation).
   useEffect(() => {
-    if (current && current.entries.length < LISTING_WORKER_THRESHOLD) {
-      useStore.setState({ facets: facetsOf(current.entries) });
-    }
-  }, [current]);
+    if (!paneFocused || !current) return;
+    useStore.setState({ facets: facetsOf(current.entries) });
+  }, [current, paneFocused]);
 
   const globalSelection = useStore((s) => s.selection);
   useEffect(() => {
+    if (!paneFocused) return;
     const latest = getFolderSelection(path);
     setSelState((cur) => {
       if (cur.dir === path && cur.names.size === latest.size && [...latest].every((n) => cur.names.has(n))) {
@@ -911,10 +965,11 @@ export function FileView({ path }: { path: string }) {
       }
       return { dir: path, names: latest };
     });
-  }, [globalSelection, path]);
+  }, [globalSelection, path, paneFocused]);
 
   const bandActiveRef = useRef(false);
   useEffect(() => {
+    if (!paneFocused) return;
     const sync = () =>
       setSelection(continuousSelect ? getAllSelectedPaths(joinPath) : [...selected].map((n) => joinPath(path, n)));
     if (!bandActiveRef.current && selected.size > 2_000) {
@@ -922,7 +977,7 @@ export function FileView({ path }: { path: string }) {
     } else {
       sync();
     }
-  }, [selected, path, setSelection, continuousSelect]);
+  }, [selected, path, setSelection, continuousSelect, paneFocused]);
 
   // Items that were moved, deleted or renamed away are no longer selected (wait until complete listing finishes).
   useEffect(() => {
@@ -975,7 +1030,7 @@ export function FileView({ path }: { path: string }) {
   // Commands from the command bar (Select all, Rename…) and a name to select
   // once it exists (after creating something).
   useEffect(() => {
-    if (!command) return;
+    if (!command || !paneFocused) return;
     if (command.name === "selectAll") setSelected(new Set(entries.map((e) => e.name)));
     else if (command.name === "selectNone") {
       if (continuousSelect) clearAllSelections();
@@ -1002,7 +1057,7 @@ export function FileView({ path }: { path: string }) {
   }, [command?.tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!pendingSelect || !current) return;
+    if (!pendingSelect || !current || !paneFocused) return;
     const nameOf = (p: string) => p.slice(path.length).replace(/^[\\/]/, "");
     const name = nameOf(pendingSelect);
     if (current.entries.some((e) => e.name === name)) {
@@ -1126,7 +1181,11 @@ export function FileView({ path }: { path: string }) {
   const lastRow = visibleRows.at(-1)?.index ?? 0;
   useEffect(() => {
     setViewportRange(firstRow, lastRow);
-  }, [firstRow, lastRow]);
+    entriesRefForSizes.current = entries
+      .slice(firstRow * columnsPerRow, Math.min(entries.length, (lastRow + 1) * columnsPerRow))
+      .filter((e) => e.isDir && !e.isSymlink)
+      .map((e) => e.name);
+  }, [firstRow, lastRow, entries, columnsPerRow]);
   const fullPath = useCallback((name: string) => joinPath(path, name), [path]);
   const tilePosStateRef = useRef<{ folder: string; map: Map<string, TilePos & { moveMs: number }> }>({
     folder: "",
@@ -1186,7 +1245,13 @@ export function FileView({ path }: { path: string }) {
   // Filtering by one needs it for every item too, and so does the list of values to choose from.
   const openFilterDisk = !!colFilterOpen && columnDef(colFilterOpen.id)?.source === "disk";
   useEffect(() => {
-    if ((sortNeedsDisk || filterNeedsDisk || openFilterDisk) && current) fetchDetails(current.entries.map((e) => e.name));
+    if ((sortNeedsDisk || filterNeedsDisk || openFilterDisk) && current) {
+      // Request visible rows first before off-screen rows.
+      const vis = entries.slice(firstRow * columnsPerRow, Math.min(entries.length, (lastRow + 1) * columnsPerRow)).map((e) => e.name);
+      const visSet = new Set(vis);
+      const rest = current.entries.map((e) => e.name).filter((n) => !visSet.has(n));
+      fetchDetails([...vis, ...rest]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sortNeedsDisk, filterNeedsDisk, openFilterDisk, sort.key, colFilterIds.join(), colFilterOpen?.id, current]);
 
@@ -1266,7 +1331,7 @@ export function FileView({ path }: { path: string }) {
   const renameInitRef = useRef<string | null>(null);
   useEffect(() => {
     if (renaming === null) renameInitRef.current = null;
-    if (renaming === null && wasRenaming.current && !mobile) scroller.current?.focus({ preventScroll: true });
+    if (renaming === null && wasRenaming.current && !mobile && paneFocused) scroller.current?.focus({ preventScroll: true });
     wasRenaming.current = renaming !== null;
   }, [renaming]); // eslint-disable-line react-hooks/exhaustive-deps
   // With one item selected the arrow keys start from it (a rename or a re-sort can move it to another row).
@@ -1295,7 +1360,13 @@ export function FileView({ path }: { path: string }) {
   const inArchiveHere = isArchiveLoc(path);
   const terminalLabel = (admin: boolean) => (inArchiveHere ? (admin ? "Unpack, then open terminal as administrator" : "Unpack, then open terminal here") : admin ? "Open terminal as administrator" : "Open terminal here");
 
-  const refresh = () => useStore.getState().refreshTab();
+  const refresh = () => {
+    if (paneSlot > 0) {
+      useStore.getState().bumpDirs([path], { refresh: true });
+      return;
+    }
+    useStore.getState().refreshTab();
+  };
 
   /** Right-clicking an unselected item selects just that item (or adds in continuous mode). */
   const selectedPathsWith = (target: FileEntry): string[] => {
@@ -1734,11 +1805,14 @@ export function FileView({ path }: { path: string }) {
     return i > 0 ? e.name.slice(0, i) : e.name;
   };
 
+  latestDragStateRef.current = { selected, entries };
+
   /** What a drag that starts on `e` carries: the whole selection if `e` is in it (across directories too), else just `e`. */
   const dragPayload = (e: FileEntry): DragPayload => {
-    const names = selected.has(e.name) ? entries.filter((x) => selected.has(x.name)) : [e];
+    const { selected: curSel, entries: curEntries } = latestDragStateRef.current;
+    const names = curSel.has(e.name) ? curEntries.filter((x) => curSel.has(x.name)) : [e];
     const localPaths = names.map((x) => fullPath(x.name));
-    if (continuousSelect && selected.has(e.name)) {
+    if (continuousSelect && curSel.has(e.name)) {
       const allPaths = getAllSelectedPaths(joinPath);
       if (allPaths.length > localPaths.length) {
         return {
@@ -1850,9 +1924,13 @@ export function FileView({ path }: { path: string }) {
       // Ctrl and Shift are for choosing several items, not for dragging.
       if (renaming || ev.ctrlKey || ev.shiftKey || ev.metaKey) return;
       beginDrag(ev, () => {
-        if (!selected.has(e.name) && !checks) {
+        // Drag actually started: never collapse multi-selection on any delayed mouse/click event after OS drag.
+        collapseOnClick.current = null;
+        toggleOffOnClick.current = null;
+        const { selected: curSel } = latestDragStateRef.current;
+        if (!curSel.has(e.name) && !checks) {
           if (continuousSelect) {
-            const next = new Set(selected);
+            const next = new Set(curSel);
             next.add(e.name);
             setSelected(next);
           } else {

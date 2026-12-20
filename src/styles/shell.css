@@ -2677,12 +2677,13 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 }
 
 :root[data-motion="on"] .settings-section-stage,
-:root[data-motion="on"] .details-stats-body,
-:root[data-motion="on"] .measuring-status,
 :root[data-motion="on"] .storage-profile-drawer,
 :root[data-motion="on"] .analysis-banner,
 :root[data-motion="on"] .dir-loading {
   animation: fe-from-bottom var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+}
+.details-pane {
+  overflow-anchor: auto;
 }
 
 :root[data-motion="on"] .sidebar-wrap,

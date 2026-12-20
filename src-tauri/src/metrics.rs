@@ -1247,11 +1247,12 @@ fn collect_snapshot(st: &Shared) -> CmdResult<MetricsSnapshot> {
     let index_state = st.index_status.lock().state.clone();
     let (listings_cached, listings_memory_bytes) = {
         let l = st.listings.lock();
-        (0, l.memory_bytes())
+        (l.len(), l.memory_bytes())
     };
     let (folder_sizes_cached, folder_sizes_memory_bytes) = {
         let f = st.folder_sizes.lock();
-        (0, f.memory_bytes())
+        let fs = st.folder_stats_cache.lock();
+        (f.len().saturating_add(fs.len()), f.memory_bytes().saturating_add(fs.memory_bytes()))
     };
     let budget = st.budget.read().clone();
     let thumb_sem = st.thumb_permits.read().clone();

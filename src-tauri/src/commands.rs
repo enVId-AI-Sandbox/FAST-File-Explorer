@@ -485,7 +485,7 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
                 st.listings.lock().put_with_policy(&path_work, entries.clone(), show_hidden, source_kind, now_u64, true, prio, ram_ok);
                 schedule_folder_cache_flush(&st);
             }
-            if streamed && entries.len() > 25_000 {
+            if streamed && entries.len() > 2_000 {
                 let mut l = listing(&p, Arc::new(Vec::new()), false);
                 l.streamed = true;
                 return Ok(l);
@@ -4207,35 +4207,14 @@ fn run_index_updates(app: AppHandle, st: Shared) {
                     changed = true;
                 }
             } else {
-                // Keep shallow RAM in sync without overwriting full on-disk drive indexes.
+                // Do not load entire multi-hundred-MB on-disk drive index files on every 1.5s FS burst;
+                // mark affected directories stale so search/listings revalidate them without OOM spikes.
                 let roots = index_roots(&st);
+                let mut stale = st.stale_index_dirs.lock();
                 for root in roots {
-                    let matching: Vec<PathBuf> = dirs
-                        .iter()
-                        .filter(|d| d.starts_with(&root) && !cache_off(&st, d) && bg_ok(&st, d))
-                        .cloned()
-                        .collect();
-                    if matching.is_empty() {
-                        continue;
+                    for dir in dirs.iter().filter(|d| d.starts_with(&root) && !cache_off(&st, d) && bg_ok(&st, d)) {
+                        stale.insert(fast_core::foldercache::norm_key(&dir.to_string_lossy()));
                     }
-                    let pf = part_file(&st, &root);
-                    let Ok(mut full_part) = Index::load(&pf) else { continue };
-                    let mut part_changed = false;
-                    for dir in matching {
-                        if let Some(updated) = full_part.refreshed_dir(&dir, &skip) {
-                            full_part = updated;
-                            part_changed = true;
-                        }
-                    }
-                    if part_changed {
-                        let _ = full_part.save(&pf);
-                        record_index_part_meta(&st, &root, &full_part, &pf);
-                        let ram_part = keep_index_in_ram(&st, full_part);
-                        let mut w = st.index.write();
-                        *w = Arc::new(w.with_part(Arc::new(ram_part)));
-                        changed = true;
-                    }
-                    fast_core::proc::trim_memory();
                 }
             }
             if changed {
@@ -5781,11 +5760,13 @@ pub async fn transfer_start(app: AppHandle, state: State<'_, Shared>, mut spec: 
         let finished = matches!(p.phase, Phase::Done | Phase::Cancelled | Phase::Failed);
         if !finished && p.phase == Phase::Running {
             let mut sync = live_dest_sync.lock();
-            if (p.files_done != sync.1 || p.bytes_done != sync.2) && sync.0.elapsed() >= std::time::Duration::from_millis(900) {
+            if (p.files_done != sync.1 || p.bytes_done != sync.2) && sync.0.elapsed() >= std::time::Duration::from_millis(1200) {
                 sync.0 = Instant::now();
                 sync.1 = p.files_done;
                 sync.2 = p.bytes_done;
-                fs_changed(&app, &st2, vec![dest_for_live.clone()]);
+                // Emit lightweight activity signal instead of destructive fs_changed (which wipes caches
+                // and bumps dirForceVersion every 900ms, causing DetailsPane flashes and scroll resets).
+                let _ = app.emit("fs-activity", vec![dest_for_live.to_string_lossy().into_owned()]);
             }
         }
         if finished {
@@ -6636,41 +6617,63 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
     let bg_full = advanced_bool(st, "perf.bgFullPower", false);
     let budget = resources::background_throttled(&ramped, &perf.background_mode, attention, bg_full);
     fast_core::proc::apply_process_priority(&perf.process_priority, budget.intensity, budget.background);
+    let size_cache_on = advanced_bool(st, "files.sizeCache", true);
+    let size_cache_max = advanced_u64(st, "files.sizeCacheMax", 20_000).clamp(256, 200_000) as usize;
+    let everything = advanced_bool(st, "cache.everythingInMemory", false);
+    let mem_depth = advanced_u64(st, "cache.memoryDepth", 1).clamp(0, 16) as usize;
+    let temp_max = advanced_u64(st, "cache.tempMaxFolders", budget.listing_cache_dirs as u64) as usize;
+    let temp_ttl = advanced_u64(st, "cache.tempTtlSecs", 600);
+    let disk_on = advanced_bool(st, "cache.persistentListings", true);
+    let disk_mb = advanced_u64(st, "cache.persistentListingsMaxMb", 256) as usize;
+    let ram_dirs = if budget.listing_cache_dirs == 0 || (mem_depth == 0 && !everything) {
+        if budget.listing_cache_dirs == 0 { 0 } else { 8 }
+    } else if everything {
+        temp_max.max(budget.listing_cache_dirs)
+    } else {
+        temp_max.min(budget.listing_cache_dirs)
+    };
+    let ram_budget_mb = if everything {
+        (budget.cache_mb / 2).max(1)
+    } else {
+        (budget.listing_cache_ram_mb * mem_depth.clamp(1, 4)).min(budget.cache_mb.max(1))
+    };
+    let persistent_mb = if budget.cache_mb <= 16 { 0 } else { disk_mb };
+    // Always sync cache policy & caps even when the coarse Budget struct did not change.
+    {
+        let mut listings = st.listings.lock();
+        listings.set_ram_budget_bytes(ram_budget_mb.saturating_mul(1024 * 1024));
+        listings.configure(ram_dirs, temp_ttl, disk_on && persistent_mb > 0, persistent_mb);
+    }
+    {
+        let mut sz = st.folder_sizes.lock();
+        let cap = if budget.cache_mb <= 64 { size_cache_max.min(256) } else { size_cache_max };
+        sz.set_max_entries(cap);
+    }
+    {
+        let stats_ram_cap = if budget.cache_mb <= 16 {
+            0
+        } else if everything {
+            256
+        } else if budget.cache_mb <= 64 {
+            32
+        } else {
+            128
+        };
+        st.folder_stats_cache.lock().configure_disk(stats_ram_cap.max(1), disk_on && persistent_mb > 0, 128);
+        if stats_ram_cap == 0 {
+            st.folder_stats_cache.lock().clear_ram();
+        }
+    }
+
     let old = st.budget.read().clone();
     let changed = old != budget;
     if changed {
         let entering = budget.background && !old.background;
-        let everything = advanced_bool(st, "cache.everythingInMemory", false);
-        let mem_depth = advanced_u64(st, "cache.memoryDepth", 1).clamp(0, 16) as usize;
-        let temp_max = advanced_u64(st, "cache.tempMaxFolders", budget.listing_cache_dirs as u64) as usize;
-        let temp_ttl = advanced_u64(st, "cache.tempTtlSecs", 600);
-        let disk_on = advanced_bool(st, "cache.persistentListings", true);
-        let disk_mb = advanced_u64(st, "cache.persistentListingsMaxMb", 256) as usize;
-        let ram_dirs = if budget.listing_cache_dirs == 0 || mem_depth == 0 && !everything {
-            if budget.listing_cache_dirs == 0 { 0 } else { 8 }
-        } else if everything {
-            temp_max.max(budget.listing_cache_dirs)
-        } else {
-            temp_max.min(budget.listing_cache_dirs)
-        };
-        let ram_budget_mb = if everything {
-            budget.cache_mb / 2
-        } else {
-            (budget.listing_cache_ram_mb * mem_depth.clamp(1, 4)).min(budget.cache_mb.max(1))
-        };
-        let persistent_mb = if budget.cache_mb <= 16 { 0 } else { disk_mb };
-        {
-            let mut listings = st.listings.lock();
-            listings.set_ram_budget_bytes(ram_budget_mb.saturating_mul(1024 * 1024));
-            listings.configure(ram_dirs, temp_ttl, disk_on && persistent_mb > 0, persistent_mb);
-        }
-
         let mut trimmed_ram = ram_dirs == 0;
-        let size_cache_on = advanced_bool(st, "files.sizeCache", true);
         if !size_cache_on || budget.cache_mb <= 16 {
             let mut sz = st.folder_sizes.lock();
             if !sz.is_empty() {
-                sz.clear();
+                sz.clear_ram();
                 trimmed_ram = true;
             }
         } else if budget.cache_mb <= 64 {
@@ -6729,8 +6732,8 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
             schedule_folder_cache_flush(st);
             if budget.intensity <= 15 || ram_dirs == 0 {
                 st.listings.lock().clear_ram();
-                st.folder_sizes.lock().clear();
-                st.folder_stats_cache.lock().clear();
+                st.folder_sizes.lock().clear_ram();
+                st.folder_stats_cache.lock().clear_ram();
             } else {
                 let keep = ram_dirs.min(16);
                 trim_listings_smart(st, keep);
@@ -6859,7 +6862,7 @@ pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Se
         fast_core::access::set_granted_from(&settings.mac_access.granted, &settings.mac_access.granted_for);
         *st.settings.write() = settings;
         if hidden_changed {
-            st.listings.lock().clear();
+            st.listings.lock().clear_ram();
         }
         if old_everything != new_everything || old_depth != new_depth {
             if !new_everything {
@@ -7663,6 +7666,7 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
                     &paths.folder_cache,
                     &paths.usage,
                     &paths.sizes,
+                    &paths.folder_stats_cache,
                     &paths.hardware,
                     &paths.scratch,
                     &paths.history,
@@ -7675,7 +7679,12 @@ pub async fn resource_usage(state: State<'_, Shared>) -> CmdResult<ResourceUsage
                 DISK_REFRESHING.store(false, Ordering::Release);
             });
         }
-        let cached_mem = st.index.read().memory_bytes() as u64 + st.listings.lock().memory_bytes() as u64 + st.folder_sizes.lock().memory_bytes() as u64;
+        let cached_mem = st.index.read().memory_bytes() as u64
+            + st.listings.lock().memory_bytes() as u64
+            + st.folder_sizes.lock().memory_bytes() as u64
+            + st.folder_stats_cache.lock().memory_bytes() as u64
+            + st.thumb_cache.lock().memory_bytes()
+            + st.predictor.lock().memory_bytes() as u64;
         let threads = if self_threads > 0 { self_threads } else { thread_count() };
         Ok(ResourceUsage {
             cpu_percent: cpu,
@@ -7786,16 +7795,20 @@ pub async fn compact_memory(app: AppHandle, state: State<'_, Shared>) -> CmdResu
             if everything {
                 sz.trim(64);
             } else {
-                sz.clear();
+                sz.clear_ram();
             }
             bytes
         };
+        let stats_flush = st.folder_stats_cache.lock().take_dirty_for_disk();
+        if let Some((dir, max_b, items)) = stats_flush {
+            let _ = fast_core::details::flush_stats_to_disk(&dir, max_b, &items);
+        }
         if everything {
             st.folder_stats_cache.lock().trim(24);
             let keep_t = st.thumb_cache.lock().max_bytes() / 2;
             st.thumb_cache.lock().trim_to_bytes(keep_t);
         } else {
-            st.folder_stats_cache.lock().clear();
+            st.folder_stats_cache.lock().clear_ram();
             st.thumb_cache.lock().clear();
         }
         if let Some(bytes) = size_bytes {
@@ -7837,8 +7850,8 @@ pub async fn webview_memory_hint(
             blocking(move || {
                 schedule_folder_cache_flush(&st);
                 st.listings.lock().clear_ram();
-                st.folder_sizes.lock().clear();
-                st.folder_stats_cache.lock().clear();
+                st.folder_sizes.lock().clear_ram();
+                st.folder_stats_cache.lock().clear_ram();
                 st.thumb_cache.lock().clear();
                 fast_core::browse::clear_cache();
                 fast_core::proc::trim_memory();
@@ -8003,8 +8016,8 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
             )
         }
         "listings" => {
-            let (disk, _) = disk_footprint(&st.paths.folder_cache);
-            let (items, mem) = {
+            let (disk, disk_items) = disk_footprint(&st.paths.folder_cache);
+            let (ram_items, mem) = {
                 let l = st.listings.lock();
                 (l.len() as u64, l.memory_bytes() as u64)
             };
@@ -8013,7 +8026,7 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
                 "Recently opened folders kept in memory and long-term cache so going back or reopening stays instant.",
                 disk,
                 mem,
-                items,
+                ram_items.max(disk_items),
                 true,
             )
         }
@@ -8040,17 +8053,21 @@ fn measure_cache_entry(st: &crate::state::AppState, id: &str, now_ms: u64) -> Op
             )
         }
         "sizes" => {
-            let (items, mem) = {
+            let (sz_items, sz_mem) = {
                 let c = st.folder_sizes.lock();
                 (c.len() as u64, c.memory_bytes() as u64)
+            };
+            let (fs_items, fs_mem) = {
+                let fs = st.folder_stats_cache.lock();
+                (fs.len() as u64, fs.memory_bytes() as u64)
             };
             let disk = disk_footprint(&st.paths.sizes).0.saturating_add(disk_footprint(&st.paths.folder_stats_cache).0);
             make(
                 "Folder sizes",
                 "How big each folder was the last time it was measured, shown at once and refreshed in the background.",
                 disk,
-                mem,
-                items,
+                sz_mem.saturating_add(fs_mem),
+                sz_items.max(fs_items),
                 true,
             )
         }
@@ -8230,7 +8247,7 @@ pub async fn directory_storage_profile(state: State<'_, Shared>, path: String) -
         let list_dir_u64 = list_dir as u64;
         let list_feature_total = list_disk_total_items.max(list_ram_total as u64);
         let list_dir_disk = if list_ram_total > 0 && list_dir > 0 {
-            ((list_disk_total_b as u128 * list_dir as u128) / list_ram_total as u128) as u64
+            ((list_disk_total_b as u128 * list_dir as u128) / list_feature_total.max(1) as u128) as u64
         } else {
             0
         };
@@ -8242,13 +8259,16 @@ pub async fn directory_storage_profile(state: State<'_, Shared>, path: String) -
             (stats.0 as u64, stats.1, stats.2 as u64, stats.3, sz.get(&root))
         };
         let (sz_disk_total_b, _) = disk_footprint(&st.paths.sizes);
-        let (_, fs_dir_disk, _, _) = details::disk_stats_under(&st.paths.folder_stats_cache, &root);
+        let (fs_dir_items, fs_dir_disk, fs_total_items, _) = details::disk_stats_under(&st.paths.folder_stats_cache, &root);
+        let fs_ram_mem = st.folder_stats_cache.lock().memory_bytes() as u64;
         let sz_dir_disk = (if sz_total > 0 && sz_dir > 0 {
             ((sz_disk_total_b as u128 * sz_dir as u128) / sz_total as u128) as u64
         } else {
             0
         })
         .saturating_add(fs_dir_disk);
+        let sz_combined_items = sz_dir.max(fs_dir_items as u64);
+        let sz_combined_total = sz_total.max(fs_total_items as u64);
 
         // 4. Thumbnails stats (sources.tsv scan + footprint)
         let (thumb_dir_u, thumb_manifest_total) = thumbs::stats_under(&st.paths.thumbs, &root);
@@ -8344,15 +8364,15 @@ pub async fn directory_storage_profile(state: State<'_, Shared>, path: String) -
             DirectorySectionProfile {
                 id: "sizes".into(),
                 label: "Folder sizes".into(),
-                items: sz_dir,
-                feature_total_items: sz_total,
+                items: sz_combined_items,
+                feature_total_items: sz_combined_total,
                 in_memory_items: sz_dir,
                 memory_percent: 0.0,
-                memory_bytes: sz_dir_mem,
+                memory_bytes: sz_dir_mem.saturating_add(fs_ram_mem),
                 disk_bytes: sz_dir_disk,
-                share_of_feature_percent: pct_f32(sz_dir, sz_total),
+                share_of_feature_percent: pct_f32(sz_combined_items, sz_combined_total),
                 share_of_directory_percent: 0.0,
-                predicted_possible_percent: pct_f32(sz_dir, est_folders),
+                predicted_possible_percent: pct_f32(sz_combined_items, est_folders),
             },
             DirectorySectionProfile {
                 id: "thumbnails".into(),

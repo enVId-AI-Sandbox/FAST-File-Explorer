@@ -53,8 +53,8 @@ pub fn enter_tray(app: &AppHandle) {
             fc.clear_ram();
             (dir, items, max_b)
         };
-        st_bg.folder_sizes.lock().clear();
-        st_bg.folder_stats_cache.lock().clear();
+        st_bg.folder_sizes.lock().clear_ram();
+        st_bg.folder_stats_cache.lock().clear_ram();
         st_bg.thumb_cache.lock().clear();
         if !st_bg.index.read().is_empty() {
             *st_bg.index.write() = std::sync::Arc::new(fast_core::indexset::IndexSet::default());

@@ -3729,6 +3729,8 @@ pub async fn access_reveal_app() -> CmdResult<()> {
 pub fn restart_app(app: AppHandle) {
     fast_core::crashlog::note("app restarting");
     fast_core::crashlog::clean_exit();
+    // Clear inherited WebView2 args so the restarted process computes fresh flags without conflicting duplicates.
+    std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
     // On a Mac the new copy is started the way a double-click starts it, so the permissions just given apply to it.
     if fast_core::access::relaunch() {
         app.exit(0);

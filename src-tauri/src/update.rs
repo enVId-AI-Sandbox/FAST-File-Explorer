@@ -662,6 +662,7 @@ fn apply(app: &AppHandle, st: &Shared, ready: &Ready) -> Result<(), String> {
                 std::fs::write(&script, core::windows_script(&ready.installer, ready.kind, &exe, &result_file)).map_err(|e| e.to_string())?;
                 let mut cmd = std::process::Command::new("cmd");
                 cmd.arg("/C").arg(&script);
+                cmd.env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
                 fast_core::proc::quiet(&mut cmd);
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000 | 0x0000_0200); // no window, own process group (outlives this app)
@@ -693,6 +694,7 @@ fn apply(app: &AppHandle, st: &Shared, ready: &Ready) -> Result<(), String> {
         }
     }
     remember(st, |m| m.ready = None);
+    fast_core::crashlog::clean_exit();
     app.exit(0);
     Ok(())
 }

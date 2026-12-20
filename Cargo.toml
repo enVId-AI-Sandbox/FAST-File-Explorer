@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/fast-core", "src-tauri"]
 
 [workspace.package]
-version = "44.19.0"
+version = "44.20.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 

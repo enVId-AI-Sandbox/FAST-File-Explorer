@@ -694,14 +694,44 @@ fn gather_frontier_targets(
 }
 
 /// Warm the listing cache for folders the user is likely to open next.
+static PREFETCH_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_CONCURRENT_PREFETCH: usize = 2;
+
+struct PrefetchSlot;
+impl PrefetchSlot {
+    fn try_acquire() -> Option<Self> {
+        let mut cur = PREFETCH_ACTIVE.load(Ordering::Relaxed);
+        loop {
+            if cur >= MAX_CONCURRENT_PREFETCH {
+                return None;
+            }
+            match PREFETCH_ACTIVE.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Some(Self),
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+impl Drop for PrefetchSlot {
+    fn drop(&mut self) {
+        PREFETCH_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[tauri::command]
 pub async fn prefetch(state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<()> {
     let st = state.inner().clone();
     if !st.budget.read().prefetch {
         return Ok(());
     }
+    // Never pile up hundreds of speculative hover prefetches on Tokio's unbounded spawn_blocking pool.
+    let Some(slot) = PrefetchSlot::try_acquire() else {
+        return Ok(());
+    };
     let gen = VISIT_GEN.load(Ordering::Relaxed);
-    blocking(move || {
+    let pool = st.pools.background_io();
+    blocking_on_pool(pool, "prefetch", move |_| {
+        let _slot = slot;
         prefetch_frontier(&st, paths, Some(gen));
         Ok(())
     })
@@ -750,8 +780,12 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
         {
             continue;
         }
-        // Check the in-memory search index or Tier 2 disk cache first for minimal disk I/O.
-        let indexed = st.index.read().direct_children(&p, show_hidden);
+        // Check the in-memory search index first when not actively rebuilding, otherwise read disk directly.
+        let indexed = if st.index_busy.load(Ordering::Relaxed) {
+            None
+        } else {
+            st.index.try_read().and_then(|idx| idx.direct_children(&p, show_hidden))
+        };
         let entries = match indexed {
             Some(v) => Ok(v),
             None => entry::list_dir(&p, show_hidden),
@@ -791,7 +825,8 @@ fn prefetch_frontier(st: &Shared, paths: Vec<String>, expected_gen: Option<u64>)
 #[tauri::command]
 pub async fn list_dir_frontier_warm(state: State<'_, Shared>, path: String, max_children: Option<usize>) -> CmdResult<Vec<Listing>> {
     let st = state.inner().clone();
-    blocking(move || {
+    let pool = st.pools.ui_readers();
+    blocking_on_pool(pool, "list_dir_frontier_warm", move |_| {
         if fast_core::remote::is_remote(&path) || fast_core::browse::is_loc(&path) {
             return Ok(Vec::new());
         }
@@ -1129,11 +1164,19 @@ pub async fn record_visit(state: State<'_, Shared>, from: Option<String>, to: St
             }
         }
         if prefetch_on && VISIT_GEN.load(Ordering::Relaxed) == gen {
-            // Brief coalesce so the foreground `read_dir` lands `to` in cache and rapid hops cancel cleanly.
-            std::thread::sleep(std::time::Duration::from_millis(120));
-            if VISIT_GEN.load(Ordering::Relaxed) == gen && !st.shutdown.load(Ordering::Relaxed) {
-                let frontier = gather_frontier_targets(&st, &to, &predictions, prefetch_limit, show_hidden, now);
-                prefetch_frontier(&st, frontier, Some(gen));
+            // Schedule speculative frontier warming on the bounded background pool so record_visit returns immediately.
+            if let Some(slot) = PrefetchSlot::try_acquire() {
+                let st_bg = st.clone();
+                let to_bg = to.clone();
+                let preds_bg = predictions.clone();
+                st.pools.background_io().spawn(move || {
+                    let _slot = slot;
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    if VISIT_GEN.load(Ordering::Relaxed) == gen && !st_bg.shutdown.load(Ordering::Relaxed) {
+                        let frontier = gather_frontier_targets(&st_bg, &to_bg, &preds_bg, prefetch_limit, show_hidden, now);
+                        prefetch_frontier(&st_bg, frontier, Some(gen));
+                    }
+                });
             }
         }
         Ok(predictions)
@@ -4055,14 +4098,15 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     let budget = st.budget.read().clone();
     let speed = advanced_str(st, "cache.indexSpeed", "balanced");
     // Skip per-partition working-set trimming so OS window drag/focus does not page-fault.
-    let scaled_threads = match speed.as_str() {
+    // Scan drives sequentially (workers = 1) with bounded per-drive parallelism (<= 4) so multiple
+    // multi-million-entry Vec<Raw> trees never coexist in RAM at once (prevents 2GB+ spikes and 100% CPU saturation).
+    let per_root_threads = match speed.as_str() {
         "gentle" => 1,
-        "fast" => budget.index_threads.clamp(1, 4),
-        "max" => budget.index_threads.max(budget.io_threads).max(2),
+        "fast" => budget.index_threads.clamp(1, 3),
+        "max" => budget.index_threads.clamp(1, 4),
         _ => budget.index_threads.clamp(1, 2),
     };
-    let workers = scaled_threads.min(roots.len().max(1)).min(if speed == "max" { 4 } else { 2 });
-    let per_root_threads = (scaled_threads / workers).max(1);
+    let workers = 1usize;
     let cap = budget.index_max_entries;
     let per_root_cap = if cap == 0 { 0 } else { (cap / roots.len().max(1)).max(cap / 3) };
     st.cache_activity.index_scan_progress.store(0, Ordering::Relaxed);
@@ -4074,7 +4118,10 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
             scope.spawn(|| {
                 fast_core::proc::lower_thread_priority();
                 loop {
-                    if st.shutdown.load(Ordering::Relaxed) || st.in_tray.load(Ordering::Relaxed) {
+                    if st.shutdown.load(Ordering::Relaxed)
+                        || st.in_tray.load(Ordering::Relaxed)
+                        || !st.budget.read().background_indexing
+                    {
                         break;
                     }
                     let i = next.fetch_add(1, Ordering::SeqCst);
@@ -4106,6 +4153,8 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
         }
     });
     st.index_busy.store(false, Ordering::SeqCst);
+    // Return freed temporary Vec<Raw> heap arenas to the OS once after the full pass completes.
+    fast_core::proc::trim_memory();
     st.mark_cache_write("index");
     publish_index_status(app, st, "ready");
 }
@@ -4243,8 +4292,9 @@ fn run_index_updates(app: AppHandle, st: Shared) {
     }
 }
 
-/// How often the background index is refreshed while the app is open.
-const REFRESH_SECS: u64 = 30 * 60;
+/// How often the background index performs a full drive rescan while the app is open (6 hours;
+/// live changes in watched folders are tracked incrementally).
+const REFRESH_SECS: u64 = 6 * 60 * 60;
 
 /// Load the saved index of every drive from disk when background indexing is enabled,
 /// respecting the configured maximum entry limit.
@@ -4312,11 +4362,23 @@ pub fn start_indexing(app: AppHandle, st: Shared) {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
             load_saved_index(&app, &st);
+            // Skip an immediate full multi-million-file rescan on launch when saved disk indexes are already fresh.
+            let roots = index_roots(&st);
+            let meta = read_index_meta(&st);
+            let now = now_secs();
+            let all_fresh = !roots.is_empty()
+                && roots.iter().all(|r| {
+                    let key = r.to_string_lossy().into_owned();
+                    meta.get(&key).is_some_and(|m| m.built_at > 0 && now.saturating_sub(m.built_at) < REFRESH_SECS as i64)
+                });
+            let mut skip_first = all_fresh;
             loop {
                 if st.shutdown.load(Ordering::Relaxed) {
                     return;
                 }
-                if !st.in_tray.load(Ordering::Relaxed) && st.budget.read().background_indexing {
+                if skip_first {
+                    skip_first = false;
+                } else if !st.in_tray.load(Ordering::Relaxed) && st.budget.read().background_indexing {
                     rebuild_index(&app, &st);
                 }
                 for _ in 0..REFRESH_SECS {

@@ -4210,10 +4210,16 @@ fn run_index_updates(app: AppHandle, st: Shared) {
                 // Do not load entire multi-hundred-MB on-disk drive index files on every 1.5s FS burst;
                 // mark affected directories stale so search/listings revalidate them without OOM spikes.
                 let roots = index_roots(&st);
+                const MAX_STALE_INDEX_DIRS: usize = 4096;
                 let mut stale = st.stale_index_dirs.lock();
-                for root in roots {
-                    for dir in dirs.iter().filter(|d| d.starts_with(&root) && !cache_off(&st, d) && bg_ok(&st, d)) {
-                        stale.insert(fast_core::foldercache::norm_key(&dir.to_string_lossy()));
+                if stale.len() < MAX_STALE_INDEX_DIRS {
+                    for root in roots {
+                        for dir in dirs.iter().filter(|d| d.starts_with(&root) && !cache_off(&st, d) && bg_ok(&st, d)) {
+                            if stale.len() >= MAX_STALE_INDEX_DIRS {
+                                break;
+                            }
+                            stale.insert(fast_core::foldercache::norm_key(&dir.to_string_lossy()));
+                        }
                     }
                 }
             }
@@ -5071,12 +5077,8 @@ pub(crate) fn fs_watched(app: &AppHandle, st: &Shared, batch: fast_core::watch::
                 }
             }
         }
-        for d in &batch.dirs {
-            let k = fast_core::foldercache::norm_key(&d.to_string_lossy());
-            if ext_seen.insert(k) {
-                ext_candidates.push(d.clone());
-            }
-        }
+        // Only add `d` to `ext_candidates` after confirming its fingerprint actually changed,
+        // avoiding repeated full subtree walks on metadata/access noise.
 
         for d in batch.dirs {
             let cached = st2.listings.lock().peek_ram(&d);
@@ -5091,6 +5093,10 @@ pub(crate) fn fs_watched(app: &AppHandle, st: &Shared, batch: fast_core::watch::
             if entry::fingerprint(&fresh_vec) == entry::fingerprint(&prev) {
                 // Metadata/access noise (e.g. thumbnail extractor reading a file) with zero visible change: ignore.
                 continue;
+            }
+            let dk = fast_core::foldercache::norm_key(&d.to_string_lossy());
+            if ext_seen.insert(dk) {
+                ext_candidates.push(d.clone());
             }
             let same_names = same_membership(&prev, &fresh_vec);
             let dir_str = d.to_string_lossy().into_owned();

@@ -322,7 +322,7 @@ pub fn run() {
                 }
             }
             #[cfg(desktop)]
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_)) {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_)) {
                 let in_tray = window.state::<state::Shared>().in_tray.load(std::sync::atomic::Ordering::Relaxed);
                 let visible_now = !in_tray && !window.is_minimized().unwrap_or(false) && window.is_visible().unwrap_or(true);
                 fast_core::crashlog::set_visible(visible_now);

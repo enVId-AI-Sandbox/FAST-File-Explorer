@@ -119,6 +119,8 @@ fn outline(app: &AppHandle, target: Option<String>) {
     *now = target;
 }
 
+static LAST_PROBE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A window moved. Called for every move event of every window.
 pub fn moved(window: &tauri::Window) {
     let label = window.label();
@@ -126,6 +128,21 @@ pub fn moved(window: &tauri::Window) {
         return;
     }
     let app = window.app_handle();
+    // Fast path: with fewer than 2 folder windows open there is nothing to merge with, so do zero
+    // allocations, lock acquisitions, or Win32 HWND/cursor queries inside WM_MOVE.
+    let folder_count = app.webview_windows().keys().filter(|k| is_folder_window(k)).count();
+    if folder_count < 2 {
+        return;
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = LAST_PROBE_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < 40 {
+        return;
+    }
+    LAST_PROBE_MS.store(now_ms, Ordering::Relaxed);
     if !enabled(app) || !window.is_focused().unwrap_or(false) {
         return;
     }

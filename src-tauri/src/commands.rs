@@ -4052,7 +4052,7 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
     publish_index_status(app, st, "scanning");
     let budget = st.budget.read().clone();
     let speed = advanced_str(st, "cache.indexSpeed", "balanced");
-    let everything = advanced_bool(st, "cache.everythingInMemory", false);
+    // Skip per-partition working-set trimming so OS window drag/focus does not page-fault.
     let scaled_threads = match speed.as_str() {
         "gentle" => 1,
         "fast" => budget.index_threads.clamp(1, 4),
@@ -4096,9 +4096,7 @@ pub fn rebuild_index(app: &AppHandle, st: &Shared) {
                         let mut w = st.index.write();
                         *w = Arc::new(w.with_part(Arc::new(ram_idx)));
                     }
-                    if !everything {
-                        fast_core::proc::trim_memory();
-                    }
+                    // Avoid SetProcessWorkingSetSize(-1,-1) after every partition; causes page-fault stutter on desktop drag/focus.
                     st.mark_cache_write("index");
                     publish_index_status(app, st, "scanning");
                 }
@@ -4280,9 +4278,6 @@ fn load_saved_index(app: &AppHandle, st: &Shared) {
                 break;
             }
             *w = Arc::new(w.with_part(Arc::new(ram_idx)));
-        }
-        if !everything {
-            fast_core::proc::trim_memory();
         }
         publish_index_status(app, st, "loading");
     }
@@ -6740,9 +6735,11 @@ pub fn apply_budget(app: &AppHandle, st: &Shared) {
             }
             trimmed_ram = true;
         }
-        if trimmed_ram || budget.intensity <= 15 {
+        if trimmed_ram {
             fast_core::browse::clear_cache();
-            fast_core::proc::trim_memory();
+            if attention == resources::Attention::Away {
+                fast_core::proc::trim_memory();
+            }
         }
     }
     sync_thumb_cache_limits(st);

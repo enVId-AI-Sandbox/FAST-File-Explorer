@@ -64,7 +64,7 @@ function previewOf(tree: Node, drag: ReturnType<typeof useSplit.getState>["drag"
   return { tree: insertPane(base, z.target, z.side, GHOST), merge: null };
 }
 
-export function SplitArea({ main, folder, allowed }: { main: React.ReactNode; folder: string; allowed: boolean }) {
+export function SplitArea({ main, mainTabs, folder, allowed }: { main: React.ReactNode; mainTabs?: React.ReactNode; folder: string; allowed: boolean }) {
   const settings = useStore((s) => s.settings);
   const tree = useSplit((s) => s.tree);
   const panes = useSplit((s) => s.panes);
@@ -88,11 +88,11 @@ export function SplitArea({ main, folder, allowed }: { main: React.ReactNode; fo
     return () => ro.disconnect();
   }, []);
 
-  // Anything outside the panes (the toolbar, the sidebar, the tab bar) acts on the normal file list.
+  // Preserve focused split pane when clicking shared chrome action bars, menus, or dialogs.
   useEffect(() => {
     const down = (e: PointerEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t?.closest?.("[data-leaf], .menu-backdrop, [role=dialog], [data-pane-tabs]")) return;
+      if (t?.closest?.("[data-leaf], .menu-backdrop, [role=dialog], [data-pane-tabs], .command-bar, .toolbar, .win10-qat, .details-pane, .pick-bar")) return;
       focusPane(0);
     };
     document.addEventListener("pointerdown", down, true);
@@ -199,7 +199,18 @@ export function SplitArea({ main, folder, allowed }: { main: React.ReactNode; fo
               : undefined
           }
         >
-          {slot === 0 ? main : panes[slot] ? <SplitPane slot={slot} leftFolder={folder} /> : null}
+          {slot === 0 ? (
+            count > 1 && mainTabs ? (
+              <div className="split-main-pane">
+                {mainTabs}
+                <div className="split-main-body">{main}</div>
+              </div>
+            ) : (
+              main
+            )
+          ) : panes[slot] ? (
+            <SplitPane slot={slot} leftFolder={folder} />
+          ) : null}
         </div>
       ))}
       {ghost && (

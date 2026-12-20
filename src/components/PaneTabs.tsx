@@ -121,6 +121,8 @@ export function PaneTabs({ slot }: { slot: number }) {
             role="tab"
             aria-selected={t.id === pane.active}
             data-tab-id={t.id}
+            data-drop="tab"
+            data-drop-path={t.path}
             data-active={t.id === pane.active || undefined}
             data-dragging={drag?.id === t.id || undefined}
             data-marker={marker || undefined}

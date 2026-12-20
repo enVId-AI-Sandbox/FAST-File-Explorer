@@ -26,7 +26,8 @@ import { MillerColumns } from "./components/Panes";
 import { SplitArea } from "./components/Split";
 import { MergeOffer } from "./components/MergeOffer";
 import { handOver, useMerge } from "./util/mergeWindows";
-import { paneCommand, plainFolder } from "./split/state";
+import { paneCommand, plainFolder, useSplit } from "./split/state";
+import { leaves as splitLeaves } from "./util/splitLayout";
 import { startTaskbarProgress } from "./util/taskbarWire";
 import { ButtonBar, CommandLine } from "./components/UserCommands";
 import { isMobileOs, saveTextFileToDevice } from "./util/native";
@@ -483,6 +484,7 @@ function AppInner() {
       if (isBrowserAccelerator(e)) e.preventDefault();
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const s = useStore.getState();
       if (s.dialog || document.querySelector('[role="dialog"]')) return;
       // While a shortcut is being recorded in Settings or the Command Palette, leave the keys alone.
@@ -514,7 +516,11 @@ function AppInner() {
       if (["undo", "redo", "redoAlt", "refresh", "refreshAlt"].includes(command) && (e.target as HTMLElement | null)?.closest?.(".term-body, .xterm")) return;
       // With an extra pane of the split view in focus, the tab keys act on its tabs.
       // (Also while typing: with the cursor in a pane's address box, Ctrl+W used to close the main window's tab instead.)
-      if ((!typing || ["closeTab", "newTab", "nextTab", "prevTab"].includes(command)) && !(e.target as HTMLElement | null)?.closest?.(".term-body, .xterm") && paneCommand(command)) {
+      if (
+        (!typing || ["closeTab", "newTab", "nextTab", "prevTab", "back", "forward", "goUp"].includes(command)) &&
+        !(e.target as HTMLElement | null)?.closest?.(".term-body, .xterm") &&
+        paneCommand(command)
+      ) {
         e.preventDefault();
         return;
       }
@@ -532,7 +538,7 @@ function AppInner() {
       if (s.dialog || !mouseComboOf(e)) return;
       if ((e.target as HTMLElement | null)?.closest?.("[data-capture-key]")) return;
       const command = commandsFor(s.settings, e)[0];
-      if (command) runAppCommand(command, { typing: false, target: e.target as HTMLElement | null });
+      if (command && !paneCommand(command)) runAppCommand(command, { typing: false, target: e.target as HTMLElement | null });
     };
     // The webview's own right-click menu (Reload, Inspect…) is not part of the app.
     const onContext = (e: MouseEvent) => {
@@ -643,11 +649,13 @@ function AppInner() {
       />
     );
 
+  const splitCount = useSplit((s) => (s.allowed ? splitLeaves(s.tree).length : 1));
   const loc = parseLocation(location);
   const winChrome = isWindowsChrome(chrome);
   const hideSingleTab = !winChrome && chrome !== "simplified";
-  // A hidden tab strip (Finder and GNOME show it only with two or more tabs) cannot own the window buttons.
-  const topFirst = panelsAt(layout, "top").filter((id) => !(id === "tabs" && hideSingleTab && tabCount < 2))[0];
+  // When split is active, slot 0 renders its own tab bar inside its split leaf (matching slots 1..7),
+  // so the global top bar yields to CaptionStrip for window controls.
+  const topFirst = panelsAt(layout, "top").filter((id) => !(id === "tabs" && ((hideSingleTab && tabCount < 2) || splitCount > 1)))[0];
   const tabsOwnWindowButtons = topFirst === "tabs";
   // The Finder-like and GNOME-like windows put the window buttons in the header row.
   const headerOwnsControls = !winChrome && topFirst === "address" && !layout.address.collapsed;
@@ -656,6 +664,7 @@ function AppInner() {
     const vertical = dock === "left" || dock === "right";
     switch (id) {
       case "tabs":
+        if (splitCount > 1) return null;
         // Finder and GNOME Files show the tab strip only once there is more than one tab.
         if (hideSingleTab && tabCount < 2) return null;
         return <TabBar controls={tabsOwnWindowButtons && dock === "top"} vertical={vertical} />;
@@ -672,7 +681,7 @@ function AppInner() {
       case "sidebar":
         return <Sidebar horizontal={dock === "top" || dock === "bottom"} />;
       case "details":
-        return showDetails && loc.kind === "folder" ? <DetailsPane /> : null;
+        return showDetails && (loc.kind === "folder" || loc.kind === "search") ? <DetailsPane /> : null;
       case "terminal":
         return terminalOpen && !isMobileOs(info?.os) ? <Part><TerminalPanel dock={dock} /></Part> : null;
     }
@@ -700,7 +709,8 @@ function AppInner() {
             <SplitArea
               folder={loc.kind === "folder" ? loc.path : plainFolder(location)}
               allowed={loc.kind !== "folder" || (!isRemote(loc.path) && !isArchiveLoc(loc.path))}
-                main={
+              mainTabs={splitCount > 1 ? <div className="pane-tabs split-main-tabs"><TabBar controls={false} vertical={false} /></div> : null}
+              main={
                 <ViewErrorBoundary
                   resetKey={`${location}|${adv<boolean>(settings, "view.miller") ? "m" : "s"}`}
                   onReset={() =>
@@ -908,8 +918,8 @@ function runAppCommand(command: string, ctx: { typing: boolean; target: HTMLElem
 
 /** Dispatch any command id (including nav/list/pane actions from the Command Palette or multi-key sequences). */
 function dispatchCommandById(command: string, ctx: { typing: boolean; target: HTMLElement | null }): boolean {
-  if (runAppCommand(command, ctx)) return true;
   if (paneCommand(command)) return true;
+  if (runAppCommand(command, ctx)) return true;
   const s = useStore.getState();
   const place = s.tabs.find((t) => t.id === s.activeTab)?.location ?? "";
   const loc = parseLocation(place);

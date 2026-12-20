@@ -9,12 +9,14 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { isOwnDrag, useDragView } from "./dnd";
 import { useStore } from "./store";
+import { focusedFolder } from "./split/state";
 import { baseName, insideArchive } from "./util/path";
 
 function openFolder(): string | null {
   const s = useStore.getState();
   const loc = s.tabs.find((t) => t.id === s.activeTab)?.location ?? "";
-  return loc && !loc.startsWith("fast://") ? loc : null;
+  const main = loc && !loc.startsWith("fast://") ? loc : null;
+  return focusedFolder(main);
 }
 
 interface Target {

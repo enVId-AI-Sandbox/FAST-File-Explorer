@@ -4,7 +4,7 @@
 
 import { create } from "zustand";
 import { useStore } from "../store";
-import { isAppLocation, isRemote, isArchiveLoc } from "../util/path";
+import { isAppLocation, isRemote, isArchiveLoc, parentPath } from "../util/path";
 import {
   GHOST,
   MAX_PANES,
@@ -520,11 +520,20 @@ function makePanes(paths: string[], presetId?: string): number {
 
 // ---- Keys that act on the pane that has the focus -------------------------------------------------------
 
-/** New tab, close tab and next/previous tab act on the extra pane that has the focus; false if it is the main one. */
+/** Returns the currently focused split pane's active folder path, falling back to `mainFolder`. */
+export function focusedFolder(mainFolder: string | null): string | null {
+  const s = get();
+  const slot = focusedPane();
+  if (!s.allowed || slot === 0 || !s.panes[slot]) return mainFolder;
+  return activeTabOf(slot)?.path ?? mainFolder;
+}
+
+/** Route pane-scoped tab, navigation, and refresh commands to the focused extra split pane; false for slot 0. */
 export function paneCommand(command: string): boolean {
   const s = get();
   const slot = focusedPane();
   if (!s.allowed || slot === 0 || !s.panes[slot]) return false;
+  const pane = s.panes[slot];
   const tab = activeTabOf(slot);
   switch (command) {
     case "newTab":
@@ -533,14 +542,58 @@ export function paneCommand(command: string): boolean {
     case "closeTab":
       if (tab) closePaneTab(slot, tab.id);
       return true;
+    case "duplicateTab":
+      if (tab) openPaneTab(slot, tab.path);
+      return true;
     case "nextTab":
       cyclePaneTab(slot, 1);
       return true;
     case "prevTab":
       cyclePaneTab(slot, -1);
       return true;
+    case "tabLast":
+      if (pane.tabs.length) activatePaneTab(slot, pane.tabs[pane.tabs.length - 1].id);
+      return true;
+    case "back":
+    case "backMouse":
+      stepPane(slot, -1);
+      return true;
+    case "forward":
+    case "forwardMouse":
+      stepPane(slot, 1);
+      return true;
+    case "goUp":
+    case "goUpList":
+      if (tab) {
+        const up = parentPath(tab.path);
+        if (up) navigatePane(slot, up);
+      }
+      return true;
+    case "refresh":
+    case "refreshAlt":
+      if (tab) useStore.getState().bumpDirs([tab.path], { refresh: true });
+      return true;
+    case "focusAddress":
+    case "focusAddressAlt":
+    case "focusAddressF4": {
+      const el = document.querySelector<HTMLInputElement>(`[data-split-pane="${slot}"] .second-pane-path`);
+      if (el) {
+        el.focus();
+        el.select();
+        return true;
+      }
+      return false;
+    }
+    default: {
+      const m = /^tab([1-8])$/.exec(command);
+      if (m && pane.tabs.length) {
+        const idx = Math.min(Math.max(Number(m[1]) - 1, 0), pane.tabs.length - 1);
+        activatePaneTab(slot, pane.tabs[idx].id);
+        return true;
+      }
+      return false;
+    }
   }
-  return false;
 }
 
 export { GHOST };

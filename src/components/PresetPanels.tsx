@@ -416,6 +416,12 @@ export function ResourcesPanel() {
   const clearRebuildable = async () => {
     const rows = await api.cacheUsage().catch(() => []);
     for (const r of rows.filter((x) => x.rebuildable && x.id !== "scratch")) await api.clearCache(r.id).catch(() => {});
+    dropThumbCache();
+    clearInstantListingCache();
+    clearSessionSizes();
+    clearFolderFillCache();
+    forgetSniffed();
+    useStore.getState().trimMemory("all");
     await api.compactMemory().catch(() => {});
     showToast("Cleared everything that rebuilds itself.");
   };
@@ -431,6 +437,12 @@ export function ResourcesPanel() {
     });
     if (r?.button !== "ok") return;
     updateSettings((s) => applyPatch(s, perfPresetsFor(isMobileNow())[0].patch));
+    dropThumbCache();
+    clearInstantListingCache();
+    clearSessionSizes();
+    clearFolderFillCache();
+    forgetSniffed();
+    useStore.getState().trimMemory("all");
     await api.clearCache("all").catch(() => {});
     await api.compactMemory().catch(() => {});
     showToast("Smallest footprint is on.");

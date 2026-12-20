@@ -5,6 +5,10 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Fragment, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, type AccessProfileSummary, type CopyMethod, type DirectoryStorageProfile, type MethodsReport, type DefaultFmStatus, type ForgetReport, type Asset, type AssetKind, type CacheEntry, type CustomAction, type UserCommand, type HistoryInfo, type CrashLog } from "../api";
 import { dropThumbCache } from "./Thumb";
+import { clearInstantListingCache } from "../util/instantListingCache";
+import { clearSessionSizes } from "../util/sessionFolderSizes";
+import { clearFolderFillCache } from "../util/folderFill";
+import { forgetSniffed } from "../util/sniffCache";
 import { getSettingsCache, invalidateSettingsCache, setSettingsCache } from "../util/settingsCache";
 import { baseName, isRemote, joinPath, parentPath } from "../util/path";
 import { KEYS_OFF, KEY_COMMANDS, KEY_GROUPS, MOUSE_BINDABLE, PICKER_KEYS, clashesOf, comboFrom, comboOf, commandById, keyFor, mouseComboOf, offList, piecesOf, type KeyCommand, type Pieces } from "../settings/keys";
@@ -1152,6 +1156,16 @@ export function StoragePanel() {
     try {
       await api.clearCache(id);
       if (id === "thumbnails" || id === "all") dropThumbCache();
+      if (id === "listings" || id === "all") {
+        clearInstantListingCache();
+        clearFolderFillCache();
+        useStore.setState({ dirPatch: {} });
+      }
+      if (id === "sizes" || id === "all") clearSessionSizes();
+      if (id === "all") {
+        forgetSniffed();
+        useStore.getState().trimMemory("all");
+      }
       invalidateSettingsCache(["cacheUsage", "crashLogs", "historyInfo"]);
       setPendingClear(null);
       showToast("Cleared.");

@@ -68,19 +68,19 @@ function removeCacheKey(key: string): void {
   }
 }
 
-/** Lookup exact match or a larger already-decoded bucket for the same file version. */
-export function getCachedThumb(
+/** Lookup exact match or a larger already-decoded bucket for the same file version, returning both key and URL. */
+export function getCachedThumbWithKey(
   path: string,
   modified: number | null,
   px: number,
   videoPercent: number,
-): string | undefined {
+): { key: string; url: string } | undefined {
   const exactKey = thumbCacheKey(path, modified, px, videoPercent);
   const exact = cache.get(exactKey);
   if (exact) {
     cache.delete(exactKey);
     cache.set(exactKey, exact);
-    return exact.url;
+    return { key: exactKey, url: exact.url };
   }
   const base = thumbBaseKey(path, modified, videoPercent);
   const keys = variantsByBase.get(base);
@@ -98,7 +98,17 @@ export function getCachedThumb(
   const hit = cache.get(bestKey)!;
   cache.delete(bestKey);
   cache.set(bestKey, hit);
-  return hit.url;
+  return { key: bestKey, url: hit.url };
+}
+
+/** Lookup exact match or a larger already-decoded bucket for the same file version. */
+export function getCachedThumb(
+  path: string,
+  modified: number | null,
+  px: number,
+  videoPercent: number,
+): string | undefined {
+  return getCachedThumbWithKey(path, modified, px, videoPercent)?.url;
 }
 
 export function rememberThumb(

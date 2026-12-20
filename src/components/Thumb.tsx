@@ -18,7 +18,7 @@ import {
   currentThumbGeneration,
   dropThumbCache,
   enqueueThumbJob,
-  getCachedThumb,
+  getCachedThumbWithKey,
   hasThumbFailed,
   markThumbShowing,
   noteThumbFailure,
@@ -32,6 +32,7 @@ import {
   thumbSettleScale,
   trimThumbCache,
 } from "../util/thumbQueue";
+import { setInstantListingCap } from "../util/instantListingCache";
 
 export { dropThumbCache, priorityParallelism, setThumbCacheSize, setThumbParallelism, setThumbPriority, bumpThumbGeneration, trimThumbCache };
 
@@ -70,6 +71,15 @@ function applyThumbQueueTuning() {
   const fullRam = adv<boolean>(settings, "cache.everythingInMemory");
   const depthFactor = fullRam ? 8 : Math.max(1, Math.min(6, thumbDepth === 0 ? 1 : thumbDepth));
   const constrained = tier === "saver" || intensity <= 35;
+  const tempMaxFolders = adv<number>(settings, "cache.tempMaxFolders");
+  const listingCap = budget?.listingCacheDirs ?? 32;
+  setInstantListingCap(
+    listingCap === 0
+      ? 0
+      : fullRam
+        ? Math.min(256, Math.max(listingCap, tempMaxFolders || listingCap))
+        : Math.min(listingCap, tempMaxFolders || listingCap, 64),
+  );
   setThumbPriority(priority);
   setThumbParallelism(parallelOverride || priorityParallelism(priority, threads, constrained));
   setThumbCacheSize(
@@ -80,10 +90,8 @@ function applyThumbQueueTuning() {
         : intensity <= 35
           ? Math.min(250, 120 * depthFactor)
           : fullRam && cacheMb >= 2048
-            ? intensity >= 95
-              ? 25_000
-              : 8_000
-            : Math.min(strong ? 2_400 : 800, 300 * depthFactor),
+            ? Math.min(4_000, 1_000 * depthFactor)
+            : Math.min(strong ? 1_600 : 600, 250 * depthFactor),
   );
 }
 
@@ -148,43 +156,50 @@ export function Thumb({
   const px = Math.max(16, Math.min(512, Math.round(size * (QUALITY[adv<string>(settings, "thumbs.quality")] ?? 1))));
   const videoPercent = adv<number>(settings, "thumbs.videoPercent");
   const key = thumbCacheKey(path, modified, px, videoPercent);
-  const [url, setUrl] = useState<string | undefined>(() => getCachedThumb(path, modified, px, videoPercent));
+  const [hit, setHit] = useState<{ key: string; url: string } | undefined>(() => getCachedThumbWithKey(path, modified, px, videoPercent));
+  const url = hit?.url;
+  const shownKey = hit?.key ?? key;
   const [again, setAgain] = useState(0);
   const prevPathRef = useRef(path);
 
-  // While this tile shows a picture it cannot be evicted from cache.
+  // While this tile shows a picture it cannot be evicted from cache (lock the actual matched bucket key).
   useEffect(() => {
-    return markThumbShowing(key, !!url);
-  }, [key, url]);
+    return markThumbShowing(shownKey, !!url);
+  }, [shownKey, url]);
 
   useEffect(() => {
     const sameFile = prevPathRef.current === path;
     prevPathRef.current = path;
     if (!supported || hasThumbFailed(key)) {
-      if (!sameFile || !supported) setUrl(undefined);
+      if (!sameFile || !supported) setHit(undefined);
       return;
     }
-    const hit = getCachedThumb(path, modified, px, videoPercent);
-    if (hit) {
-      setUrl(hit);
+    const cached = getCachedThumbWithKey(path, modified, px, videoPercent);
+    if (cached) {
+      setHit(cached);
       return;
     }
     // Keep displaying the previous thumbnail while the updated file decodes a fresh frame, preventing blank flashes.
-    if (!sameFile) setUrl(undefined);
+    if (!sameFile) setHit(undefined);
     let alive = true;
     let dequeue: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let transientUrl: string | undefined;
     const gen = currentThumbGeneration();
+    // Load visible thumbnails immediately when scroll is idle (thumbDelayMs === 0); apply settle delay while scrolling.
+    const settleMs =
+      thumbDelayMs !== undefined
+        ? Math.round(thumbDelayMs * thumbSettleScale())
+        : Math.round((baseSettle ?? SETTLE_MS) * thumbSettleScale());
     const timer = setTimeout(() => {
       dequeue = enqueueThumbJob({
         key,
         rowIndex,
         gen,
         run: async (jobGen) => {
-          const cachedAgain = getCachedThumb(path, modified, px, videoPercent);
+          const cachedAgain = getCachedThumbWithKey(path, modified, px, videoPercent);
           if (cachedAgain) {
-            if (alive) setUrl(cachedAgain);
+            if (alive) setHit(cachedAgain);
             return;
           }
           try {
@@ -192,6 +207,10 @@ export function Thumb({
             const head = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
             const mime = head.length >= 2 && head[0] === 0xff && head[1] === 0xd8 ? "image/jpeg" : "image/png";
             const made = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            if (!alive) {
+              URL.revokeObjectURL(made);
+              return;
+            }
             const st = useStore.getState();
             const activeFolder = st.tabs.find((t) => t.id === st.activeTab)?.location;
             const fullRamNow = adv<boolean>(st.settings, "cache.everythingInMemory");
@@ -200,13 +219,10 @@ export function Thumb({
             const shouldCache = fullRamNow || (depth !== null && depth <= depthNow);
             if (shouldCache) {
               rememberThumb(path, modified, px, videoPercent, made);
-            } else if (!alive) {
-              URL.revokeObjectURL(made);
-              return;
             } else {
               transientUrl = made;
             }
-            if (alive) setUrl(made);
+            setHit({ key, url: made });
           } catch (e) {
             const why = String(e);
             if (why.includes("stale-generation")) return;
@@ -219,7 +235,9 @@ export function Thumb({
           }
         },
       });
-    }, Math.round((baseSettle ?? SETTLE_MS) * thumbSettleScale()));
+      },
+      settleMs,
+    );
     return () => {
       alive = false;
       clearTimeout(timer);

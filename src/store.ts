@@ -2,7 +2,10 @@
 // transfer progress tick does not re-render the file list.
 import { isTooBig, stageRemote } from "./util/stageRemote";
 import { isMobileOs, openOutside } from "./util/native";
-import { evictInstantListing, evictInstantSubtrees, hydrateBootListing, patchInstantListing, putInstantListing, trimInstantListingCache } from "./util/instantListingCache";
+import { clearInstantListingCache, evictInstantListing, evictInstantSubtrees, hydrateBootListing, patchInstantListing, putInstantListing, trimInstantListingCache } from "./util/instantListingCache";
+import { clearSessionSizes } from "./util/sessionFolderSizes";
+import { clearFolderFillCache } from "./util/folderFill";
+import { forgetSniffed } from "./util/sniffCache";
 import { create } from "zustand";
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -1614,8 +1617,8 @@ export const useStore = create<State>((set, get) => ({
       inFlight.delete(`t${p.id}`);
       wake();
     }
-    // Let files appear in the destination folder while they are being copied in.
-    if (p.phase === "running" && !detachedView && Date.now() - (lastDestRefresh[p.id] ?? 0) > 1200) {
+    // Quietly refresh destination folder while files are being copied in (avoid hammering DetailsPane/scroll).
+    if (p.phase === "running" && !detachedView && Date.now() - (lastDestRefresh[p.id] ?? 0) > 3000) {
       lastDestRefresh[p.id] = Date.now();
       get().bumpDirs([p.destDir]);
     }
@@ -2147,7 +2150,14 @@ export const useStore = create<State>((set, get) => ({
   },
 
   trimMemory: (mode) => {
-    trimInstantListingCache(mode === "all" ? 0 : 16);
+    if (mode === "all") {
+      clearInstantListingCache();
+      clearSessionSizes();
+      clearFolderFillCache();
+      forgetSniffed();
+    } else {
+      trimInstantListingCache(16);
+    }
     const s = get();
     const open = new Set(s.tabs.map((t) => dirKey(t.location)));
     const nextDirVersion: Record<string, number> = {};

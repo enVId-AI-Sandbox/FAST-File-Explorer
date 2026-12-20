@@ -800,7 +800,12 @@ pub fn scan_with_cache(root: &Path, opts: &UsageOptions) -> Option<(Analysis, Ca
             });
         }
         let run = || scan_dir(root, &live, &ctx);
-        match rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("fast-usage-{i}"))
+            .start_handler(|_| crate::proc::lower_thread_priority())
+            .build()
+        {
             Ok(pool) => pool.install(run),
             Err(_) => run(),
         }

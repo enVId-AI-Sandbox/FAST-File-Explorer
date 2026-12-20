@@ -200,14 +200,24 @@ impl Index {
         let scanned = if opts.threads == 0 {
             let pool = DEFAULT_POOL.get_or_init(|| {
                 let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
-                rayon::ThreadPoolBuilder::new().num_threads(n).build().ok()
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(n)
+                    .thread_name(|i| format!("fast-index-{i}"))
+                    .start_handler(|_| crate::proc::lower_thread_priority())
+                    .build()
+                    .ok()
             });
             match pool {
                 Some(p) => p.install(run),
                 None => run(),
             }
         } else {
-            match rayon::ThreadPoolBuilder::new().num_threads(opts.threads).build() {
+            match rayon::ThreadPoolBuilder::new()
+                .num_threads(opts.threads)
+                .thread_name(|i| format!("fast-index-{i}"))
+                .start_handler(|_| crate::proc::lower_thread_priority())
+                .build()
+            {
                 Ok(pool) => pool.install(run),
                 Err(_) => run(),
             }

@@ -33,17 +33,25 @@ fn target_counts(budget: &Budget) -> (usize, usize, usize, usize, usize, usize) 
     (active, ui_readers, stats, bg, tf, tb)
 }
 
-fn build_pool(prefix: &'static str, threads: usize) -> Arc<ThreadPool> {
+fn build_pool(prefix: &'static str, threads: usize, low_priority: bool) -> Arc<ThreadPool> {
     let count = threads.max(1);
-    let pool = ThreadPoolBuilder::new()
+    let mut builder = ThreadPoolBuilder::new()
         .num_threads(count)
-        .thread_name(move |idx| format!("{prefix}-{idx}"))
-        .build()
-        .unwrap_or_else(|_| ThreadPoolBuilder::new().num_threads(1).build().expect("single-thread fallback pool"));
+        .thread_name(move |idx| format!("{prefix}-{idx}"));
+    if low_priority {
+        builder = builder.start_handler(|_| crate::proc::lower_thread_priority());
+    }
+    let pool = builder.build().unwrap_or_else(|_| {
+        let mut fb = ThreadPoolBuilder::new().num_threads(1);
+        if low_priority {
+            fb = fb.start_handler(|_| crate::proc::lower_thread_priority());
+        }
+        fb.build().expect("single-thread fallback pool")
+    });
     Arc::new(pool)
 }
 
-fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize) {
+fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize, low_priority: bool) {
     if slot.read().threads == desired {
         return;
     }
@@ -52,20 +60,20 @@ fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize) {
         return;
     }
     w.threads = desired;
-    w.pool = if desired == 0 { None } else { Some(build_pool(prefix, desired)) };
+    w.pool = if desired == 0 { None } else { Some(build_pool(prefix, desired, low_priority)) };
 }
 
 impl WorkerPools {
     pub fn new(budget: &Budget) -> Self {
         let (active, ui_readers, stats, bg, tf, tb) = target_counts(budget);
         Self {
-            active_io: RwLock::new(Slot { threads: active, pool: Some(build_pool("fast-active-io", active)) }),
-            ui_readers: RwLock::new(Slot { threads: ui_readers, pool: Some(build_pool("fast-ui-read", ui_readers)) }),
-            stats: RwLock::new(Slot { threads: stats, pool: Some(build_pool("fast-stats", stats)) }),
-            metrics: RwLock::new(Slot { threads: 2, pool: Some(build_pool("fast-metrics", 2)) }),
-            background_io: RwLock::new(Slot { threads: bg, pool: Some(build_pool("fast-bg-io", bg)) }),
-            thumb_fast: RwLock::new(Slot { threads: tf, pool: (tf > 0).then(|| build_pool("fast-thumb-fast", tf)) }),
-            thumb_bg: RwLock::new(Slot { threads: tb, pool: (tb > 0).then(|| build_pool("fast-thumb-bg", tb)) }),
+            active_io: RwLock::new(Slot { threads: active, pool: Some(build_pool("fast-active-io", active, false)) }),
+            ui_readers: RwLock::new(Slot { threads: ui_readers, pool: Some(build_pool("fast-ui-read", ui_readers, false)) }),
+            stats: RwLock::new(Slot { threads: stats, pool: Some(build_pool("fast-stats", stats, true)) }),
+            metrics: RwLock::new(Slot { threads: 2, pool: Some(build_pool("fast-metrics", 2, false)) }),
+            background_io: RwLock::new(Slot { threads: bg, pool: Some(build_pool("fast-bg-io", bg, true)) }),
+            thumb_fast: RwLock::new(Slot { threads: tf, pool: (tf > 0).then(|| build_pool("fast-thumb-fast", tf, false)) }),
+            thumb_bg: RwLock::new(Slot { threads: tb, pool: (tb > 0).then(|| build_pool("fast-thumb-bg", tb, true)) }),
         }
     }
 
@@ -73,12 +81,12 @@ impl WorkerPools {
     /// did not change are left untouched.
     pub fn resize(&self, budget: &Budget) {
         let (active, ui_readers, stats, bg, tf, tb) = target_counts(budget);
-        update_slot(&self.active_io, "fast-active-io", active);
-        update_slot(&self.ui_readers, "fast-ui-read", ui_readers);
-        update_slot(&self.stats, "fast-stats", stats);
-        update_slot(&self.background_io, "fast-bg-io", bg);
-        update_slot(&self.thumb_fast, "fast-thumb-fast", tf);
-        update_slot(&self.thumb_bg, "fast-thumb-bg", tb);
+        update_slot(&self.active_io, "fast-active-io", active, false);
+        update_slot(&self.ui_readers, "fast-ui-read", ui_readers, false);
+        update_slot(&self.stats, "fast-stats", stats, true);
+        update_slot(&self.background_io, "fast-bg-io", bg, true);
+        update_slot(&self.thumb_fast, "fast-thumb-fast", tf, false);
+        update_slot(&self.thumb_bg, "fast-thumb-bg", tb, true);
     }
 
     /// Active folder navigation, interactive selection details, and direct user actions.
@@ -312,5 +320,48 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(50));
 
         release.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn background_pools_run_at_lower_os_priority_than_active_ui() {
+        let mut b = Budget::minimal();
+        b.io_threads = 2;
+        b.index_threads = 1;
+        b.thumbnails = true;
+        b.thumb_threads = 1;
+        b.slow_thumb_threads = 1;
+        let pools = WorkerPools::new(&b);
+
+        #[cfg(windows)]
+        let current_prio = || unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+            GetThreadPriority(GetCurrentThread())
+        };
+
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL};
+            let bg = pools.background_io().install(current_prio);
+            let st = pools.stats().install(current_prio);
+            let tb = pools.thumb_bg().install(current_prio);
+            let ac = pools.active_io().install(current_prio);
+            let ui = pools.ui_readers().install(current_prio);
+            let mt = pools.metrics().install(current_prio);
+            let tf = pools.thumb_fast().install(current_prio);
+            assert_eq!(bg, THREAD_PRIORITY_BELOW_NORMAL);
+            assert_eq!(st, THREAD_PRIORITY_BELOW_NORMAL);
+            assert_eq!(tb, THREAD_PRIORITY_BELOW_NORMAL);
+            assert_eq!(ac, THREAD_PRIORITY_NORMAL);
+            assert_eq!(ui, THREAD_PRIORITY_NORMAL);
+            assert_eq!(mt, THREAD_PRIORITY_NORMAL);
+            assert_eq!(tf, THREAD_PRIORITY_NORMAL);
+        }
+
+        #[cfg(not(windows))]
+        {
+            assert_eq!(pools.background_io().install(|| 1), 1);
+            assert_eq!(pools.stats().install(|| 2), 2);
+            assert_eq!(pools.thumb_bg().install(|| 3), 3);
+        }
     }
 }

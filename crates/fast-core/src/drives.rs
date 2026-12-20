@@ -530,23 +530,31 @@ mod win {
             // The share name comes from the connection table and is normally
             // instant, but it gets its own thread so it can never hold up the list.
             if kind == DRIVE_REMOTE {
+                let key = format!("name:{letter}");
+                if try_claim_probe(&key) {
+                    std::thread::spawn(move || {
+                        let _guard = ProbeGuard(key);
+                        let mut buf = [0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        let rc = unsafe { WNetGetConnectionW(local.as_ptr(), buf.as_mut_ptr(), &mut len) };
+                        let _ = name_tx.send((rc == 0).then(|| text(&buf)));
+                    });
+                }
+            }
+            let probe_key = format!("stat:{letter}");
+            if try_claim_probe(&probe_key) {
+                let mount_probe = mount.clone();
                 std::thread::spawn(move || {
-                    let mut buf = [0u16; 1024];
-                    let mut len = buf.len() as u32;
-                    let rc = unsafe { WNetGetConnectionW(local.as_ptr(), buf.as_mut_ptr(), &mut len) };
-                    let _ = name_tx.send((rc == 0).then(|| text(&buf)));
+                    let _guard = ProbeGuard(probe_key);
+                    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+                    let mut ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } != 0;
+                    if !ok && kind == DRIVE_REMOTE {
+                        ok = std::fs::read_dir(&mount_probe).is_ok();
+                    }
+                    let info = if kind == DRIVE_REMOTE { None } else { volume_info(&root) };
+                    let _ = tx.send((ok, total, avail, info));
                 });
             }
-            let mount_probe = mount.clone();
-            std::thread::spawn(move || {
-                let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-                let mut ok = unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } != 0;
-                if !ok && kind == DRIVE_REMOTE {
-                    ok = std::fs::read_dir(&mount_probe).is_ok();
-                }
-                let info = if kind == DRIVE_REMOTE { None } else { volume_info(&root) };
-                let _ = tx.send((ok, total, avail, info));
-            });
             pending.push((letter, mount, kind, rx, name_rx));
         }
         for (letter, mount, kind, rx, name_rx) in pending {
@@ -614,11 +622,15 @@ mod win {
             let wide: Vec<u16> = mount.encode_utf16().chain(std::iter::once(0)).collect();
             let mount_probe = mount.clone();
             let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || {
-                let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
-                let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0 || std::fs::read_dir(&mount_probe).is_ok();
-                let _ = tx.send((ok, total, avail));
-            });
+            let probe_key = format!("reg:{letter}");
+            if try_claim_probe(&probe_key) {
+                std::thread::spawn(move || {
+                    let _guard = ProbeGuard(probe_key);
+                    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+                    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0 || std::fs::read_dir(&mount_probe).is_ok();
+                    let _ = tx.send((ok, total, avail));
+                });
+            }
             let (online, total, available) =
                 rx.recv_timeout(Duration::from_millis(1500)).unwrap_or((false, 0, 0));
             out.push(Drive {
@@ -633,6 +645,23 @@ mod win {
                 read_only: false,
                 online,
             });
+        }
+    }
+
+    /// Prevent detached SMB/drive probe threads from piling up every 10s when a share is hung/offline.
+    fn in_flight_probes() -> &'static parking_lot::Mutex<std::collections::HashSet<String>> {
+        static SET: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+        SET.get_or_init(|| parking_lot::Mutex::new(std::collections::HashSet::new()))
+    }
+
+    fn try_claim_probe(key: &str) -> bool {
+        in_flight_probes().lock().insert(key.to_string())
+    }
+
+    struct ProbeGuard(String);
+    impl Drop for ProbeGuard {
+        fn drop(&mut self) {
+            in_flight_probes().lock().remove(&self.0);
         }
     }
 

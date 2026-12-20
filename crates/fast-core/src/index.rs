@@ -138,7 +138,8 @@ fn scan_dir(path: &Path, ctx: &Ctx) -> Vec<Raw> {
             .into_iter()
             .map(|e| Raw {
                 name: e.name,
-                is_dir: e.is_dir,
+                // Never follow NTFS junctions or directory symlinks: avoids exponential/cyclic recursion & RAM blowup.
+                is_dir: e.is_dir && !e.is_symlink,
                 hidden: e.is_hidden,
                 size: e.size,
                 mtime: e.modified.map(|ms| ms / 1000).unwrap_or(0),

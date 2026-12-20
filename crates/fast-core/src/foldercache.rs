@@ -413,6 +413,18 @@ impl FolderCache {
                     entries,
                 },
             );
+            // Bound pending dirty queue so it never accumulates unbounded Arc<Vec<FileEntry>> clones in RAM.
+            const MAX_DIRTY_ITEMS: usize = 128;
+            if self.dirty.len() > MAX_DIRTY_ITEMS {
+                if let Some(oldest_k) = self
+                    .dirty
+                    .iter()
+                    .min_by_key(|(_, v)| v.saved_at_secs)
+                    .map(|(dk, _)| dk.clone())
+                {
+                    self.dirty.remove(&oldest_k);
+                }
+            }
         }
     }
 
@@ -523,8 +535,15 @@ impl FolderCache {
         self.ram.is_empty()
     }
 
+    pub fn dirty_bytes(&self) -> usize {
+        self.dirty
+            .values()
+            .map(|item| item.key.len() + item.display_path.len() + estimate_entry_bytes(&item.entries))
+            .sum()
+    }
+
     pub fn memory_bytes(&self) -> usize {
-        self.current_ram_bytes
+        self.current_ram_bytes.saturating_add(self.dirty_bytes())
     }
 
     /// Lightweight in-memory stats for listings under `root`:

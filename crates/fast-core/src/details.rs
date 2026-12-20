@@ -1927,6 +1927,18 @@ impl FolderStatsCache {
                     stats: stats.clone(),
                 },
             );
+            // Bound pending dirty snapshots so RAM cannot grow unboundedly before a disk flush.
+            const MAX_DIRTY_STATS: usize = 128;
+            if self.dirty.len() > MAX_DIRTY_STATS {
+                if let Some(oldest_k) = self
+                    .dirty
+                    .iter()
+                    .min_by_key(|(_, v)| v.saved_at_secs)
+                    .map(|(dk, _)| dk.clone())
+                {
+                    self.dirty.remove(&oldest_k);
+                }
+            }
         }
         self.insert_ram(key, stats, now_secs, dir_mtime_ms);
     }
@@ -2098,6 +2110,30 @@ impl FolderStatsCache {
         self.map.len()
     }
 
+    pub fn dirty_len(&self) -> usize {
+        self.dirty.len()
+    }
+
+    /// Approximate RAM held by Tier-1 entries and pending Tier-2 dirty snapshots.
+    pub fn memory_bytes(&self) -> usize {
+        let stats_size = |s: &FolderStats| -> usize {
+            std::mem::size_of::<FolderStats>()
+                + (s.largest.len() + s.newest.iter().count() + s.oldest.iter().count()) * 96
+                + s.by_type.len() * 48
+        };
+        let ram: usize = self
+            .map
+            .iter()
+            .map(|(k, (s, _, _))| k.len() + 64 + stats_size(s))
+            .sum();
+        let dirty: usize = self
+            .dirty
+            .values()
+            .map(|item| item.key.len() + item.display_path.len() + 64 + stats_size(&item.stats))
+            .sum();
+        ram.saturating_add(dirty)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -2218,6 +2254,13 @@ impl FolderStatsCache {
         }
     }
 
+    /// Clear Tier-1 RAM entries only (never wipes pending dirty writes or persistent Tier-2 disk storage).
+    pub fn clear_ram(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+
+    /// Clear both Tier-1 RAM and Tier-2 disk cache (explicit user Clear Cache).
     pub fn clear(&mut self) {
         self.map.clear();
         self.order.clear();

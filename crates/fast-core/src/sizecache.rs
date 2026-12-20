@@ -93,6 +93,8 @@ pub struct SizeCache {
     dirty: bool,
     /// The saved file is still being read in the background: nothing is written until it has been merged in.
     loading: bool,
+    /// Hard cap on RAM entries (0 = default 20_000).
+    max_entries: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -170,7 +172,7 @@ impl SizeCache {
                         map.insert(k.clone(), e);
                         meta.insert(k, m);
                     }
-                    return SizeCache { map, meta, dirty: false, loading: false };
+                    return SizeCache { map, meta, dirty: false, loading: false, max_entries: 0 };
                 }
             }
             return SizeCache::default();
@@ -180,7 +182,7 @@ impl SizeCache {
             .filter(|d| d.version == 1)
             .map(|d| d.entries)
             .unwrap_or_default();
-        SizeCache { map: entries.into_iter().collect(), meta: HashMap::new(), dirty: false, loading: false }
+        SizeCache { map: entries.into_iter().collect(), meta: HashMap::new(), dirty: false, loading: false, max_entries: 0 }
     }
 
     /// An empty cache that is waiting for `finish_loading`, so the app need not read a big file before it starts.
@@ -270,10 +272,25 @@ impl SizeCache {
             .unwrap_or(SizeBucket::Unknown)
     }
 
+    pub fn set_max_entries(&mut self, max: usize) {
+        self.max_entries = max;
+        if max > 0 && self.map.len() > max {
+            self.trim(max);
+        }
+    }
+
+    fn effective_cap(&self) -> usize {
+        self.max_entries
+    }
+
     pub fn put(&mut self, path: &Path, bytes: u64, files: u64, now: u64) {
         let new = SizeEntry { bytes, files, at: now };
         if self.map.insert(key(path), new) != Some(new) {
             self.dirty = true;
+            let cap = self.effective_cap();
+            if cap > 0 && self.map.len() > cap.saturating_add(cap / 10).max(cap + 16) {
+                self.trim(cap);
+            }
         }
     }
 
@@ -295,6 +312,10 @@ impl SizeCache {
         let changed_m = self.meta.insert(k, new_m) != Some(new_m);
         if changed_e || changed_m {
             self.dirty = true;
+            let cap = self.effective_cap();
+            if cap > 0 && self.map.len() > cap.saturating_add(cap / 10).max(cap + 16) {
+                self.trim(cap);
+            }
         }
     }
 
@@ -531,6 +552,13 @@ impl SizeCache {
         gone
     }
 
+    /// Clear RAM entries without marking dirty or deleting the persisted `FASTSZ2` file on disk.
+    pub fn clear_ram(&mut self) {
+        self.map.clear();
+        self.meta.clear();
+    }
+
+    /// Clear both RAM and disk state (explicit user Clear Cache).
     pub fn clear(&mut self) {
         if !self.map.is_empty() || !self.meta.is_empty() {
             self.dirty = true;

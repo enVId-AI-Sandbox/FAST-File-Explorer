@@ -3,7 +3,9 @@ import type { Settings, UserCommand } from "../api";
 import { activeKey, comboOf, KEY_COMMANDS, offList, type KeyCommand } from "../settings/keys";
 import { adv } from "../settings/advanced";
 import { activeLocation, useStore } from "../store";
+import { formatSize } from "../util/format";
 import { analyzeLocation, clearLocation, HOME, THIS_PC, TRASH } from "../util/path";
+import { releaseAllMemory } from "../util/releaseMemory";
 import { Icon } from "./Icons";
 import { runUserCommand } from "./UserCommands";
 
@@ -153,6 +155,26 @@ export function CommandPalette({
         aliases: ["cpu", "ram", "performance", "stats"],
         hotkey: "",
         run: () => openMetrics(),
+      },
+      {
+        id: "app.freeMemory",
+        label: "Free All Memory (Garbage Collect)",
+        group: "Performance",
+        aliases: ["gc", "garbage collect", "ram", "memory", "clear cache", "compact", "release", "trim"],
+        hotkey: "",
+        run: () => {
+          void releaseAllMemory(true)
+            .then(([before, after]) => {
+              useStore
+                .getState()
+                .showToast(
+                  before > after
+                    ? `Freed ${formatSize(before - after)} of memory.`
+                    : "All caches cleared and memory trimmed.",
+                );
+            })
+            .catch((e) => useStore.getState().showToast(String(e)));
+        },
       },
     ];
     list.push(...extra);

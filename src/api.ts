@@ -1350,7 +1350,7 @@ export const api = {
   autostartSet: (on: boolean) => invoke<void>("autostart_set", { on }),
   diskSmartAdmin: (device: string) => invoke<FullReport>("disk_smart_admin", { device }),
   resourceUsage: () => invoke<ResourceUsage>("resource_usage"),
-  compactMemory: () => invoke<[number, number]>("compact_memory"),
+  compactMemory: (aggressive = true) => invoke<[number, number]>("compact_memory", { aggressive }),
   webviewMemoryHint: (lowMemory: boolean, suspend: boolean, trimBackend: "none" | "soft" | "aggressive") =>
     invoke<void>("webview_memory_hint", { lowMemory, suspend, trimBackend }),
   locksList: () => invoke<LocksState>("locks_list"),

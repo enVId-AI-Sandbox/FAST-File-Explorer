@@ -26,12 +26,7 @@ import { ask, promptText, useStore } from "../store";
 import { getSettingsCache, setSettingsCache } from "../util/settingsCache";
 import { formatSize } from "../util/format";
 import { Icon } from "./Icons";
-import { dropThumbCache } from "./Thumb";
-import { clearFolderFillCache } from "../util/folderFill";
-import { forgetSniffed } from "../util/sniffCache";
-import { clearOpenerCache } from "../util/opener";
-import { clearSessionSizes } from "./FileView";
-import { clearInstantListingCache } from "../util/instantListingCache";
+import { clearJsMemoryCaches, releaseAllMemory } from "../util/releaseMemory";
 
 const systemDark = () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
 
@@ -396,17 +391,10 @@ export function ResourcesPanel() {
   const release = async () => {
     setBusy(true);
     try {
-      dropThumbCache();
-      clearFolderFillCache();
-      forgetSniffed();
-      clearOpenerCache();
-      clearSessionSizes();
-      clearInstantListingCache();
-      useStore.getState().trimMemory("all");
-      const [before, after] = await api.compactMemory();
+      const [before, after] = await releaseAllMemory(true);
       const refreshed = await api.resourceUsage().catch(() => null);
       if (refreshed) setNow(refreshed);
-      showToast(before > after ? `Gave back ${formatSize(before - after)} of memory.` : "Caches cleared and memory trimmed.");
+      showToast(before > after ? `Freed ${formatSize(before - after)} of memory.` : "All caches cleared and memory trimmed.");
     } catch (e) {
       showToast(String(e));
     } finally {
@@ -416,13 +404,8 @@ export function ResourcesPanel() {
   const clearRebuildable = async () => {
     const rows = await api.cacheUsage().catch(() => []);
     for (const r of rows.filter((x) => x.rebuildable && x.id !== "scratch")) await api.clearCache(r.id).catch(() => {});
-    dropThumbCache();
-    clearInstantListingCache();
-    clearSessionSizes();
-    clearFolderFillCache();
-    forgetSniffed();
-    useStore.getState().trimMemory("all");
-    await api.compactMemory().catch(() => {});
+    clearJsMemoryCaches();
+    await api.compactMemory(true).catch(() => {});
     showToast("Cleared everything that rebuilds itself.");
   };
   const smallest = async () => {
@@ -437,14 +420,9 @@ export function ResourcesPanel() {
     });
     if (r?.button !== "ok") return;
     updateSettings((s) => applyPatch(s, perfPresetsFor(isMobileNow())[0].patch));
-    dropThumbCache();
-    clearInstantListingCache();
-    clearSessionSizes();
-    clearFolderFillCache();
-    forgetSniffed();
-    useStore.getState().trimMemory("all");
+    clearJsMemoryCaches();
     await api.clearCache("all").catch(() => {});
-    await api.compactMemory().catch(() => {});
+    await api.compactMemory(true).catch(() => {});
     showToast("Smallest footprint is on.");
   };
 
@@ -557,8 +535,13 @@ export function ResourcesPanel() {
         These do not compress the files on your drives. They shrink what the app keeps: cached listings and indexes in memory, and caches on disk. All of it is rebuilt on demand, only slower the first time.
       </p>
       <div className="button-row">
-        <button className="secondary" disabled={busy} onClick={() => void release()}>
-          <Icon name="memory" size={13} /> Give back memory now
+        <button
+          className="secondary"
+          disabled={busy}
+          title="Flush disk caches and strip every non-essential RAM cache (listings, folder sizes, thumbnails, search index, and helper caches)"
+          onClick={() => void release()}
+        >
+          <Icon name="memory" size={13} /> Free all RAM
         </button>
         <button className="secondary" onClick={() => void clearRebuildable()}>
           Clear caches that rebuild themselves

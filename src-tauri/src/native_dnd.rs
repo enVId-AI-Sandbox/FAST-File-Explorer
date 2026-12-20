@@ -621,7 +621,7 @@ pub async fn drag_out(window: tauri::WebviewWindow, state: State<'_, Shared>, pa
             .await
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
     let _ = is_direct_network;
     // Also use direct CF_HDROP fast path on Windows for multi-file drags (>8 items) to avoid shell PIDL stalls.
     #[cfg(windows)]

@@ -6897,6 +6897,8 @@ pub async fn set_settings(app: AppHandle, state: State<'_, Shared>, settings: Se
         };
         #[cfg(desktop)]
         crate::tray::sync_tray(&app, keep_bg);
+        #[cfg(not(desktop))]
+        let _ = keep_bg;
         let rendering = fast_core::rendering::status(&perf_snap, &st.budget.read());
         let _ = app.emit("rendering-changed", rendering);
         // Other windows (a detached Settings window, tabs in their own windows) follow.

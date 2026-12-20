@@ -299,7 +299,8 @@ export function isFiltering(f: FilterState): boolean {
 }
 
 /** Is this modified time inside the named range ("older" means more than a year ago)? */
-function inRange(range: string, m: number, cutoffs: Record<string, number>): boolean {
+function inRange(range: string, m: number | null, cutoffs: Record<string, number>): boolean {
+  if (m === null || m === undefined) return false;
   return range === "older" ? m < cutoffs.year : m >= cutoffs[range];
 }
 
@@ -321,13 +322,13 @@ export function applyFilter(entries: FileEntry[], f: FilterState, now = Date.now
     if (text && !e.name.toLowerCase().includes(text)) return false;
     if (f.kinds.length && !f.kinds.includes(kindOf(e.name, e.isDir))) return false;
     if (f.extensions.length && (e.isDir || !f.extensions.includes(extensionOf(e.name)))) return false;
-    if (f.modified !== "any" && !inRange(f.modified, e.modified ?? 0, cutoffs)) return false;
+    if (f.modified !== "any" && !inRange(f.modified, e.modified, cutoffs)) return false;
     if (f.size !== "any" && (e.isDir || !inSizeClass(f.size, e.size))) return false;
     // ---- "is not" ----
     if (notText && e.name.toLowerCase().includes(notText)) return false;
     if (f.notKinds.length && f.notKinds.includes(kindOf(e.name, e.isDir))) return false;
     if (f.notExtensions.length && !e.isDir && f.notExtensions.includes(extensionOf(e.name))) return false;
-    if (f.notModified !== "any" && inRange(f.notModified, e.modified ?? 0, cutoffs)) return false;
+    if (f.notModified !== "any" && inRange(f.notModified, e.modified, cutoffs)) return false;
     if (f.notSize !== "any" && !e.isDir && inSizeClass(f.notSize, e.size)) return false;
     return true;
   });
@@ -338,16 +339,28 @@ export function facets(entries: FileEntry[]): { kinds: [string, number][]; exten
   const n = entries.length;
   const kinds = new Map<string, number>();
   const exts = new Map<string, number>();
-  const step = n > 50_000 ? Math.max(1, Math.floor(n / 25_000)) : 1;
+  // Memoize extension -> kind so scanning 100k+ entries stays exact and blazing fast (no repeated regex/lowercasing).
+  const extToKind = new Map<string, string>();
+  const step = n > 200_000 ? Math.max(1, Math.floor(n / 100_000)) : 1;
+  let folderCount = 0;
   for (let i = 0; i < n; i += step) {
     const e = entries[i];
-    const k = e.isDir ? "folder" : kindOf(e.name, false);
-    kinds.set(k, (kinds.get(k) ?? 0) + step);
-    if (!e.isDir) {
-      const x = extensionOf(e.name);
-      if (x) exts.set(x, (exts.get(x) ?? 0) + step);
+    if (e.isDir) {
+      folderCount += step;
+      continue;
     }
+    const name = e.name;
+    const dot = name.lastIndexOf(".");
+    const x = dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
+    if (x) exts.set(x, (exts.get(x) ?? 0) + step);
+    let k = extToKind.get(x);
+    if (k === undefined) {
+      k = kindOf(name, false);
+      extToKind.set(x, k);
+    }
+    kinds.set(k, (kinds.get(k) ?? 0) + step);
   }
+  if (folderCount > 0) kinds.set("folder", folderCount);
   const top = (m: Map<string, number>, cap: number) => [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, cap);
   return { kinds: top(kinds, 12), extensions: top(exts, 14) };
 }

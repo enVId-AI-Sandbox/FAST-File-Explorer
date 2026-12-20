@@ -10,7 +10,9 @@ import { useReflowFlip } from "../util/useReflowFlip";
 import { mergeHits } from "../util/searchHits";
 import { levelHits } from "../util/levelSearch";
 import { api, on, type Device, type Drive, type Hit, type SearchResponse, type ServerProtocol } from "../api";
-import { NO_FILTER, ask, compressPaths, deletePaths, extractArchive, isArchiveName, openFile, promptText, renamePath, thisPcLabel, useStore, type FilterState } from "../store";
+import { VIEW_LEVELS, ask, compressPaths, deletePaths, extractArchive, isArchiveName, openFile, promptText, renamePath, thisPcLabel, useStore, type FilterState } from "../store";
+import { viewLevelOf } from "../util/viewLevel";
+import { Thumb } from "./Thumb";
 import { sameShell, useShellItems } from "./shellMenu";
 import { Select } from "./CustomSelect";
 import { driveLetter, driveName, driveRemote, hidesAddress, visibleDrives, withoutLetter } from "../util/drives";
@@ -25,7 +27,7 @@ import {
   RECONNECT_COPY_WARNING,
   summarizeDisconnectedPaths,
 } from "../util/deviceConnection";
-import { applyFilter, isFiltering } from "../util/filter";
+import { applyFilter, facets as computeFacets, isFiltering } from "../util/filter";
 import { adv } from "../settings/advanced";
 import { beginDrag, cancelPendingDrag, type DragPayload } from "../dnd";
 import { createDoublePressTracker, resolveFolderOpenClicks } from "../util/doublePress";
@@ -579,16 +581,30 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   const settings = useStore((s) => s.settings)!;
   const indexStatus = useStore((s) => s.indexStatus);
   const clipboard = useStore((s) => s.clipboard);
-  const { navigate, newTab, addRecent, showToast, setClipboard, pasteInto } = useStore.getState();
-  // Search starts with its own clean filter state so folder filters don't hide search results.
-  const [filter, setFilterState] = useState<FilterState>(() => ({ ...NO_FILTER }));
-  const setFilter = (patch: Partial<FilterState> | null) =>
-    setFilterState((cur) => (patch ? { ...cur, ...patch } : { ...NO_FILTER }));
+  const { navigate, newTab, addRecent, showToast, setClipboard, pasteInto, setSelection } = useStore.getState();
+  const folderView = useStore((s) => s.folderView);
+  const storeFilter = useStore((s) => s.filter);
+  const storeSort = useStore((s) => s.sort);
+  const setStoreFilter = useStore.getState().setFilter;
+  const viewLevel = VIEW_LEVELS[viewLevelOf(settings, folderView)] ?? "details";
+  const isGridView = viewLevel === "small" || viewLevel === "medium" || viewLevel === "large" || viewLevel === "xl";
+  const thumbSize = viewLevel === "xl" ? 192 : viewLevel === "large" ? 128 : viewLevel === "medium" ? 80 : 48;
+  // Share useStore.filter so CommandBar FilterPanel and "Include subfolders" work seamlessly in Search.
+  const filter = storeFilter;
+  const setFilter = (patch: Partial<FilterState> | null) => setStoreFilter(patch);
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [sort, setSort] = useState<{ key: HitSortKey; asc: boolean }>({ key: "relevance", asc: true });
+  const prevStoreSortRef = useRef(storeSort);
+  useEffect(() => {
+    const prev = prevStoreSortRef.current;
+    prevStoreSortRef.current = storeSort;
+    if (prev.key !== storeSort.key || prev.asc !== storeSort.asc) {
+      setSort({ key: storeSort.key as HitSortKey, asc: storeSort.asc });
+    }
+  }, [storeSort]);
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef(0);
   const cursor = useRef(0);
@@ -601,6 +617,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
   const [scanned, setScanned] = useState(0);
   useEffect(() => {
     let alive = true;
+    let doneSeen = false;
     const id = ++searchSeq;
     const limit = settings.search.limit;
     const startedAt = performance.now();
@@ -608,19 +625,37 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
     setError(null);
     setScanned(0);
     setSelected(new Set());
+    setSelection([]);
+    // Initialize result immediately so early streamed `search-hits` batches are never dropped
+    // and stale hits from a previous query never bleed into the new query.
+    setResult({
+      hits: [],
+      source: "index",
+      complete: false,
+      elapsedMs: 0,
+      searchedEntries: 0,
+      searching: true,
+    });
     const sub = on("search-hits", (b) => {
       if (!alive || b.id !== id) return;
-      setResult((cur) =>
-        cur
-          ? {
-              ...cur,
-              hits: mergeHits(cur.hits, b.hits, limit),
-              searching: !b.done,
-              complete: cur.complete || b.done,
-              ...(b.done ? { elapsedMs: performance.now() - startedAt, searchedEntries: Math.max(cur.searchedEntries, b.scanned) } : {}),
-            }
-          : cur,
-      );
+      if (b.done) doneSeen = true;
+      setResult((cur) => {
+        const base: SearchResponse = cur ?? {
+          hits: [],
+          source: "index",
+          complete: false,
+          elapsedMs: 0,
+          searchedEntries: 0,
+          searching: true,
+        };
+        return {
+          ...base,
+          hits: mergeHits(base.hits, b.hits, limit),
+          searching: !b.done,
+          complete: base.complete || b.done,
+          ...(b.done ? { elapsedMs: performance.now() - startedAt, searchedEntries: Math.max(base.searchedEntries, b.scanned) } : {}),
+        };
+      });
       setScanned(b.scanned);
       if (b.done) setBusy(false);
     });
@@ -630,6 +665,7 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
         .listDir(scope)
         .then((l) => {
           if (!alive) return;
+          doneSeen = true;
           const t0 = performance.now();
           const hits = levelHits(scope, l.entries, query);
           setResult({ hits, source: "live", complete: true, elapsedMs: performance.now() - t0, searchedEntries: l.entries.length, searching: false });
@@ -646,9 +682,16 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
       .then(() => api.search(query, scope, id))
       .then((r) => {
         if (!alive) return;
-        // A batch can beat the response here: keep anything already merged.
-        setResult((cur) => (cur && cur.hits.length ? { ...r, hits: mergeHits(r.hits, cur.hits, limit), searching: r.searching && cur.searching !== false } : r));
-        if (!r.searching) setBusy(false);
+        // A batch (including `done: true`) can beat the response here: keep anything already merged
+        // and never flip `searching` back to `true` after `doneSeen`.
+        setResult((cur) => ({
+          ...r,
+          hits: cur && cur.hits.length ? mergeHits(r.hits, cur.hits, limit) : r.hits,
+          searching: doneSeen ? false : r.searching && cur?.searching !== false,
+          complete: doneSeen || r.complete || !!cur?.complete,
+          searchedEntries: Math.max(r.searchedEntries, cur?.searchedEntries ?? 0),
+        }));
+        if (!r.searching || doneSeen) setBusy(false);
       })
       .catch((e) => {
         // "superseded" means a newer query replaced this one.
@@ -671,6 +714,17 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
     const kept = applyFilter(entries.map((x) => x.e), filter).map((e) => byEntry.get(e)!);
     return sortHits(kept, sort.key, sort.asc, sort.key !== "relevance" && settings.general.foldersFirst !== false);
   }, [all, filter, sort, settings.general]);
+
+  // Publish full type/extension facets so CommandBar FilterPanel works inside Search.
+  useEffect(() => {
+    const f = computeFacets(all.map(asEntry));
+    useStore.setState({ facets: f });
+  }, [all]);
+
+  // Keep global selection synced with search selection so CommandBar actions & DetailsPane work.
+  useEffect(() => {
+    setSelection([...selected]);
+  }, [selected, setSelection]);
 
   // What can be chosen to narrow by, from what was found.
   const kindFacets = useMemo(() => {
@@ -959,8 +1013,12 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
               ...kindFacets.map(([k, n]) => ({ value: `!${k}`, label: `not ${k} (${all.length - n})`, group: "Is not" })),
             ]}
             onChange={(v) => {
-              if (v.startsWith("!")) setFilter({ kinds: [], notKinds: [v.slice(1)] });
-              else setFilter({ kinds: v ? [v] : [], notKinds: [] });
+              if (v.startsWith("!")) {
+                const k = v.slice(1);
+                setFilter({ notKinds: [k], kinds: filter.kinds.filter((x) => x !== k) });
+              } else {
+                setFilter({ kinds: v ? [v] : [], notKinds: v ? filter.notKinds.filter((x) => x !== v) : [] });
+              }
             }}
           />
         </label>
@@ -1030,6 +1088,55 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
               <span>{narrowed && all.length ? `${formatCount(all.length)} found before filtering` : "Filters: ext:pdf · type:folder · size:>10mb · wildcards like *.txt"}</span>
             </div>
           )
+        ) : isGridView ? (
+          <div className="file-grid" data-view={viewLevel} style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${thumbSize + 36}px, 1fr))` }}>
+            {hits.slice(0, 2000).map((h, i) => (
+              <div
+                key={h.path}
+                className="file-tile"
+                data-dir={h.isDir || undefined}
+                data-selected={selected.has(h.path) || undefined}
+                data-cut={cutPaths?.has(h.path) || undefined}
+                data-drop={h.isDir ? "folder" : undefined}
+                data-drop-path={h.isDir ? h.path : undefined}
+                title={h.path}
+                onPointerDown={(ev) => {
+                  if (ev.ctrlKey || ev.shiftKey || ev.metaKey) return;
+                  beginDrag(ev, () => {
+                    if (!selected.has(h.path)) setSelected(new Set([h.path]));
+                    return dragPayload(h);
+                  });
+                }}
+                onMouseDown={(ev) => {
+                  ev.stopPropagation();
+                  if (ev.button !== 0) return;
+                  select(i, ev);
+                  scroller.current?.focus({ preventScroll: true });
+                }}
+                onDoubleClick={() => open(h)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  showMenu(e.clientX, e.clientY, h);
+                }}
+              >
+                <div className="tile-thumb" style={{ width: thumbSize, height: thumbSize }}>
+                  <Thumb
+                    path={h.path}
+                    name={h.name}
+                    isDir={h.isDir}
+                    modified={h.modified}
+                    size={thumbSize}
+                    iconSize={Math.max(24, Math.min(thumbSize, 64))}
+                    view={viewLevel as "small" | "medium" | "large" | "xl"}
+                    rowIndex={i}
+                  />
+                </div>
+                <span className="file-name">{h.name}</span>
+                <span className="muted tile-sub" style={{ fontSize: 11, opacity: 0.65 }}>{parentPath(h.path)}</span>
+              </div>
+            ))}
+          </div>
         ) : (
           <>
             <div className="file-header search-header" role="row" onMouseDown={(e) => e.stopPropagation()}>

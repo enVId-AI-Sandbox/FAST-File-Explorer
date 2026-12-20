@@ -5,6 +5,7 @@ import { sk } from "../util/shortcutText";
 import { shellFor } from "../util/shellWords";
 import { viewLevelOf } from "../util/viewLevel";
 import { getAppZoom, toZoomCss } from "../util/appZoom";
+import { focusedFolder, paneCommand } from "../split/state";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Select } from "./CustomSelect";
@@ -813,6 +814,7 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (useStore.getState().dialog || document.querySelector('[role="dialog"]')) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest?.("[data-capture-key], .term-body, .xterm")) return;
@@ -855,13 +857,13 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
         setEditing(true);
       } else if (cmd === "back" && !(typing && !e.altKey && !e.ctrlKey && !e.metaKey)) {
         e.preventDefault();
-        back();
+        if (!paneCommand("back")) back();
       } else if (cmd === "forward" && !(typing && !e.altKey && !e.ctrlKey && !e.metaKey)) {
         e.preventDefault();
-        forward();
+        if (!paneCommand("forward")) forward();
       } else if (cmd === "goUp" && up && !(typing && !e.altKey && !e.ctrlKey && !e.metaKey)) {
         e.preventDefault();
-        navigate(up);
+        if (!paneCommand("goUp")) navigate(up);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1236,6 +1238,8 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
   const loc = parseLocation(location);
   const folder = loc.kind === "folder" ? loc.path : null;
   const inFolder = !!folder;
+  const inSearch = loc.kind === "search";
+  const canSortFilter = inFolder || inSearch;
   const hasSel = selection.length > 0;
   const folderView = useStore((s) => s.folderView);
   const level = viewLevelOf(settings, folderView);
@@ -1246,10 +1250,11 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
   };
 
   const create = async (isFolder: boolean, name: string) => {
-    if (!folder) return;
+    const targetFolder = focusedFolder(folder);
+    if (!targetFolder) return;
     const typed = await promptText(isFolder ? "New folder" : "New file", name);
     if (!typed) return;
-    const made = await createPath(folder, typed, isFolder);
+    const made = await createPath(targetFolder, typed, isFolder);
     if (made) useStore.setState({ pendingSelect: made });
   };
 
@@ -1626,13 +1631,13 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
                 {group(
                   "Current view",
                   <>
-                    {ribbonBtn("sort", "Sort by", "sort", sortMenu, { disabled: !inFolder, caret: true })}
+                    {ribbonBtn("sort", "Sort by", "sort", sortMenu, { disabled: !canSortFilter, caret: true })}
                     {ribbonBtn("filter", isFiltering(filter) ? "Filter •" : "Filter", "filter", (e) => onFilter((e.currentTarget as HTMLElement).getBoundingClientRect()), {
-                      disabled: !inFolder,
+                      disabled: !canSortFilter,
                       caret: true,
                       on: isFiltering(filter),
                     })}
-                    {ribbonBtn("columns", "Choose columns…", "list", () => useStore.setState({ chooseDetailsOpen: true }), { disabled: !inFolder })}
+                    {ribbonBtn("columns", "Choose columns…", "list", () => useStore.setState({ chooseDetailsOpen: true }), { disabled: !canSortFilter })}
                     {ribbonBtn(
                       "miller",
                       "Miller columns",
@@ -1686,15 +1691,15 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       {!only && <span className="cmd-sep" />}
       {button("cut", "Cut", "cut", () => setClipboard({ paths: selection, op: "move" }), { disabled: !hasSel, title: tipKey("Cut", "cut") })}
       {button("copy", "Copy", "copy", () => setClipboard({ paths: selection, op: "copy" }), { disabled: !hasSel, title: tipKey("Copy", "copy") })}
-      {button("paste", "Paste", "paste", () => folder && void useStore.getState().pasteInto(folder), { disabled: !inFolder, title: tipKey("Paste", "paste") })}
+      {button("paste", "Paste", "paste", () => { const dest = focusedFolder(folder); if (dest) void useStore.getState().pasteInto(dest); }, { disabled: !inFolder, title: tipKey("Paste", "paste") })}
       {button("rename", "Rename", "rename", () => useStore.getState().runCommand("rename"), { disabled: selection.length < 1, title: tipKey(selection.length > 1 ? "Rename the selected items" : "Rename", "rename") })}
       {button("share", "Share", "share", share, { disabled: !hasSel, caret: true })}
       {tasksShown && button("tasks", tasksBusy > 0 ? `Tasks (${tasksBusy})` : "Tasks", "clock", () => useStore.getState().openTasks(), { title: tasksBusy > 0 ? `Tasks: ${tasksBusy} running` : "Tasks: automatic copying, moving, cleaning and backups", on: tasksBusy > 0 })}
       {button("delete", "Delete", "trash", (e) => void deletePaths(selection, e.shiftKey), { disabled: !hasSel, title: tipKey("Delete", "delete", "Shift+click deletes permanently") })}
       {!only && <span className="cmd-sep" />}
-      {button("sort", "Sort", "sort", sortMenu, { disabled: !inFolder, caret: true })}
+      {button("sort", "Sort", "sort", sortMenu, { disabled: !canSortFilter, caret: true })}
       {button("view", "View", "view", viewMenu, { caret: true })}
-      {button("filter", isFiltering(filter) ? "Filter •" : "Filter", "filter", (e) => onFilter((e.currentTarget as HTMLElement).getBoundingClientRect()), { disabled: !inFolder, caret: true, on: isFiltering(filter) })}
+      {button("filter", isFiltering(filter) ? "Filter •" : "Filter", "filter", (e) => onFilter((e.currentTarget as HTMLElement).getBoundingClientRect()), { disabled: !canSortFilter, caret: true, on: isFiltering(filter) })}
       {!only && <span className="cmd-sep" />}
       {button("more", "", "more", more, { title: "See more" })}
       {!only && <span className="cmd-grow" />}
@@ -1722,6 +1727,34 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
   const folder = loc.kind === "folder" ? loc.path : loc.kind === "search" ? loc.scope : null;
 
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const toggleKind = (k: string) => {
+    const turningOn = !filter.kinds.includes(k);
+    change({
+      kinds: toggle(filter.kinds, k),
+      ...(turningOn && filter.notKinds.includes(k) ? { notKinds: filter.notKinds.filter((x) => x !== k) } : {}),
+    });
+  };
+  const toggleNotKind = (k: string) => {
+    const turningOn = !filter.notKinds.includes(k);
+    change({
+      notKinds: toggle(filter.notKinds, k),
+      ...(turningOn && filter.kinds.includes(k) ? { kinds: filter.kinds.filter((x) => x !== k) } : {}),
+    });
+  };
+  const toggleExt = (x: string) => {
+    const turningOn = !filter.extensions.includes(x);
+    change({
+      extensions: toggle(filter.extensions, x),
+      ...(turningOn && filter.notExtensions.includes(x) ? { notExtensions: filter.notExtensions.filter((e) => e !== x) } : {}),
+    });
+  };
+  const toggleNotExt = (x: string) => {
+    const turningOn = !filter.notExtensions.includes(x);
+    change({
+      notExtensions: toggle(filter.notExtensions, x),
+      ...(turningOn && filter.extensions.includes(x) ? { extensions: filter.extensions.filter((e) => e !== x) } : {}),
+    });
+  };
 
   // "Include subfolders" is answered by the search engine, scoped to this folder.
   const setSubfolders = (on: boolean) => {
@@ -1750,19 +1783,19 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
             <h4>Type</h4>
             <div className="chips">
               {facets.kinds.map(([k, n]) => (
-                <button key={k} className="chip" data-on={filter.kinds.includes(k) || undefined} onClick={() => change({ kinds: toggle(filter.kinds, k) })}>
+                <button key={k} className="chip" data-on={filter.kinds.includes(k) || undefined} onClick={() => toggleKind(k)}>
                   {KIND_LABEL[k] ?? k} <span className="muted">{n}</span>
                 </button>
               ))}
             </div>
           </div>
         )}
-        {facets.extensions.length > 1 && (
+        {facets.extensions.length > 0 && (
           <div className="filter-group">
             <h4>File extension</h4>
             <div className="chips">
               {facets.extensions.map(([x, n]) => (
-                <button key={x} className="chip" data-on={filter.extensions.includes(x) || undefined} onClick={() => change({ extensions: toggle(filter.extensions, x) })}>
+                <button key={x} className="chip" data-on={filter.extensions.includes(x) || undefined} onClick={() => toggleExt(x)}>
                   .{x} <span className="muted">{n}</span>
                 </button>
               ))}
@@ -1776,7 +1809,7 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
               ariaLabel="Date modified"
               value={filter.modified}
               options={MODIFIED.map(([v, l]) => ({ value: v, label: l }))}
-              onChange={(v) => change({ modified: v })}
+              onChange={(v) => change({ modified: v, ...(v !== "any" && v === filter.notModified ? { notModified: "any" } : {}) })}
             />
           </label>
           <label>
@@ -1785,7 +1818,7 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
               ariaLabel="Size"
               value={filter.size}
               options={SIZES.map(([v, l]) => ({ value: v, label: l }))}
-              onChange={(v) => change({ size: v })}
+              onChange={(v) => change({ size: v, ...(v !== "any" && v === filter.notSize ? { notSize: "any" } : {}) })}
             />
           </label>
         </div>
@@ -1800,19 +1833,19 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
               <h5>Type is not</h5>
               <div className="chips">
                 {facets.kinds.map(([k, n]) => (
-                  <button key={k} className="chip" data-not data-on={filter.notKinds.includes(k) || undefined} onClick={() => change({ notKinds: toggle(filter.notKinds, k) })}>
+                  <button key={k} className="chip" data-not data-on={filter.notKinds.includes(k) || undefined} onClick={() => toggleNotKind(k)}>
                     {KIND_LABEL[k] ?? k} <span className="muted">{n}</span>
                   </button>
                 ))}
               </div>
             </div>
           )}
-          {facets.extensions.length > 1 && (
+          {facets.extensions.length > 0 && (
             <div className="filter-group">
               <h5>Extension is not</h5>
               <div className="chips">
                 {facets.extensions.map(([x, n]) => (
-                  <button key={x} className="chip" data-not data-on={filter.notExtensions.includes(x) || undefined} onClick={() => change({ notExtensions: toggle(filter.notExtensions, x) })}>
+                  <button key={x} className="chip" data-not data-on={filter.notExtensions.includes(x) || undefined} onClick={() => toggleNotExt(x)}>
                     .{x} <span className="muted">{n}</span>
                   </button>
                 ))}
@@ -1826,7 +1859,7 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
                 ariaLabel="Date modified is not"
                 value={filter.notModified}
                 options={MODIFIED.map(([v, l]) => ({ value: v, label: v === "any" ? "(nothing left out)" : l }))}
-                onChange={(v) => change({ notModified: v })}
+                onChange={(v) => change({ notModified: v, ...(v !== "any" && v === filter.modified ? { modified: "any" } : {}) })}
               />
             </label>
             <label>
@@ -1835,7 +1868,7 @@ export function FilterPanel({ anchor, onClose }: { anchor: DOMRect; onClose: () 
                 ariaLabel="Size is not"
                 value={filter.notSize}
                 options={SIZES.map(([v, l]) => ({ value: v, label: v === "any" ? "(nothing left out)" : l }))}
-                onChange={(v) => change({ notSize: v })}
+                onChange={(v) => change({ notSize: v, ...(v !== "any" && v === filter.size ? { size: "any" } : {}) })}
               />
             </label>
           </div>

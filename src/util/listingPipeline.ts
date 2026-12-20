@@ -162,4 +162,12 @@ export class ListingWorkerDispatcher {
   }
 }
 
+let globalListingSeq = 0;
+
+/** Monotonic sequence shared across all FileView mounts so remounting never drops worker jobs. */
+export function nextListingSeq(): number {
+  globalListingSeq += 1;
+  return globalListingSeq;
+}
+
 export const sharedListingWorker = new ListingWorkerDispatcher();

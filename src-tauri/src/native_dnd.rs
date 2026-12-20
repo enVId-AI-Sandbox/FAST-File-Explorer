@@ -260,7 +260,6 @@ mod imp {
             return Ok(());
         }
         fast_core::crashlog::note(&format!("drag out (list of paths only): {} item(s), first {}", files.len(), files[0].display()));
-        fast_core::crashlog::flush();
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         window
             .run_on_main_thread(move || {
@@ -281,7 +280,9 @@ mod imp {
             return Ok(());
         };
         use std::path::PathBuf;
-        let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute() && p.exists()).collect();
+        // Avoid expensive per-file disk canonicalize/PIDL validation on the critical path before starting
+        // the OS drag, so fast multi-file drags hand over before the user releases the mouse button.
+        let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).collect();
         if files.is_empty() {
             return Err("Nothing to drag".into());
         }
@@ -291,19 +292,24 @@ mod imp {
         }
         fast_core::crashlog::note(&format!("drag out: {} item(s), first {}", files.len(), files[0].display()));
         #[cfg(windows)]
-        for f in &files {
-            let seen = as_the_library_sees_it(f);
-            if seen != *f {
-                fast_core::crashlog::note(&format!("drag out: the system will see {} as {}", f.display(), seen.display()));
-            }
-            if !shell_can_describe(&seen) {
-                fast_core::crashlog::note(&format!("drag out refused: Windows cannot describe {}", seen.display()));
-                fast_core::crashlog::flush();
-                return Err(format!("Windows could not prepare \"{}\" for dragging out of the app (it is on a network drive that did not answer). Use Copy, then Paste in the other program.", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-            }
-        }
-        fast_core::crashlog::note("drag out: handing over to the system");
-        fast_core::crashlog::flush();
+        let valid_files: Vec<PathBuf> = if files.len() <= 8 {
+            files
+                .iter()
+                .filter_map(|f| {
+                    let seen = as_the_library_sees_it(f);
+                    if shell_can_describe(&seen) {
+                        Some(seen)
+                    } else {
+                        fast_core::crashlog::note(&format!("drag out skipping unresolvable item: {}", seen.display()));
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            files.clone()
+        };
+        #[cfg(windows)]
+        let files = if valid_files.is_empty() { files } else { valid_files };
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let win = window.clone();
         window
@@ -323,13 +329,17 @@ mod imp {
                     #[cfg(not(target_os = "macos"))]
                     {
                         let icon = drag::Image::Raw(include_bytes!("../icons/32x32.png").to_vec());
-                        let item = drag::DragItem::Files(files);
+                        let item = drag::DragItem::Files(files.clone());
                         #[cfg(target_os = "linux")]
                         let result = match win.gtk_window() {
                             Ok(gtk) => drag::start_drag(&gtk, item, icon, |_, _| {}, drag::Options::default()).map_err(|e| e.to_string()),
                             Err(e) => Err(e.to_string()),
                         };
-                        #[cfg(not(target_os = "linux"))]
+                        #[cfg(target_os = "windows")]
+                        let result = drag::start_drag(&win, item, icon, |_, _| {}, drag::Options::default())
+                            .map_err(|e| e.to_string())
+                            .or_else(|_| fast_core::netdrag::drag_paths(files).map(|_| ()));
+                        #[cfg(all(not(target_os = "linux"), not(target_os = "windows")))]
                         let result = drag::start_drag(&win, item, icon, |_, _| {}, drag::Options::default()).map_err(|e| e.to_string());
                         result
                     }
@@ -582,7 +592,7 @@ pub async fn clipboard_get_files() -> CmdResult<Vec<String>> {
 pub async fn drag_out(window: tauri::WebviewWindow, state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<()> {
     // Files on a network location can be handled three ways (Settings > Advanced > Files and lists).
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let paths = {
+    let (paths, is_direct_network) = {
         let (mode, mb) = {
             let s = state.settings.read();
             (
@@ -590,21 +600,32 @@ pub async fn drag_out(window: tauri::WebviewWindow, state: State<'_, Shared>, pa
                 s.advanced.get("drag.networkCopyMb").and_then(|v| v.as_u64()).unwrap_or(1024),
             )
         };
-        if mode != "direct" && paths.iter().any(|p| network::is_network(std::path::Path::new(p))) {
+        let has_net = paths.iter().any(|p| network::is_network(std::path::Path::new(p)));
+        if mode != "direct" && has_net {
             fast_core::crashlog::note(&format!("drag out: network item, mode {mode}"));
             if mode == "refuse" {
                 return Err("Dragging files out of a network location is turned off (Settings > Advanced). Use Copy, then Paste in the other program.".into());
             }
             let root = state.paths.remote_tmp.clone();
-            tauri::async_runtime::spawn_blocking(move || network::stage(paths, &root, mb)).await.map_err(|e| e.to_string())??
+            let staged = tauri::async_runtime::spawn_blocking(move || network::stage(paths, &root, mb)).await.map_err(|e| e.to_string())??;
+            (staged, false)
         } else {
-            paths
+            (paths, has_net)
         }
     };
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let _ = &state;
     #[cfg(windows)]
-    if paths.iter().any(|p| network::is_network(std::path::Path::new(p))) && !state.settings.read().advanced.get("drag.network").and_then(|v| v.as_str()).is_some_and(|m| m != "direct") {
+    if is_direct_network {
+        return tauri::async_runtime::spawn_blocking(move || imp::drag_paths_only(&window, paths))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    let _ = is_direct_network;
+    // Also use direct CF_HDROP fast path on Windows for multi-file drags (>8 items) to avoid shell PIDL stalls.
+    #[cfg(windows)]
+    if paths.len() > 8 {
         return tauri::async_runtime::spawn_blocking(move || imp::drag_paths_only(&window, paths))
             .await
             .map_err(|e| e.to_string())?;

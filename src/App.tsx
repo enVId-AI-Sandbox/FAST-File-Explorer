@@ -115,6 +115,7 @@ function AppInner() {
   const settings = useStore((s) => s.settings);
   const showDetails = useStore((s) => s.settings?.appearance.showDetailsPane);
   const terminalOpen = useTerminal((s) => s.open);
+  const splitCount = useSplit((s) => (s.allowed ? splitLeaves(s.tree).length : 1));
   const info = useStore((s) => s.info);
   // The crash log's trail: clicks, keys, commands, and a one-line picture of the window.
   useEffect(() => {
@@ -649,7 +650,6 @@ function AppInner() {
       />
     );
 
-  const splitCount = useSplit((s) => (s.allowed ? splitLeaves(s.tree).length : 1));
   const loc = parseLocation(location);
   const winChrome = isWindowsChrome(chrome);
   const hideSingleTab = !winChrome && chrome !== "simplified";
@@ -1033,11 +1033,38 @@ class ViewErrorBoundary extends Component<{ children: ReactNode; resetKey: strin
   }
 }
 
+class RootErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: { componentStack?: string | null }) {
+    const msg = `${error.message}\n${error.stack ?? ""}\n${info.componentStack ?? ""}`.trim();
+    void api.crashReport("Page error", msg).catch(() => {});
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="empty-state" data-error>
+          <strong>FAST File Explorer ran into a display error</strong>
+          <span>{this.state.error.message}</span>
+          <button className="primary" onClick={() => window.location.reload()}>
+            Reload window
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <Suspense fallback={null}>
-      <AppInner />
-    </Suspense>
+    <RootErrorBoundary>
+      <Suspense fallback={null}>
+        <AppInner />
+      </Suspense>
+    </RootErrorBoundary>
   );
 }
 

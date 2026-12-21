@@ -550,6 +550,12 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .batch-line[data-problem] .batch-to { color: var(--danger); }
 .batch-problem { grid-column: 1 / -1; color: var(--danger); font-size: var(--font-size-small); }
 .batch-summary { margin-right: auto; align-self: center; }
+.batch-progress { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.batch-progress-text { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
+.batch-progress-current { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.batch-progress-track { height: 6px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
+.batch-progress-fill { height: 100%; background: var(--accent); transition: width 90ms linear; }
+.batch-progress-fill[data-waiting] { opacity: 0.45; }
 .dialog-buttons .primary:disabled { opacity: 0.45; cursor: default; }
 
 /* ---- Connect to server -------------------------------------------------- */

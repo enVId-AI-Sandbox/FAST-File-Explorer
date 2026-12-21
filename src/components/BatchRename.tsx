@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { applyRenames, useStore } from "../store";
+import { applyRenames, useStore, type RenameProgressState } from "../store";
 import { DEFAULT_RULES, PROBLEM_TEXT, planRenames, type RenameRules } from "../util/batchRename";
 import { baseName } from "../util/path";
 import { Select } from "./CustomSelect";
@@ -19,12 +19,14 @@ export function BatchRename() {
   const request = useStore((s) => s.batchRename);
   const [rules, setRules] = useState<RenameRules>(DEFAULT_RULES);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<RenameProgressState | null>(null);
   const first = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!request) return;
     setRules({ ...DEFAULT_RULES, idSeed: String(Date.now()), parentName: baseName(request.dir) });
     setBusy(false);
+    setProgress(null);
     setTimeout(() => first.current?.select(), 0);
   }, [request]);
 
@@ -49,14 +51,25 @@ export function BatchRename() {
 
   const changed = plans.filter((p) => p.changed);
   const problems = plans.filter((p) => p.problem).length;
-  const close = () => useStore.setState({ batchRename: null });
+  const close = () => {
+    if (busy) return;
+    useStore.setState({ batchRename: null });
+  };
   const set = <K extends keyof RenameRules>(key: K, value: RenameRules[K]) => setRules((r) => ({ ...r, [key]: value }));
   const apply = async () => {
     if (busy || !changed.length || problems) return;
     setBusy(true);
-    await applyRenames(request.dir, plans);
-    close();
+    setProgress({ done: 0, total: changed.length, failed: 0, current: "" });
+    try {
+      await applyRenames(request.dir, plans, true, (p) => setProgress(p));
+    } finally {
+      setBusy(false);
+      setProgress(null);
+      useStore.setState({ batchRename: null });
+    }
   };
+  const remaining = progress ? Math.max(0, progress.total - progress.done) : 0;
+  const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
 
   return (
     <div className="modal-backdrop" onMouseDown={close}>
@@ -155,11 +168,50 @@ export function BatchRename() {
           ))}
         </div>
 
+        {busy && progress && (
+          <div className="batch-progress" aria-live="polite">
+            <div className="batch-progress-text">
+              {progress.waiting ? (
+                <span>Waiting for active transfer on these items…</span>
+              ) : (
+                <span>
+                  Renaming {progress.done} of {progress.total} item{progress.total === 1 ? "" : "s"} ({remaining} remaining
+                  {progress.failed ? `, ${progress.failed} failed` : ""})
+                </span>
+              )}
+              {progress.current && !progress.waiting && (
+                <span className="batch-progress-current muted" title={progress.current}>
+                  {progress.current}
+                </span>
+              )}
+            </div>
+            <div
+              className="batch-progress-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={progress.total}
+              aria-valuenow={progress.done}
+            >
+              <div className="batch-progress-fill" style={{ width: `${progress.waiting ? 100 : pct}%` }} data-waiting={progress.waiting || undefined} />
+            </div>
+          </div>
+        )}
+
         <div className="dialog-buttons">
-          <span className="batch-summary muted">{problems ? `${problems} can't be renamed` : changed.length ? `${changed.length} will change` : "Nothing changes yet"}</span>
-          <button className="secondary" onClick={close}>Cancel</button>
+          <span className="batch-summary muted">
+            {busy && progress
+              ? progress.waiting
+                ? "Waiting for transfer…"
+                : `${progress.done} / ${progress.total} done`
+              : problems
+                ? `${problems} can't be renamed`
+                : changed.length
+                  ? `${changed.length} will change`
+                  : "Nothing changes yet"}
+          </span>
+          <button className="secondary" disabled={busy} onClick={close}>Cancel</button>
           <button className="primary" disabled={busy || !changed.length || problems > 0} onClick={() => void apply()}>
-            Rename{changed.length ? ` ${changed.length}` : ""}
+            {busy && progress ? (progress.waiting ? "Waiting…" : `Renaming ${progress.done}/${progress.total}…`) : `Rename${changed.length ? ` ${changed.length}` : ""}`}
           </button>
         </div>
       </div>

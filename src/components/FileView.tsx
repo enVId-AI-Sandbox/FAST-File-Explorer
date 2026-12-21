@@ -1073,16 +1073,22 @@ export function FileView({
   }, [command?.tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!pendingSelect || !current || !paneFocused) return;
-    const nameOf = (p: string) => p.slice(path.length).replace(/^[\\/]/, "");
-    const name = nameOf(pendingSelect);
+    if (!pendingSelect || !current) return;
+    const targetDir = dirKey(parentPath(pendingSelect) ?? "");
+    const hereKey = dirKey(path);
+    if (targetDir !== hereKey) return;
+    const name = baseName(pendingSelect);
     if (current.entries.some((e) => e.name === name)) {
-      // Several items can be asked for at once ("Show in folder" for a batch of downloads).
-      const more = useStore.getState().pendingSelectMore.map(nameOf).filter((n) => current.entries.some((e) => e.name === n));
+      // Several items can be asked for at once ("Show in folder", or items just copied/moved here).
+      const more = useStore
+        .getState()
+        .pendingSelectMore.filter((p) => dirKey(parentPath(p) ?? "") === hereKey)
+        .map(baseName)
+        .filter((n) => current.entries.some((e) => e.name === n));
       setSelected(new Set([name, ...more]));
       useStore.setState({ pendingSelect: null, pendingSelectMore: [] });
     }
-  }, [pendingSelect, current, path]);
+  }, [pendingSelect, current, path, setSelected]);
 
   // ---- Ctrl + scroll changes the view, like Windows 11 -----------------------
   const wheelDelta = useRef(0);

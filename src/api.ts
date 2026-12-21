@@ -507,6 +507,25 @@ export interface ConnectionState {
   hotspot?: boolean;
 }
 
+export interface RenameStep {
+  from: string;
+  to: string;
+}
+
+export interface RenameProgress {
+  id: number;
+  done: number;
+  total: number;
+  failed: number;
+  current: string;
+}
+
+export interface RenameBatchResult {
+  renamed: RenameStep[];
+  failed: number;
+  firstError: string;
+}
+
 export interface DeleteProgress {
   id: number;
   phase: "scanning" | "running" | "done" | "cancelled" | "failed";
@@ -1294,6 +1313,8 @@ export const api = {
   networkDisconnect: (mount: string) => invoke<void>("network_disconnect", { mount }),
   driveEject: (mount: string) => invoke<void>("drive_eject", { mount }),
   renameItem: (path: string, newName: string) => invoke<string>("rename_item", { path, newName }),
+  renameBatch: (batchId: number, dir: string, rounds: RenameStep[][], tempPrefix?: string) =>
+    invoke<RenameBatchResult>("rename_batch", { batchId, dir, rounds, tempPrefix: tempPrefix ?? null }),
   renameByCopy: (path: string, newName: string) => claimed(invoke<number>("rename_by_copy", { path, newName })),
   createItem: (dir: string, name: string, folder: boolean) =>
     invoke<string>("create_item", { dir, name, folder }),
@@ -1567,6 +1588,7 @@ export interface BackendEvents {
   "update-failed": UpdateInfo;
   "transfer-progress": Progress;
   "delete-progress": DeleteProgress;
+  "rename-progress": RenameProgress;
   "job-adopted": number[];
   "job-finished": JobFinished;
   "analysis-progress": AnalysisProgress;

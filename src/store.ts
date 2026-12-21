@@ -11,6 +11,7 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   api,
+  on,
   onJobClaimed,
   ownsJob,
   type AppInfo,
@@ -63,6 +64,7 @@ import { isFiltering } from "./util/filter";
 import {
   clearFolderSelections,
   getAllSelectedPaths,
+  rememberFolderSelection,
   removeSelectedPaths,
   renameSelectedPath,
 } from "./util/folderSelection";
@@ -1637,6 +1639,23 @@ export const useStore = create<State>((set, get) => ({
         get().bumpDirs(touched);
       }
       if (p.phase === "done" && spec?.op === "move") get().pruneSelection(spec.sources);
+      if (p.phase === "done" && !detachedView && spec?.sources.length) {
+        const destDir = p.destDir || spec.destDir;
+        if (destDir) {
+          const destKey = dirKey(destDir);
+          const sameFolderCopy =
+            spec.op === "copy" &&
+            spec.sources.some((src) => dirKey(parentPath(src) ?? "") === destKey);
+          if (!sameFolderCopy) {
+            const landedNames = spec.sources.map(baseName).filter(Boolean);
+            if (landedNames.length) {
+              rememberFolderSelection(destDir, landedNames);
+              const landedPaths = landedNames.map((n) => joinPath(destDir, n));
+              set({ pendingSelect: landedPaths[0], pendingSelectMore: landedPaths.slice(1) });
+            }
+          }
+        }
+      }
     }
     if (p.phase === "cancelled" && p.errorCount === 0) get().finishJob("transfer", p);
     if (p.phase === "done" && p.errorCount === 0) {
@@ -2059,7 +2078,7 @@ export const useStore = create<State>((set, get) => ({
       if (isRemote(destDir) || isRemote(sources[0])) {
         // To or from a server: its own job (no administrator route, no undo).
         try {
-          remoteJobs.set(await api.remoteCopyStart(sources, destDir, op === "move"), { op });
+          remoteJobs.set(await api.remoteCopyStart(sources, destDir, op === "move"), { op, destDir, sources });
           started = true;
         } catch (e) {
           s.showToast(friendlyRemoteError(e, [...sources, destDir], op === "move" ? "move items" : "copy items"));
@@ -2996,28 +3015,80 @@ async function reverse(action: UndoAction, direction: "undo" | "redo"): Promise<
  * several rounds). Returns what was renamed, by full path. Items that fail are
  * counted in a toast; the rest still go ahead.
  */
-export async function applyRenames(dir: string, plans: RenamePlan[], remember = true): Promise<{ from: string; to: string }[]> {
+export interface RenameProgressState {
+  done: number;
+  total: number;
+  failed: number;
+  current: string;
+  waiting?: boolean;
+}
+
+let nextRenameBatchId = 1;
+
+/**
+ * Carry out planned renames in `dir` (see `orderRenames` for why there can be
+ * several rounds). Runs on the backend's dedicated interactive `active_io` pool so
+ * thumbnails and details never block it, waiting only when an active transfer is
+ * currently touching the same items. Returns what was renamed, by full path.
+ */
+export async function applyRenames(
+  dir: string,
+  plans: RenamePlan[],
+  remember = true,
+  onProgress?: (p: RenameProgressState) => void,
+): Promise<{ from: string; to: string }[]> {
   const s = useStore.getState();
-  const done = new Map<string, string>();
+  const tag = String(Date.now());
+  const tempPrefix = `.fast-rename-${tag}-`;
+  const rounds = orderRenames(plans, tag);
+  const total = rounds.flat().filter((step) => !step.to.startsWith(tempPrefix)).length;
+  const sourcePaths = plans.filter((p) => p.changed).map((p) => joinPath(dir, p.from));
+
+  // Never wait for thumbnails or details — only wait if an active transfer is touching these files.
+  if (sourcePaths.length && jobsInTheWay(sourcePaths, dir).length) {
+    onProgress?.({ done: 0, total, failed: 0, current: "", waiting: true });
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (!jobsInTheWay(sourcePaths, dir).length) resolve();
+        else setTimeout(check, 150);
+      };
+      check();
+    });
+  }
+
+  onProgress?.({ done: 0, total, failed: 0, current: "" });
+  const batchId = nextRenameBatchId++;
+  let unlisten: (() => void) | undefined;
+  try {
+    unlisten = await on("rename-progress", (p) => {
+      if (p.id !== batchId) return;
+      onProgress?.({ done: p.done, total: p.total, failed: p.failed, current: p.current });
+    });
+  } catch {
+    /* preview/test envs without event bridge */
+  }
+
+  let renamed: { from: string; to: string }[] = [];
   let failed = 0;
   let firstError = "";
-  const tag = String(Date.now());
-  const rounds = orderRenames(plans, tag);
-  const finalName = new Map(plans.map((p) => [p.from, p.to]));
-  for (const round of rounds) {
-    for (const step of round) {
-      try {
-        await api.renameItem(joinPath(dir, step.from), step.to);
-        // Track by the original name: a temporary name later becomes the final one.
-        const original = step.from.startsWith(`.fast-rename-${tag}-`) ? [...done.entries()].find(([, v]) => v === step.from)?.[0] : step.from;
-        if (original) done.set(original, step.to);
-      } catch (e) {
-        failed++;
-        firstError ||= String(e instanceof Error ? e.message : e).replace(/^rename-refused:/, "The server would not rename it: ");
-      }
-    }
+  try {
+    const res = await api.renameBatch(batchId, dir, rounds, tempPrefix);
+    renamed = res.renamed;
+    failed = res.failed;
+    firstError = res.firstError.replace(/^rename-refused:/, "The server would not rename it: ");
+  } catch (e) {
+    failed = total;
+    firstError = String(e instanceof Error ? e.message : e).replace(/^rename-refused:/, "The server would not rename it: ");
+  } finally {
+    unlisten?.();
   }
-  const pairs = [...done.entries()].filter(([from, to]) => finalName.get(from) === to).map(([from, to]) => ({ from: joinPath(dir, from), to: joinPath(dir, to) }));
+
+  onProgress?.({ done: total, total, failed, current: "" });
+
+  const finalName = new Map(plans.map((p) => [p.from, p.to]));
+  const pairs = renamed
+    .filter(({ from, to }) => finalName.get(from) === to)
+    .map(({ from, to }) => ({ from: joinPath(dir, from), to: joinPath(dir, to) }));
   if (pairs.length) {
     for (const pair of pairs) replaceSelectionPath(pair.from, pair.to);
     patchCachedDir((l) => pairs.reduce((acc, pair) => patchListingRename(acc, pair.from, pair.to), l), [dir]);
@@ -3119,7 +3190,7 @@ export function awaitStage(id: number): Promise<DeleteProgress> {
   return new Promise((resolve) => stageWaiters.set(id, resolve));
 }
 const pendingClips = new Map<number, { paths: string[]; op: "copy" | "move" }>();
-const remoteJobs = new Map<number, { op: "copy" | "move" }>();
+const remoteJobs = new Map<number, { op: "copy" | "move"; destDir?: string; sources?: string[] }>();
 
 /** Tell every open server folder to read its listing again. */
 /** Show the changed contents in every tab that is looking inside an archive. */
@@ -3251,6 +3322,21 @@ function remoteFinished(p: DeleteProgress) {
   }
   if (p.action === "pack") return s.notify("copy", `Added to the archive: ${name}`, p.errors[0]?.message ?? files);
   const moved = job?.op === "move";
+  if (p.errorCount === 0 && job?.destDir && job.sources?.length) {
+    const destDir = job.destDir;
+    const destKey = dirKey(destDir);
+    const sameFolderCopy =
+      job.op === "copy" &&
+      job.sources.some((src) => dirKey(parentPath(src) ?? "") === destKey);
+    if (!sameFolderCopy) {
+      const landedNames = job.sources.map(baseName).filter(Boolean);
+      if (landedNames.length) {
+        rememberFolderSelection(destDir, landedNames);
+        const landedPaths = landedNames.map((n) => joinPath(destDir, n));
+        useStore.setState({ pendingSelect: landedPaths[0], pendingSelectMore: landedPaths.slice(1) });
+      }
+    }
+  }
   const verb = p.action === "upload" ? (moved ? "Moved to the server" : "Uploaded") : moved ? "Moved from the server" : "Downloaded";
   s.notify(moved ? "move" : "copy", `${verb}: ${name}`, p.errorCount ? `${p.errorCount} could not be copied` : files);
 }

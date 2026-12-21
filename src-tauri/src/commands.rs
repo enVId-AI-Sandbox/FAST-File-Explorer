@@ -6251,7 +6251,8 @@ pub async fn clear_history(state: State<'_, Shared>) -> CmdResult<()> {
 #[tauri::command]
 pub async fn rename_item(app: AppHandle, state: State<'_, Shared>, path: String, new_name: String) -> CmdResult<String> {
     let st = state.inner().clone();
-    blocking(move || {
+    let pool = st.pools.active_io();
+    blocking_on_pool(pool, "rename_item", move |_span| {
         guard(&st, &path)?;
         let p = PathBuf::from(path);
         let target = match entry::rename(&p, &new_name) {
@@ -6272,6 +6273,171 @@ pub async fn rename_item(app: AppHandle, state: State<'_, Shared>, path: String,
         st.folder_stats_cache.lock().remove_under(&p);
         fs_changed(&app, &st, ops::parents(&[p]));
         Ok(target.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameStep {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameProgressEvent {
+    pub id: u64,
+    pub done: usize,
+    pub total: usize,
+    pub failed: usize,
+    pub current: String,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameBatchResult {
+    pub renamed: Vec<RenameStep>,
+    pub failed: usize,
+    pub first_error: String,
+}
+
+/// Rename many items in `dir` on the dedicated interactive `active_io` pool so thumbnails,
+/// details, and background scans never stall batch renaming. Cancels active background stats
+/// and thumbnail prewarm work immediately, streams `rename-progress`, and flushes caches once.
+#[tauri::command]
+pub async fn rename_batch(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    batch_id: u64,
+    dir: String,
+    rounds: Vec<Vec<RenameStep>>,
+    temp_prefix: Option<String>,
+) -> CmdResult<RenameBatchResult> {
+    let st = state.inner().clone();
+    // Ask background stats and thumbnail prewarm jobs to yield immediately so Windows
+    // file handles and worker threads never delay interactive batch renaming.
+    st.stats_cancel.lock().store(true, Ordering::Relaxed);
+    st.multi_stats_cancel.lock().store(true, Ordering::Relaxed);
+    st.prewarm_generation.fetch_add(1, Ordering::Relaxed);
+
+    let pool = st.pools.active_io();
+    blocking_on_pool(pool, "rename_batch", move |_span| {
+        let dir_path = PathBuf::from(&dir);
+        let prefix = temp_prefix.as_deref().unwrap_or("");
+        let is_temp = |name: &str| !prefix.is_empty() && name.starts_with(prefix);
+
+        let total: usize = rounds
+            .iter()
+            .flat_map(|r| r.iter())
+            .filter(|step| !is_temp(&step.to))
+            .count()
+            .max(1);
+
+        let mut done_items: usize = 0;
+        let mut failed: usize = 0;
+        let mut first_error = String::new();
+        // Maps temp name -> original name across multi-round cycle swaps.
+        let mut temp_to_orig: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut failed_temps: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut finalized: Vec<RenameStep> = Vec::new();
+        let mut relocated_any = false;
+        let mut touched_old: Vec<PathBuf> = Vec::new();
+        let mut last_emit = Instant::now() - std::time::Duration::from_millis(50);
+
+        let emit_progress = |done: usize, failed: usize, current: &str, force: bool, last: &mut Instant| {
+            if force || last.elapsed() >= std::time::Duration::from_millis(25) {
+                *last = Instant::now();
+                let _ = app.emit(
+                    "rename-progress",
+                    RenameProgressEvent {
+                        id: batch_id,
+                        done,
+                        total,
+                        failed,
+                        current: current.to_string(),
+                    },
+                );
+            }
+        };
+
+        emit_progress(0, 0, "", true, &mut last_emit);
+
+        let now_u64 = now_secs().max(0) as u64;
+        for round in rounds {
+            for step in round {
+                if failed_temps.contains(&step.from) {
+                    continue;
+                }
+                let src = dir_path.join(&step.from);
+                let src_str = src.to_string_lossy().into_owned();
+                let step_is_temp = is_temp(&step.to);
+                let res = guard(&st, &src_str).and_then(|()| {
+                    entry::rename(&src, &step.to).map_err(|e| {
+                        if entry::rename_could_copy(&src, &e) {
+                            format!("rename-refused:{e}")
+                        } else {
+                            err(e)
+                        }
+                    })
+                });
+                match res {
+                    Ok(target) => {
+                        let orig = if is_temp(&step.from) {
+                            temp_to_orig.remove(&step.from).unwrap_or_else(|| step.from.clone())
+                        } else {
+                            step.from.clone()
+                        };
+                        if step_is_temp {
+                            temp_to_orig.insert(step.to.clone(), orig);
+                        } else {
+                            let orig_path = dir_path.join(&orig);
+                            if st.folder_sizes.lock().relocate_subtree(&orig_path, &target, now_u64) > 0 {
+                                relocated_any = true;
+                            }
+                            touched_old.push(orig_path);
+                            finalized.push(RenameStep { from: orig, to: step.to.clone() });
+                            done_items += 1;
+                        }
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        if first_error.is_empty() {
+                            first_error = e;
+                        }
+                        if step_is_temp {
+                            failed_temps.insert(step.to.clone());
+                        }
+                        done_items += 1;
+                    }
+                }
+                emit_progress(done_items.min(total), failed, &step.to, done_items == 1 || done_items >= total, &mut last_emit);
+            }
+        }
+
+        if !touched_old.is_empty() {
+            if relocated_any {
+                flush_size_and_stats_disk(&st);
+            } else {
+                invalidate_subtrees(&st, &touched_old);
+            }
+            let mut fc = st.listings.lock();
+            let mut sc = st.folder_stats_cache.lock();
+            for p in &touched_old {
+                fc.remove_under(p);
+                sc.remove_under(p);
+            }
+            drop(fc);
+            drop(sc);
+            fs_changed(&app, &st, vec![dir_path]);
+        }
+
+        emit_progress(total, failed, "", true, &mut last_emit);
+        Ok(RenameBatchResult {
+            renamed: finalized,
+            failed,
+            first_error,
+        })
     })
     .await
 }

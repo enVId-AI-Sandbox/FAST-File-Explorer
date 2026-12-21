@@ -554,6 +554,7 @@ pub fn run() {
             commands::column_values,
             commands::clear_history,
             commands::rename_item,
+            commands::rename_batch,
             commands::create_item,
             commands::open_item,
             commands::open_choices,

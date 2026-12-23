@@ -42,7 +42,11 @@ pub fn read(path: &Path) -> Vec<Fact> {
         exif_facts(path)
     } else if AUDIO.contains(&ext.as_str()) {
         audio_facts(path)
-    } else if VIDEO.contains(&ext.as_str()) {
+    } else if VIDEO.contains(&ext.as_str())
+        || (crate::mediaprobe::has_probe_tool()
+            && crate::mediaprobe::is_extended_video_ext(&ext)
+            && (!matches!(ext.as_str(), "ts" | "mts") || crate::sniff::is_video(path)))
+    {
         video_facts(path)
     } else {
         Vec::new()
@@ -177,6 +181,25 @@ fn audio_facts(path: &Path) -> Vec<Option<Fact>> {
 }
 
 fn video_facts(path: &Path) -> Vec<Option<Fact>> {
+    if let Some(probed) = crate::mediaprobe::probe_video(path) {
+        let mut out: Vec<Option<Fact>> = probed.facts.into_iter().map(Some).collect();
+        // Keep native fallback facts only for labels the external probe didn't supply.
+        let need_fallback = !["Frame size", "Length", "Video codec"]
+            .iter()
+            .all(|l| out.iter().flatten().any(|f| f.label == *l));
+        if need_fallback {
+            for f in native_video_facts(path).into_iter().flatten() {
+                if !out.iter().flatten().any(|e| e.label == f.label) {
+                    out.push(Some(f));
+                }
+            }
+        }
+        return out;
+    }
+    native_video_facts(path)
+}
+
+fn native_video_facts(path: &Path) -> Vec<Option<Fact>> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "mkv" || ext == "webm" {
         return mkv_facts(path);

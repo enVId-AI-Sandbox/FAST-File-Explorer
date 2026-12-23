@@ -32,6 +32,7 @@ pub mod index;
 pub mod indexset;
 pub mod locks;
 pub mod media;
+pub mod mediaprobe;
 pub mod meter;
 pub mod openwith;
 pub mod ops;

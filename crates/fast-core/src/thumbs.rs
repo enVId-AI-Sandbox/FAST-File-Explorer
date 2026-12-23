@@ -459,10 +459,18 @@ mod render {
         let out = scratch_dir()?;
         let png = out.join("t.png");
         let result = (|| {
-            let _ = opts;
-            for seek in ["2", "0"] {
+            let mut seeks: Vec<String> = Vec::new();
+            if let Some(secs) = crate::mediaprobe::video_duration_secs(path) {
+                if secs.is_finite() && secs > 0.2 {
+                    let pct = f64::from(opts.video_percent.min(95)) / 100.0;
+                    seeks.push(format!("{:.2}", (secs * pct).clamp(0.0, (secs - 0.1).max(0.0))));
+                }
+            }
+            seeks.push("2".into());
+            seeks.push("0".into());
+            for seek in seeks {
                 let mut c = std::process::Command::new("ffmpeg");
-                c.args(["-v", "error", "-y", "-ss", seek, "-i"]).arg(path).args(["-frames:v", "1", "-vf"]).arg(format!("scale={px}:{px}:force_original_aspect_ratio=decrease")).arg(&png);
+                c.args(["-v", "error", "-y", "-ss", &seek, "-i"]).arg(path).args(["-frames:v", "1", "-vf"]).arg(format!("scale={px}:{px}:force_original_aspect_ratio=decrease")).arg(&png);
                 if run(c).is_ok() {
                     if let Ok(b) = std::fs::read(&png) {
                         if !b.is_empty() {
@@ -510,8 +518,11 @@ mod render {
                 }
                 (Kind::Video, _) => {
                     let mut c = std::process::Command::new("ffmpeg");
-                    // Without the length of the clip a percentage cannot be turned into a time: take a frame at two seconds, or the first frame of a shorter clip.
-                    c.args(["-v", "error", "-y", "-ss", "2", "-i"]).arg(path).args(["-frames:v", "1", "-vf"]).arg(format!("scale={px}:{px}:force_original_aspect_ratio=decrease")).arg(&png);
+                    let seek = crate::mediaprobe::video_duration_secs(path)
+                        .filter(|s| s.is_finite() && *s > 0.2)
+                        .map(|s| format!("{:.2}", (s * f64::from(opts.video_percent.min(95)) / 100.0).clamp(0.0, (s - 0.1).max(0.0))))
+                        .unwrap_or_else(|| "2".into());
+                    c.args(["-v", "error", "-y", "-ss", &seek, "-i"]).arg(path).args(["-frames:v", "1", "-vf"]).arg(format!("scale={px}:{px}:force_original_aspect_ratio=decrease")).arg(&png);
                     c
                 }
                 _ => return Err(CoreError::Unsupported("preview for this file type")),

@@ -20,6 +20,9 @@ const MEDIA: &[(&str, &str)] = &[
     ("track", "Track"), ("albumArtist", "Album artist"), ("composer", "Composer"), ("disc", "Disc"),
     ("comment", "Comment"), ("channels", "Channels"), ("videoBitrate", "Video bit rate"), ("bpm", "BPM"),
     ("bitDepth", "Bit depth"), ("publisher", "Publisher"),
+    ("container", "Container"), ("videoProfile", "Video profile"), ("hdr", "Color / HDR"),
+    ("pixelFormat", "Pixel format"), ("audioLangs", "Audio languages"), ("subtitles", "Subtitles"),
+    ("chapters", "Chapters"), ("rotation", "Rotation"), ("metadataEngine", "Metadata engine"),
 ];
 
 /// Derived from the picture or video size.

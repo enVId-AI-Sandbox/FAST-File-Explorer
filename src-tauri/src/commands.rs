@@ -138,20 +138,6 @@ pub fn activity_export() -> String {
     fast_core::activity::export()
 }
 
-/// Notes from the interface itself (a click that did nothing, a screen that stayed blank).
-#[tauri::command]
-pub fn activity_note(state: State<'_, Shared>, level: String, area: String, what: String, detail: String) {
-    use fast_core::activity::Level;
-    let level = match level.as_str() {
-        "warn" => Level::Warn,
-        "error" => Level::Error,
-        _ => Level::Info,
-    };
-    state.pools.background_io().spawn(move || {
-        fast_core::activity::note(level, &area, &what, &detail);
-    });
-}
-
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2001,6 +1987,7 @@ fn spawn_quiet_incremental_stats_check(app: AppHandle, st: Shared, path: PathBuf
 #[tauri::command]
 pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String, auto: Option<bool>, force_live: Option<bool>) -> CmdResult<FolderStats> {
     let st = state.inner().clone();
+    guard(&st, &path)?;
     // Cancel any previous live folder walk AND stale background multi-selection walks before entering
     // the stats pool so interactive folder measurements start immediately without pool starvation.
     let cancel = Arc::new(AtomicBool::new(false));
@@ -2984,7 +2971,9 @@ pub async fn folder_sizes_start(app: AppHandle, state: State<'_, Shared>, dir: S
 }
 
 #[tauri::command]
-pub async fn hash_file(path: String) -> CmdResult<String> {
+pub async fn hash_file(state: State<'_, Shared>, path: String) -> CmdResult<String> {
+    let st = state.inner().clone();
+    guard(&st, &path)?;
     blocking(move || {
         details::sha256(Path::new(&path), None)
             .map_err(err)?
@@ -4388,11 +4377,6 @@ pub fn start_indexing(app: AppHandle, st: Shared) {
 }
 
 #[tauri::command]
-pub fn index_status(state: State<'_, Shared>) -> IndexStatus {
-    state.index_status.lock().clone()
-}
-
-#[tauri::command]
 pub async fn reindex(app: AppHandle, state: State<'_, Shared>) -> CmdResult<()> {
     let st = state.inner().clone();
     st.pools.background_io().spawn(move || rebuild_index(&app, &st));
@@ -4887,6 +4871,7 @@ pub async fn analysis_snapshot(state: State<'_, Shared>, path: String) -> CmdRes
 #[tauri::command]
 pub async fn analyze_start(app: AppHandle, state: State<'_, Shared>, path: String) -> CmdResult<()> {
     let st = state.inner().clone();
+    guard(&st, &path)?;
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(old) = st.analyses.lock().insert(path.clone(), cancel.clone()) {
         old.store(true, Ordering::Relaxed);
@@ -5456,6 +5441,9 @@ pub(crate) fn fs_changed(app: &AppHandle, st: &Shared, dirs: Vec<PathBuf>) {
 #[tauri::command]
 pub async fn trash_paths(app: AppHandle, state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<()> {
     let st = state.inner().clone();
+    for p in &paths {
+        guard(&st, p)?;
+    }
     blocking(move || {
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
         platform::trash(&paths).map_err(err)?;
@@ -5531,6 +5519,9 @@ pub async fn archive_start(app: AppHandle, state: State<'_, Shared>, action: Str
         return Err(if action == "compress" { "Nothing to compress." } else { "Nothing to extract." }.into());
     }
     let st = state.inner().clone();
+    for p in &paths {
+        guard(&st, p)?;
+    }
     let id = st.next_id.fetch_add(1, Ordering::Relaxed);
     let cancel = Arc::new(AtomicBool::new(false));
     st.deletes.lock().insert(id, cancel.clone());
@@ -5651,26 +5642,6 @@ pub async fn watch_dirs(state: State<'_, Shared>, window: tauri::WebviewWindow, 
             st.watcher.set_dirs(all);
         }
         Ok(())
-    })
-    .await
-}
-
-/// Names in `dest_dir` that the given sources would collide with.
-#[tauri::command]
-pub async fn check_conflicts(sources: Vec<String>, dest_dir: String) -> CmdResult<Vec<String>> {
-    blocking(move || {
-        let dest = PathBuf::from(dest_dir);
-        Ok(sources
-            .iter()
-            .filter_map(|s| {
-                let src = Path::new(s);
-                let name = src.file_name()?;
-                let target = dest.join(name);
-                // Folder onto folder merges; that is not a conflict by itself.
-                let clash = target.exists() && target != src && !(src.is_dir() && target.is_dir());
-                clash.then(|| name.to_string_lossy().into_owned())
-            })
-            .collect())
     })
     .await
 }
@@ -6040,6 +6011,9 @@ pub async fn elevated_start(app: AppHandle, state: State<'_, Shared>, mut job: J
         }
     }
     let st = state.inner().clone();
+    for d in job.touched_dirs() {
+        guard(&st, &d.to_string_lossy())?;
+    }
     let id = st.next_id.fetch_add(1, Ordering::Relaxed);
     std::thread::Builder::new()
         .name(format!("elevated-{id}"))
@@ -6235,17 +6209,6 @@ pub async fn column_values(state: State<'_, Shared>, dir: String, names: Vec<Str
     blocking_on_pool(st.pools.ui_readers(), "column_values", move |_| {
         let base = PathBuf::from(dir);
         Ok(names.par_iter().map(|n| ColumnRow { name: n.clone(), values: fast_core::columns::values(&base.join(n), &keys) }).collect())
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn clear_history(state: State<'_, Shared>) -> CmdResult<()> {
-    let st = state.inner().clone();
-    blocking(move || {
-        st.history.lock().clear();
-        let _ = std::fs::remove_file(&st.paths.history);
-        Ok(())
     })
     .await
 }
@@ -7422,9 +7385,18 @@ pub async fn disk_smart_admin(state: State<'_, Shared>, device: String) -> CmdRe
         let program = which_program("smartctl").ok_or("Reading drive health needs smartmontools (smartctl). Install it and try again.")?;
         std::fs::create_dir_all(&st.paths.scratch).map_err(err)?;
         let out = st.paths.scratch.join(format!("smart-{}.json", st.next_id.fetch_add(1, Ordering::Relaxed)));
-        // The elevated helper cannot hand output back, so it writes a file only the app reads.
+        // Refuse cmd/sh metacharacters in resolved paths before invoking an elevated shell command.
         #[cfg(windows)]
-        let (exe, argv) = ("cmd.exe".to_string(), vec!["/c".to_string(), format!("\"{}\" {} > \"{}\"", program.display(), args.join(" "), out.display())]);
+        let (exe, argv) = {
+            let p_str = program.to_string_lossy();
+            let o_str = out.to_string_lossy();
+            if p_str.bytes().chain(o_str.bytes()).any(|b| matches!(b, b'"' | b'&' | b'|' | b'^' | b'%' | b'<' | b'>' | b'\r' | b'\n')) {
+                return Err("smartctl or temp path contains unsafe shell characters.".to_string());
+            }
+            let sys_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            let cmd_exe = PathBuf::from(sys_root).join("System32").join("cmd.exe");
+            (cmd_exe.to_string_lossy().into_owned(), vec!["/c".to_string(), format!("\"{p_str}\" {} > \"{o_str}\"", args.join(" "))])
+        };
         #[cfg(not(windows))]
         let (exe, argv) = {
             let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -7445,12 +7417,6 @@ pub async fn disk_smart_admin(state: State<'_, Shared>, device: String) -> CmdRe
         Ok(FullReport { app: app_details(&st), system, cached_at: Some(at) })
     })
     .await
-}
-
-/// Whether the drive-health tool (smartctl) is installed.
-#[tauri::command]
-pub async fn smartctl_installed() -> CmdResult<bool> {
-    blocking(|| Ok(which_program("smartctl").is_some())).await
 }
 
 /// Install smartmontools with what the system has (winget, Homebrew or the distribution's
@@ -7517,8 +7483,13 @@ fn install_smartmontools_now() -> CmdResult<()> {
 
 fn which_program(name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(&exe)).find(|p| p.is_file()))
-        .or_else(|| ["/usr/sbin", "/usr/local/sbin", "/opt/homebrew/bin", r"C:\Program Files\smartmontools\bin"].iter().map(|d| Path::new(d).join(&exe)).find(|p| p.is_file()))
+    // Check trusted OS/admin install directories before user-writable PATH entries.
+    let trusted = ["/usr/sbin", "/usr/local/sbin", "/usr/bin", "/opt/homebrew/bin", r"C:\Program Files\smartmontools\bin"];
+    trusted
+        .iter()
+        .map(|d| Path::new(d).join(&exe))
+        .find(|p| p.is_file())
+        .or_else(|| std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(&exe)).find(|p| p.is_file())))
 }
 
 /// Re-scan for installed external media metadata tools (`ffprobe`, `ffmpeg`, `mediainfo`).
@@ -9125,6 +9096,11 @@ pub async fn network_map(app: AppHandle, state: State<'_, Shared>, remote: Strin
 pub async fn network_disconnect(app: AppHandle, state: State<'_, Shared>, mount: String) -> CmdResult<()> {
     let st = state.inner().clone();
     blocking(move || {
+        let norm = |p: &str| p.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        let known = st.drives.read().iter().any(|d| d.media == fast_core::drives::Media::Network && norm(&d.mount) == norm(&mount));
+        if !known || mount.starts_with('-') {
+            return Err("That is not a connected network drive.".to_string());
+        }
         #[cfg(windows)]
         {
             let letter = mount.trim_end_matches('\\').to_string();
@@ -9453,6 +9429,9 @@ fn split_args(text: &str) -> Vec<String> {
 #[tauri::command]
 pub async fn run_custom_action(state: State<'_, Shared>, id: String, paths: Vec<String>) -> CmdResult<()> {
     let st = state.inner().clone();
+    for p in &paths {
+        guard(&st, p)?;
+    }
     blocking(move || {
         let action = st
             .settings
@@ -9879,6 +9858,7 @@ fn expand_env(text: &str) -> String {
 #[tauri::command]
 pub async fn share_start(state: State<'_, Shared>, path: String, minutes: u64, max_downloads: u32, lan: bool, internet: bool) -> CmdResult<fast_core::share::ShareInfo> {
     let state = state.inner().clone();
+    guard(&state, &path)?;
     blocking(move || state.shares.start(std::path::Path::new(&path), fast_core::share::ShareOptions { minutes, max_downloads, lan, internet })).await
 }
 

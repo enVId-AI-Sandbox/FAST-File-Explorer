@@ -495,12 +495,17 @@ fn iso_ms(s: &str) -> Option<String> {
 }
 
 fn zip_entry(zip: &mut zip::ZipArchive<File>, name: &str) -> Option<String> {
-    let mut f = zip.by_name(name).ok()?;
-    if f.size() > 4 * 1024 * 1024 {
+    const MAX_XML_BYTES: u64 = 4 * 1024 * 1024;
+    let f = zip.by_name(name).ok()?;
+    if f.size() > MAX_XML_BYTES {
         return None;
     }
     let mut s = String::new();
-    f.read_to_string(&mut s).ok()?;
+    // Enforce actual decompressed byte limit in case central-directory size lies (zip bomb defense).
+    let read = f.take(MAX_XML_BYTES + 1).read_to_string(&mut s).ok()?;
+    if read as u64 > MAX_XML_BYTES {
+        return None;
+    }
     Some(s)
 }
 

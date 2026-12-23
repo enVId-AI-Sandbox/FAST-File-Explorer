@@ -10,8 +10,6 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-pub const BACKENDS: &[&str] = &["auto", "directx12", "directx11", "vulkan", "opengl", "metal", "software"];
-
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderingStatus {

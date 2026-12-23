@@ -437,20 +437,40 @@ pub fn serve_until(dir: &Path, finish: Arc<dyn Fn() + Send + Sync>) -> i32 {
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     let mut raw = [0u8; 16];
-    let _ = getrandom::fill(&mut raw);
+    if getrandom::fill(&mut raw).is_err() {
+        return 1;
+    }
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     let info = HostInfo { port, token: token.clone(), pid: std::process::id(), version: VERSION };
     let path = info_path(dir);
-    let tmp = dir.join(format!("terminal-host.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_vec(&info).unwrap_or_default()).is_err() {
+    let mut rand_suffix = [0u8; 8];
+    if getrandom::fill(&mut rand_suffix).is_err() {
         return 1;
     }
+    let suffix: String = rand_suffix.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = dir.join(format!("terminal-host.{suffix}.tmp"));
+    let payload = match serde_json::to_vec(&info) {
+        Ok(b) => b,
+        Err(_) => return 1,
+    };
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let Ok(mut f) = opts.open(&tmp) else {
+        return 1;
+    };
+    use std::io::Write as _;
+    if f.write_all(&payload).is_err() || f.sync_all().is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return 1;
+    }
+    drop(f);
     if std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
         return 1;
     }
 

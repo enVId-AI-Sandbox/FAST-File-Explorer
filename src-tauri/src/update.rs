@@ -166,6 +166,10 @@ mod http {
         let agent = agent();
         let mut url = url.to_string();
         for _ in 0..6 {
+            #[cfg(not(test))]
+            if !url.starts_with("https://") {
+                return Err("Refusing non-HTTPS update URL.".into());
+            }
             let resp = call_with_retry(agent, &url, token, accept, range)?;
             let code = resp.status().as_u16();
             if (300..400).contains(&code) {

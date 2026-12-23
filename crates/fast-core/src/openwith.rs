@@ -2214,6 +2214,12 @@ fn pct_encode_uri_path(path: &str) -> String {
     out
 }
 
+fn is_safe_ssh_authority_part(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'[' | b']' | b':'))
+}
+
 /// Build a `vscode-remote://ssh-remote+...` file URI for VS Code Remote-SSH.
 pub fn vscode_ssh_file_uri(user: &str, host: &str, port: u16, remote_path: &str) -> String {
     let mut auth = String::new();
@@ -2287,13 +2293,21 @@ fn find_vscode_program() -> Option<String> {
 
 /// Open a remote SSH file directly in Visual Studio Code using VS Code Remote-SSH (`--file-uri`).
 pub fn open_vscode_ssh(user: &str, host: &str, port: u16, remote_path: &str) -> Result<()> {
+    if (!user.is_empty() && !is_safe_ssh_authority_part(user)) || !is_safe_ssh_authority_part(host) {
+        return Err(CoreError::Invalid("SSH host or user contains unsafe characters for VS Code Remote-SSH.".into()));
+    }
     let exe = find_vscode_program().ok_or(CoreError::Unsupported("vscode-not-found"))?;
     let uri = vscode_ssh_file_uri(user, host, port, remote_path);
     #[cfg(windows)]
     if exe.to_ascii_lowercase().ends_with(".cmd") {
-        let mut cmd = std::process::Command::new("cmd");
+        // Never allow `%`, quotes, or cmd.exe metacharacters when falling back to a `.cmd` shim.
+        let safe_uri = uri.replace('%', "%%");
+        if safe_uri.bytes().any(|b| matches!(b, b'"' | b'\r' | b'\n' | b'&' | b'|' | b'^' | b'<' | b'>' | b'!' | b'(' | b')')) {
+            return Err(CoreError::Invalid("SSH path contains characters unsafe for code.cmd; install VS Code directly to open it.".into()));
+        }
+        let mut cmd = std::process::Command::new("cmd.exe");
         crate::proc::quiet(&mut cmd);
-        cmd.args(["/C", &exe, "--file-uri", &uri])
+        cmd.args(["/C", &exe, "--file-uri", &safe_uri])
             .spawn()
             .map_err(|e| CoreError::io(Path::new(&exe), e))?;
         return Ok(());

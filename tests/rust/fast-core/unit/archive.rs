@@ -257,3 +257,11 @@ fn symlinks_are_left_out_and_permissions_survive() {
     assert!(!out.join("p/link").exists());
     assert_eq!(fs::metadata(out.join("p/run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
 }
+
+#[test]
+fn safe_relative_rejects_ntfs_ads_and_drive_colons() {
+    assert!(safe_relative("foo.txt:evilstream").is_none());
+    assert!(safe_relative("dir/sub:ads/a.txt").is_none());
+    assert!(safe_relative("C:relative.txt").is_none());
+    assert!(safe_relative("dir/clean-file.txt").is_some());
+}

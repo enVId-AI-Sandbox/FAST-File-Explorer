@@ -52,7 +52,10 @@ pub async fn crash_logs(state: State<'_, Shared>) -> CmdResult<Vec<LogInfo>> {
 }
 
 fn safe_name(name: &str) -> bool {
-    name.starts_with("crash-") && name.ends_with(".txt") && !name.contains(['/', '\\'])
+    name.starts_with("crash-")
+        && name.ends_with(".txt")
+        && !name.contains(['/', '\\', ':', '\0'])
+        && !name.chars().any(char::is_control)
 }
 
 #[tauri::command]

@@ -43,7 +43,8 @@ pub fn parse(url: &str) -> Result<Proxy, String> {
     let kind = match scheme.to_ascii_lowercase().as_str() {
         "socks5" | "socks5h" | "socks" => Kind::Socks5,
         "socks4" | "socks4a" => Kind::Socks4,
-        "http" | "https" => Kind::Http,
+        "http" => Kind::Http,
+        "https" => return Err("HTTPS proxies are not supported yet (refusing to send proxy credentials in cleartext). Use socks5:// or http:// on a trusted network.".into()),
         other => return Err(format!("\"{other}\" is not a proxy type I know (use socks5, socks4 or http).")),
     };
     let rest = rest.trim_end_matches('/');
@@ -58,6 +59,11 @@ pub fn parse(url: &str) -> Result<Proxy, String> {
         },
         None => (None, None),
     };
+    if user.as_deref().is_some_and(|u| u.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0))
+        || password.as_deref().is_some_and(|p| p.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0))
+    {
+        return Err("The proxy credentials contain invalid control characters.".into());
+    }
     let default_port = if kind == Kind::Http { 8080 } else { 1080 };
     let (host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) && !p.is_empty() => (h.to_string(), p.parse::<u16>().map_err(|_| "The proxy port is not a number up to 65535.".to_string())?),
@@ -65,6 +71,9 @@ pub fn parse(url: &str) -> Result<Proxy, String> {
     };
     if host.is_empty() {
         return Err("The proxy address has no host.".into());
+    }
+    if host.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("The proxy host contains invalid characters.".into());
     }
     Ok(Proxy { kind, host, port, user, password })
 }

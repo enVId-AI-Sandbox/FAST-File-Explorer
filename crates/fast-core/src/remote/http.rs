@@ -215,6 +215,10 @@ impl Client {
     }
 
     fn write_head(&self, conn: &mut Conn, method: &str, path: &str, headers: &[(&str, &str)], length: Option<u64>, close: bool) -> std::io::Result<()> {
+        let has_ctl = |s: &str| s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0);
+        if has_ctl(method) || has_ctl(&self.host) || headers.iter().any(|(k, v)| has_ctl(k) || has_ctl(v)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid control character in HTTP header"));
+        }
         let host = if self.port == if self.tls { 443 } else { 80 } { self.host.clone() } else { format!("{}:{}", self.host, self.port) };
         let mut head = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: FAST-File-Explorer\r\nAccept: */*\r\n", super::webdav::encode_path(path));
         if let Some(a) = &self.auth {

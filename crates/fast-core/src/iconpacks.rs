@@ -50,11 +50,38 @@ fn file(dir: &Path, id: &str) -> PathBuf {
 }
 
 /// Parts of an icon that this app does not draw (it only takes plain shapes in the text color).
-const REFUSED: &[&str] = &["<defs", "<mask", "<use", "<style", "<clipPath", "<image", "<text", "<filter", "Gradient", "<pattern", "<symbol", "<marker", "<foreignObject", "<script", "<animate", "<set", "url(", "&", "javascript:", "href", "style="];
+const REFUSED: &[&str] = &["<defs", "<mask", "<use", "<style", "<clippath", "<image", "<text", "<filter", "gradient", "<pattern", "<symbol", "<marker", "<foreignobject", "<script", "<animate", "<set", "url(", "&", "javascript:", "vbscript:", "href", "style="];
 
-/// An icon body is usable when it holds none of the refused parts.
+/// An icon body is usable when it holds none of the refused parts or inline event handlers (case-insensitive).
 pub fn body_ok(body: &str) -> bool {
-    !body.is_empty() && body.len() <= 6000 && !REFUSED.iter().any(|r| body.contains(r))
+    if body.is_empty() || body.len() > 6000 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    if REFUSED.iter().any(|r| lower.contains(r)) {
+        return false;
+    }
+    // Block inline event handlers such as onload=, onerror=, onclick=.
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if bytes[i] == b'o' && bytes[i + 1] == b'n' && bytes[i + 2].is_ascii_alphabetic() {
+            let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'/' || bytes[i - 1] == b'"' || bytes[i - 1] == b'\'';
+            if !prev_ok {
+                continue;
+            }
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Reduce what the CDN sent (`icons.json` of an Iconify set) to what is kept: the default size and, per icon, its

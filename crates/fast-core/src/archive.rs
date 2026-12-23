@@ -225,7 +225,7 @@ pub fn safe_relative(name: &str) -> Option<PathBuf> {
         match part {
             "" | "." => {}
             ".." => return None,
-            p if p.contains(':') && p.len() >= 2 && p.as_bytes()[1] == b':' => return None,
+            p if p.contains(':') => return None,
             p => out.push(p),
         }
     }

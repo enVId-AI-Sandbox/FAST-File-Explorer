@@ -180,7 +180,9 @@ fn unpacks_a_build_and_refuses_escaping_names() {
 
 #[test]
 fn digests() {
-    assert!(digest_matches(None, "ff"));
+    assert!(!digest_matches(None, "ff"));
+    assert!(!digest_matches(Some(""), "ff"));
+    assert!(!digest_matches(Some("sha256:"), "ff"));
     assert!(digest_matches(Some("sha256:FF"), "ff"));
     assert!(!digest_matches(Some("sha256:aa"), "ff"));
 }
@@ -220,4 +222,16 @@ fn windows_update_script_clears_inherited_webview2_args_before_launch() {
     let clear_pos = script.find("set \"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=\"").unwrap();
     let start_pos = script.find("start \"\" \"C:\\app\\fast.exe\"").unwrap();
     assert!(clear_pos < start_pos);
+}
+
+#[test]
+fn windows_script_doubles_percent_and_strips_quotes_and_newlines() {
+    let s = windows_script(
+        Path::new("C:\\tmp\\%PATH%\"evil\r\n.exe"),
+        InstallerKind::Nsis,
+        Path::new("C:\\app\\fast.exe"),
+        Path::new("C:\\tmp\\result.txt"),
+    );
+    assert!(s.contains("%%PATH%%evil.exe"), "{s}");
+    assert!(!s.contains("\"%PATH%\""), "{s}");
 }

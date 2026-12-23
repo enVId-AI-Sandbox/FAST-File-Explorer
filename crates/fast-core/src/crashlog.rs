@@ -321,19 +321,46 @@ pub fn redact(text: &str) -> String {
     if user.len() > 2 && !matches!(user.to_lowercase().as_str(), "root" | "user" | "admin" | "users" | "home") {
         out = out.replace(&user, "<user>");
     }
-    // anything shaped like a@b.c
-    let mut res = String::with_capacity(out.len());
-    for (i, word) in out.split(' ').enumerate() {
-        if i > 0 {
-            res.push(' ');
+    // Scrub embedded URL credentials (scheme://user:pass@host -> scheme://<credentials>@host).
+    while let Some(scheme_end) = out.find("://") {
+        let after = &out[scheme_end + 3..];
+        let auth_end = after.find(['/', '?', '#', ' ', '\t', '\r', '\n', '"', '\'']).unwrap_or(after.len());
+        if let Some(at) = after[..auth_end].rfind('@') {
+            let cred_slice = &after[..at];
+            if cred_slice != "<credentials>" {
+                let start = scheme_end + 3;
+                out.replace_range(start..start + at, "<credentials>");
+                continue;
+            }
         }
-        let at = word.find('@');
-        if at.is_some_and(|a| a > 0 && word[a..].contains('.')) {
-            res.push_str("<email>");
+        break;
+    }
+    // Scrub tokens shaped like a@b.c across whitespace, tabs, newlines, quotes, and punctuation delimiters.
+    let mut res = String::with_capacity(out.len());
+    let mut token = String::new();
+    let flush = |tok: &mut String, dst: &mut String| {
+        if tok.is_empty() {
+            return;
+        }
+        if let Some(at) = tok.find('@') {
+            if at > 0 && tok[at + 1..].contains('.') && !tok.starts_with("<credentials>@") {
+                dst.push_str("<email>");
+                tok.clear();
+                return;
+            }
+        }
+        dst.push_str(tok);
+        tok.clear();
+    };
+    for ch in out.chars() {
+        if matches!(ch, ' ' | '\t' | '\r' | '\n' | '"' | '\'' | '<' | '>' | ',' | ';' | '(' | ')') {
+            flush(&mut token, &mut res);
+            res.push(ch);
         } else {
-            res.push_str(word);
+            token.push(ch);
         }
     }
+    flush(&mut token, &mut res);
     res
 }
 

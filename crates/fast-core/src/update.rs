@@ -374,20 +374,30 @@ pub fn version_newer(a: &str, b: &str) -> bool {
     }
 }
 
+#[cfg(any(windows, test))]
+fn escape_batch_path(p: &Path) -> String {
+    // Double `%` so cmd.exe never expands environment variables inside quoted paths, and strip CR/LF.
+    p.display()
+        .to_string()
+        .replace(['\r', '\n', '"'], "")
+        .replace('%', "%%")
+}
+
 /// The text of the script that finishes an update after the app has closed: install, then start the
-/// app again. Windows: a batch file that runs the setup program silently. Returns (file name, text).
+/// app again. Windows: a batch file that runs the setup program silently.
 #[cfg(any(windows, test))]
 pub fn windows_script(installer: &Path, kind: InstallerKind, app_exe: &Path, result_file: &Path) -> String {
+    let inst = escape_batch_path(installer);
+    let app = escape_batch_path(app_exe);
+    let result = escape_batch_path(result_file);
     let install = match kind {
-        InstallerKind::Msi => format!("msiexec /i \"{}\" /passive /norestart", installer.display()),
-        _ => format!("\"{}\" /S", installer.display()),
+        InstallerKind::Msi => format!("msiexec /i \"{inst}\" /passive /norestart"),
+        _ => format!("\"{inst}\" /S"),
     };
     // The installer's exit code is written down (the redirection comes first: "echo 1> file" would redirect handle 1),
     // so that the app can say what happened if it comes back as the same build. The wait lets the old app finish closing.
     format!(
-        "@echo off\r\nrem Finishes an update of FAST File Explorer.\r\nset \"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=\"\r\nping -n 7 127.0.0.1 >nul\r\n{install}\r\n>\"{result}\" echo %errorlevel%\r\nstart \"\" \"{app}\"\r\ndel \"%~f0\"\r\n",
-        app = app_exe.display(),
-        result = result_file.display()
+        "@echo off\r\nrem Finishes an update of FAST File Explorer.\r\nset \"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=\"\r\nping -n 7 127.0.0.1 >nul\r\n{install}\r\n>\"{result}\" echo %errorlevel%\r\nstart \"\" \"{app}\"\r\ndel \"%~f0\"\r\n"
     )
 }
 
@@ -427,7 +437,7 @@ fail() {{
   /usr/bin/open {dmg_q}
   exit 1
 }}
-hdiutil attach -nobrowse -noverify -noautoopen -readonly -mountpoint "$MNT" {dmg_q} >/dev/null 2>&1 || fail 2
+hdiutil attach -nobrowse -noautoopen -readonly -mountpoint "$MNT" {dmg_q} >/dev/null 2>&1 || fail 2
 NEW=$(ls -d "$MNT"/*.app 2>/dev/null | head -n 1)
 [ -n "$NEW" ] || fail 3
 rm -rf {new_q}
@@ -473,11 +483,14 @@ pub fn unzip(zip_file: &Path, into: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// "sha256:ab12..." against a computed hash, ignoring case. A missing digest passes: there is nothing to check.
+/// "sha256:ab12..." against a computed hash, ignoring case. Fails closed when no digest is provided.
 pub fn digest_matches(digest: Option<&str>, actual_hex: &str) -> bool {
     match digest {
-        None => true,
-        Some(d) => d.strip_prefix("sha256:").unwrap_or(d).eq_ignore_ascii_case(actual_hex),
+        None => false,
+        Some(d) => {
+            let trimmed = d.strip_prefix("sha256:").unwrap_or(d).trim();
+            !trimmed.is_empty() && trimmed.eq_ignore_ascii_case(actual_hex)
+        }
     }
 }
 

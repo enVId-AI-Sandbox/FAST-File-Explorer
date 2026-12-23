@@ -18,8 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const IMAGES: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp"];
-/// Kept for callers that only care about pictures.
-pub const SUPPORTED: &[&str] = IMAGES;
 pub const DOCUMENTS: &[&str] = &["pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "rtf", "epub", "svg"];
 pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "avi", "webm", "wmv", "flv", "mpg", "mpeg", "3gp", "m2ts", "3g2", "ogv", "vob", "asf", "divx", "f4v", "m2t", "m2v", "rm", "rmvb", "mxf", "ogm", "tod"];
 /// Extensions that are a video only when the file's first bytes say so (`.ts` is also TypeScript, `.mod` a music

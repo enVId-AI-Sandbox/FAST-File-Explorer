@@ -62,3 +62,13 @@ fn listing_names() {
     let v = serde_json::json!({"uncategorized":["ok","bad name","x,y"]});
     assert_eq!(names_in_listing(&v), vec!["ok"]);
 }
+
+#[test]
+fn body_ok_blocks_case_variants_and_inline_event_handlers() {
+    assert!(!body_ok("<SCRIPT>alert(1)</SCRIPT>"));
+    assert!(!body_ok("<FOREIGNOBJECT><div/></FOREIGNOBJECT>"));
+    assert!(!body_ok("<path d='M0 0' onload='alert(1)'/>"));
+    assert!(!body_ok("<path d='M0 0' ONERROR=alert(1)/>"));
+    assert!(!body_ok("<a HREF='JavaScript:alert(1)'><path/></a>"));
+    assert!(body_ok("<path d='M1 2L3 4' stroke='currentColor'/>"));
+}

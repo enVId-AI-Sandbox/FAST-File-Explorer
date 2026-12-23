@@ -613,7 +613,7 @@ pub fn numbered_name(name: &str, n: u32) -> String {
 }
 
 pub fn safe_name(name: &str) -> PathBuf {
-    let cleaned: String = name.chars().map(|c| if matches!(c, '/' | '\\' | '\0') { '_' } else { c }).collect();
+    let cleaned: String = name.chars().map(|c| if matches!(c, '/' | '\\' | '\0' | ':') { '_' } else { c }).collect();
     let cleaned = match cleaned.as_str() {
         "" | "." | ".." => "_".to_string(),
         _ => cleaned,

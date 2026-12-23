@@ -33,7 +33,7 @@ struct Smb {
 
 /// Split `/ShareName/sub/path` into `("ShareName", "sub\\path")`, or `("", "")` for `/`.
 pub(crate) fn split_smb_path(path: &str) -> (String, String) {
-    let clean = super::normalize(path);
+    let clean = super::normalize(&path.replace('\\', "/"));
     let trimmed = clean.trim_start_matches('/');
     if trimmed.is_empty() {
         return (String::new(), String::new());
@@ -53,7 +53,7 @@ pub(super) fn connect(server: &Server) -> Result<Box<dyn Session>> {
     let client = Client::new(ClientConfig {
         connection: ConnectionConfig {
             timeout: Some(TIMEOUT),
-            allow_unsigned_guest_access: true,
+            allow_unsigned_guest_access: false,
             ..Default::default()
         },
         ..Default::default()

@@ -48,12 +48,6 @@ static CLIENT_HINT: parking_lot::Mutex<ClientHint> = parking_lot::Mutex::new(Cli
 static LAST_STATE: parking_lot::Mutex<Option<(Instant, ConnectionState)>> = parking_lot::Mutex::new(None);
 static HINT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Allow the WebView host (e.g. Android Chromium NetworkInformation) to pass a transport hint when
-/// OS socket inspection is unavailable or sandboxed.
-pub fn set_client_hint(kind: Option<ConnectionKind>) {
-    set_client_hints(kind, false, false);
-}
-
 /// Synchronize both transport kind and metered/hotspot hints from the WebView host.
 pub fn set_client_hints(kind: Option<ConnectionKind>, metered: bool, hotspot: bool) {
     HINT_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -62,10 +56,6 @@ pub fn set_client_hints(kind: Option<ConnectionKind>, metered: bool, hotspot: bo
 }
 
 impl ConnectionState {
-    pub fn from_kind(kind: ConnectionKind) -> Self {
-        Self::from_parts(kind, false, false)
-    }
-
     pub fn from_parts(kind: ConnectionKind, metered: bool, hotspot: bool) -> Self {
         let link = match kind {
             ConnectionKind::Wired => Link::Wired,

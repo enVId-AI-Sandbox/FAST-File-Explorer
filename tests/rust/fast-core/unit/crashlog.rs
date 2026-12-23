@@ -109,3 +109,13 @@ fn set_visible_false_suppresses_frozen_detection_while_hidden_in_tray() {
     assert!(VISIBLE.load(Ordering::Relaxed));
     assert!(!is_frozen(LAST_BEAT.load(Ordering::Relaxed) + 100, LAST_BEAT.load(Ordering::Relaxed), true, true, 5_000));
 }
+
+#[test]
+fn redact_scrubs_url_credentials_and_delimited_emails() {
+    let out = redact("failed connecting to sftp://alice:s3cr3t@host.example/path and (bob@company.org)\ncontact\tcarol@test.io");
+    assert!(!out.contains("s3cr3t"), "{out}");
+    assert!(!out.contains("alice:s3cr3t"), "{out}");
+    assert!(out.contains("<credentials>@host.example"), "{out}");
+    assert!(!out.contains("bob@company.org"), "{out}");
+    assert!(!out.contains("carol@test.io"), "{out}");
+}

@@ -95,6 +95,9 @@ impl Session for Ftp {
 
     /// The folder's lines are read as the data connection delivers them, so a big folder starts to fill at once.
     fn list_streaming(&mut self, path: &str, cancel: &AtomicBool, sink: &mut dyn FnMut(&[Entry], crate::entry::ListProgress)) -> Result<Vec<Entry>> {
+        if path.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(fail("Invalid control character in FTP path."));
+        }
         use suppaftp::Status;
         let wanted = [Status::AboutToSend, Status::AlreadyOpen];
         let (data, machine) = match self.stream.custom_data_command(format!("MLSD {path}"), &wanted) {

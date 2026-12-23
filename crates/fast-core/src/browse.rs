@@ -846,7 +846,16 @@ fn external_extract(archive: &Path, inners: &[String], into: &Path, cancel: &Ato
             let (src, dest_name) = if root.is_empty() {
                 (scratch.clone(), String::new())
             } else {
-                (scratch.join(&root), root.rsplit('/').next().unwrap_or("").to_string())
+                let Some(safe_root) = crate::archive::safe_relative(&root) else {
+                    out.refused += 1;
+                    continue;
+                };
+                let dest = safe_root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if dest.is_empty() {
+                    out.refused += 1;
+                    continue;
+                }
+                (scratch.join(&safe_root), dest)
             };
             if root.is_empty() {
                 for e in fs::read_dir(&src).map_err(|e| CoreError::io(&src, e))?.flatten() {

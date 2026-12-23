@@ -132,3 +132,13 @@ fn corrupt_lock_file_never_panics_and_many_locks_resolve_within_budget() {
     assert!(l.blocking("/vault/area_005/sub/secret.txt", None).is_none());
     assert!(l.blocking("/vault/area_006/sub/secret.txt", None).is_some());
 }
+
+#[test]
+fn lock_path_normalization_blocks_traversal_extended_prefix_and_archive_wraps() {
+    assert!(covers(r"C:\Secret", r"C:\Public\..\Secret\file.txt"));
+    assert!(covers(r"C:\Secret", r"\\?\C:\Secret\file.txt"));
+    assert!(covers(r"C:\Secret", r"archive://C:\Secret\vault.zip!/inner/key.pem"));
+    assert!(covers(r"\\server\share\private", r"\\?\UNC\server\share\public\..\private\doc.pdf"));
+    assert!(!covers(r"C:\Secret", r"C:\Secret2\file.txt"));
+    assert!(covers("/home/me/secret", "/home/me//other/../secret/./file"));
+}

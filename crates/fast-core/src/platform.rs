@@ -410,17 +410,25 @@ pub fn open_terminal(path: &Path, mode: TerminalMode, o: &TerminalOptions) -> Re
     let ps_quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
     if mode == TerminalMode::Admin {
         // Start-Process -Verb RunAs raises the standard UAC prompt.
-        let (exe, args) = match shell {
-            "powershell" | "pwsh" => (
-                if shell == "pwsh" { "pwsh.exe" } else { "powershell.exe" },
-                format!("'-NoExit','-Command',{}", ps_quote(&format!("Set-Location -LiteralPath {}", ps_quote(&dir_s)))),
-            ),
-            "wt" => ("wt.exe", format!("'-d',{}", ps_quote(&dir_s))),
-            _ => ("cmd.exe", format!("'/K',{}", ps_quote(&format!("cd /d \"{dir_s}\"")))),
+        // Pass the directory via -WorkingDirectory (never interpolate it into cmd.exe /K strings or wt.exe `;` subcommands).
+        let ps_dir = ps_quote(&dir_s);
+        let ps_cmd = match shell {
+            "powershell" | "pwsh" => {
+                let exe = if shell == "pwsh" { "pwsh.exe" } else { "powershell.exe" };
+                format!("Start-Process {exe} -Verb RunAs -WorkingDirectory {ps_dir}")
+            }
+            "wt" if !dir_s.contains(';') => {
+                format!("Start-Process wt.exe -Verb RunAs -ArgumentList '-d',{ps_dir}")
+            }
+            "wt" => {
+                format!("Start-Process powershell.exe -Verb RunAs -WorkingDirectory {ps_dir}")
+            }
+            _ => {
+                format!("Start-Process cmd.exe -Verb RunAs -WorkingDirectory {ps_dir}")
+            }
         };
         let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command"])
-            .arg(format!("Start-Process {exe} -Verb RunAs -ArgumentList {args}"));
+        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command"]).arg(ps_cmd);
         crate::proc::quiet(&mut cmd);
         return spawn(cmd, "an elevated terminal");
     }
@@ -527,6 +535,42 @@ pub enum Elevation {
     Declined,
 }
 
+/// Quotes one argument using Windows `CommandLineToArgvW` escaping rules so
+/// embedded quotes, empty strings, and trailing backslashes cannot break parsing.
+#[cfg(any(windows, test))]
+pub(crate) fn quote_win_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\x0b', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..backslashes * 2 + 1 {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..backslashes * 2 {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 /// Run a program with administrator rights through the OS prompt and wait for
 /// it. Used for single operations that need it, never to elevate the app.
 #[cfg(windows)]
@@ -538,10 +582,9 @@ pub fn run_elevated(program: &Path, args: &[String]) -> Result<Elevation> {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
-    let quote = |a: &str| if a.contains([' ', '\t']) { format!("\"{a}\"") } else { a.to_string() };
     let verb = wide("runas".as_ref());
     let file = wide(program.as_os_str());
-    let params = wide(args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ").as_ref());
+    let params = wide(args.iter().map(|a| quote_win_arg(a)).collect::<Vec<_>>().join(" ").as_ref());
 
     // SAFETY: every pointer refers to a NUL-terminated buffer that outlives
     // the call, and `info` is zero-initialized as the API requires.

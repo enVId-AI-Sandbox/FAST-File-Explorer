@@ -327,8 +327,9 @@ where
 
                 let (mut read_half, write_half) = channel.split();
                 let mut exit_code: Option<i32> = None;
-                // Wait briefly for the remote prompt before routing to `target_dir`.
-                let mut pending_cd = (!target_dir.is_empty()).then(|| format!(" cd {}\r", shell_quote(&target_dir)));
+                // Wait briefly for the remote prompt before routing to `target_dir`. Reject control bytes so TTY cannot execute injected commands.
+                let safe_dir = (!target_dir.is_empty() && !target_dir.bytes().any(|b| b < 0x20 || b == 0x7f)).then_some(target_dir);
+                let mut pending_cd = safe_dir.map(|d| format!(" cd {}\r", shell_quote(&d)));
                 let cd_deadline = tokio::time::sleep(std::time::Duration::from_millis(250));
                 tokio::pin!(cd_deadline);
 

@@ -602,25 +602,30 @@ fn external_rewrite(archive: &Path, plan: &Plan, cancel: &AtomicBool, report: Re
     let result = (|| -> Result<u64> {
         // 1. Everything out, as it is now.
         browse::extract_items(archive, &[String::new()], &stage, cancel, &mut |d, t, c| report(d, t.max(1), c))?;
-        // 2. The change, on disk.
+        // 2. The change, on disk. Every relative archive path is strictly validated before joining onto `stage`.
         for d in &plan.drops {
-            let p = stage.join(d);
+            let rel = crate::archive::safe_relative(d).ok_or_else(|| invalid(archive, "contains an unsafe path."))?;
+            let p = stage.join(rel);
             let _ = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
         }
         for (from, to) in &plan.renames {
-            let dest = stage.join(to);
+            let from_rel = crate::archive::safe_relative(from).ok_or_else(|| invalid(archive, "contains an unsafe path."))?;
+            let to_rel = crate::archive::safe_relative(to).ok_or_else(|| invalid(archive, "contains an unsafe path."))?;
+            let dest = stage.join(to_rel);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
             }
-            fs::rename(stage.join(from), &dest).map_err(|e| CoreError::io(&dest, e))?;
+            fs::rename(stage.join(from_rel), &dest).map_err(|e| CoreError::io(&dest, e))?;
         }
         let mut files = 0u64;
         for (src, name) in &plan.add {
-            files += copy_tree(src, &stage.join(name), cancel)?;
+            let rel = crate::archive::safe_relative(name).ok_or_else(|| invalid(archive, "contains an unsafe path."))?;
+            files += copy_tree(src, &stage.join(rel), cancel)?;
             report(files, files, name);
         }
         for d in &plan.dirs {
-            fs::create_dir_all(stage.join(d)).map_err(|e| CoreError::io(&stage, e))?;
+            let rel = crate::archive::safe_relative(d).ok_or_else(|| invalid(archive, "contains an unsafe path."))?;
+            fs::create_dir_all(stage.join(rel)).map_err(|e| CoreError::io(&stage, e))?;
         }
         // 3. Packed again into a new file, which replaces the old one only when complete.
         let os = |s: &str| std::ffi::OsString::from(s);

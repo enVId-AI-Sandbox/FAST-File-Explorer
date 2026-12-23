@@ -224,11 +224,6 @@ pub fn skip_list(off: &[String]) -> Vec<PathBuf> {
     all.into_iter().filter(|(cat, _)| off.iter().any(|o| o == cat) || !(full || granted(cat))).map(|(_, p)| p).collect()
 }
 
-/// Mounted volumes background work must stay out of (everything under /Volumes except the system disk's link).
-pub fn blocked_volumes(off: &[String]) -> bool {
-    applies() && !(full_access() && !off.iter().any(|o| o == "volumes"))
-}
-
 /// The panes of System Settings the app can open.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pane {
@@ -403,10 +398,6 @@ pub fn running_location_problem() -> Option<&'static str> {
 /// each time) is switched on and still does nothing; removing it is the fix.
 /// When `interactive` is true and unprivileged `tccutil` fails (or cannot remove a system-wide FDA row), prompts for
 /// administrator permission via AppleScript so the stale `/Library/Application Support/com.apple.TCC` entry is cleared.
-pub fn reset_grant(app_id: &str) -> crate::Result<()> {
-    reset_grant_with(app_id, false)
-}
-
 pub fn reset_grant_with(app_id: &str, interactive: bool) -> crate::Result<()> {
     if !applies() {
         return Err(crate::CoreError::Invalid("this system has no such settings".into()));

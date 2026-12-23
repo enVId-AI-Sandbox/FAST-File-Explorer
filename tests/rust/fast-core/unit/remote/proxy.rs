@@ -116,3 +116,10 @@ fn http_connect_refusal() {
     let p = Proxy { kind: Kind::Http, host: "127.0.0.1".into(), port, user: None, password: None };
     assert!(connect_via(&p, "x.example", 21, Duration::from_secs(5)).unwrap_err().to_string().contains("403"));
 }
+
+#[test]
+fn rejects_https_proxies_and_crlf_injection() {
+    assert!(parse("https://user:pass@proxy.example:8443").is_err());
+    assert!(parse("http://bad\r\nhost:8080").is_err());
+    assert!(parse("http://user\r\n:pass@proxy.example:8080").is_err());
+}

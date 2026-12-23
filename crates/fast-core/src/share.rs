@@ -312,6 +312,17 @@ fn pct(name: &str) -> String {
     o
 }
 
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 fn ended(job: &Job) -> bool {
     job.inner.stop.load(Ordering::SeqCst) || now() >= job.info.expires_at
 }
@@ -344,11 +355,17 @@ fn handle(mut s: TcpStream, job: &Job) -> std::io::Result<()> {
         return respond(&mut s, 405, "Method Not Allowed", "Not allowed.");
     }
     let target = target.split('?').next().unwrap_or("");
-    let base = format!("/{}/", job.info.id);
-    // Every wrong address gets the same answer, so nothing is revealed about what exists.
-    let Some(rest) = target.strip_prefix(&base).or_else(|| (target == base.trim_end_matches('/')).then_some("")) else {
-        return respond(&mut s, 404, "Not Found", "Nothing here.");
+    let id = job.info.id.as_str();
+    let base = format!("/{id}/");
+    // Constant-time comparison on the share token so wrong addresses cannot leak prefix bytes via timing.
+    let stripped = target.strip_prefix('/').unwrap_or("");
+    let (cand_token, rest) = match stripped.split_once('/') {
+        Some((tok, r)) => (tok, r),
+        None => (stripped, ""),
     };
+    if !ct_eq(cand_token.as_bytes(), id.as_bytes()) {
+        return respond(&mut s, 404, "Not Found", "Nothing here.");
+    }
     if ended(job) {
         return respond(&mut s, 410, "Gone", "This link has ended.");
     }

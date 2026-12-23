@@ -55,11 +55,49 @@ pub fn verify(secret: &str, phc: &str) -> bool {
 }
 
 fn normal(path: &str) -> String {
-    let t = path.replace('\\', "/");
-    let t = t.trim_end_matches('/');
-    let t = if t.is_empty() { "/" } else { t };
-    // Windows paths are not case sensitive.
-    if t.len() > 1 && t.as_bytes()[1] == b':' || t.starts_with("//") { t.to_lowercase() } else { t.to_string() }
+    let raw = path.trim();
+    // Unwrap archive://.../!inner so locking an archive also locks browsing inside it.
+    let raw = if let Some(rest) = raw.strip_prefix("archive://") {
+        rest.split_once("!/").map(|(a, _)| a).unwrap_or(rest)
+    } else {
+        raw
+    };
+    let mut t = raw.replace('\\', "/");
+    // Strip Windows extended-length prefixes (\\?\UNC\server\share and \\?\C:\...).
+    if let Some(rest) = t.strip_prefix("//?/UNC/").or_else(|| t.strip_prefix("//?/unc/")) {
+        t = format!("//{rest}");
+    } else if let Some(rest) = t.strip_prefix("//?/") {
+        t = rest.to_string();
+    }
+    let is_unc = t.starts_with("//");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in t.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.len() > 1 || (parts.len() == 1 && !(parts[0].len() == 2 && parts[0].as_bytes()[1] == b':')) {
+                    parts.pop();
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    let out = if is_unc {
+        format!("//{}", parts.join("/"))
+    } else if t.starts_with('/') {
+        format!("/{}", parts.join("/"))
+    } else if parts.is_empty() {
+        "/".to_string()
+    } else {
+        parts.join("/")
+    };
+    let out = if out.is_empty() { "/".to_string() } else { out };
+    // Windows, UNC, and macOS (case-insensitive APFS default) paths are folded to lowercase.
+    if (out.len() > 1 && out.as_bytes()[1] == b':') || out.starts_with("//") || cfg!(target_os = "macos") {
+        out.to_lowercase()
+    } else {
+        out
+    }
 }
 
 /// Is `path` the locked path itself or inside it?

@@ -167,3 +167,10 @@ fn listing_does_not_fail_here() {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     signature(&mut h);
 }
+
+#[test]
+fn percent_decode_handles_stray_percent_before_multibyte_utf8() {
+    assert_eq!(percent_decode("100%aé"), "100%aé");
+    assert_eq!(percent_decode("hello%20world"), "hello world");
+    assert_eq!(percent_decode("%"), "%");
+}

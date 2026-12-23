@@ -1028,12 +1028,20 @@ fn store_credentials(path: &Path, list: &[SavedCredential]) -> CmdResult<()> {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = serde_json::to_string_pretty(list).map_err(err)?;
-    std::fs::write(path, body).map_err(err)?;
+    let tmp = path.with_extension("json.tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut f = opts.open(&tmp).map_err(err)?;
+    use std::io::Write as _;
+    f.write_all(body.as_bytes()).map_err(err)?;
+    f.sync_all().map_err(err)?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(err)?;
     Ok(())
 }
 
@@ -1419,6 +1427,14 @@ pub async fn remote_copy_start(app: AppHandle, state: State<'_, Shared>, sources
     let src_remote = remote::is_remote(&sources[0]);
     if sources.iter().any(|s| remote::is_remote(s) != src_remote) {
         return Err("Items from this computer and from a server cannot be copied together.".into());
+    }
+    if !src_remote {
+        for s in &sources {
+            crate::commands::guard(&st, s)?;
+        }
+    }
+    if !open && !remote::is_remote(&dest) {
+        crate::commands::guard(&st, &dest)?;
     }
     let dest_remote = remote::is_remote(&dest);
     let action: &'static str = if open { "open" } else if dest_remote { "upload" } else { "download" };
@@ -1808,9 +1824,15 @@ pub async fn archive_copy_start(app: AppHandle, state: State<'_, Shared>, source
     if sources.is_empty() {
         return Err("Nothing to copy.".into());
     }
+    if !open {
+        crate::commands::guard(&st, &dest)?;
+    }
     let locs: Vec<fast_core::browse::Loc> = sources.iter().map(|s| archive_loc(&st, s)).collect::<CmdResult<_>>()?;
     let first = locs[0].name();
     let first_target = locs[0].inner.rsplit('/').next().unwrap_or("").to_string();
+    if first_target.is_empty() || first_target == "." || first_target == ".." {
+        return Err("Invalid archive entry name.".into());
+    }
     let action: &'static str = if open { "open" } else { "unpack" };
     let n = locs.len() as u64;
     let policy: fast_core::transfer::Conflict = serde_json::from_value(serde_json::Value::String(st.settings.read().transfer.conflict.clone())).unwrap_or(fast_core::transfer::Conflict::Ask);

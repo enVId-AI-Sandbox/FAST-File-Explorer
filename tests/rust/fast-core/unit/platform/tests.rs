@@ -98,3 +98,12 @@ fn normalizes_properties_page_names() {
     assert_eq!(normalize_properties_page(Some("unknown")), None);
     assert_eq!(normalize_properties_page(None), None);
 }
+
+#[test]
+fn quote_win_arg_escapes_quotes_empty_and_trailing_backslashes() {
+    assert_eq!(quote_win_arg("simple"), "simple");
+    assert_eq!(quote_win_arg(""), "\"\"");
+    assert_eq!(quote_win_arg(r"C:\My Docs\"), r#""C:\My Docs\\""#);
+    assert_eq!(quote_win_arg("a\"b c"), r#""a\"b c""#);
+    assert_eq!(quote_win_arg("a\\\"b"), r#""a\\\"b""#);
+}

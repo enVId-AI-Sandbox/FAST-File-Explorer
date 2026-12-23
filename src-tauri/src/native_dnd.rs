@@ -569,7 +569,11 @@ mod tests {
 
 /// Put these files on the system clipboard.
 #[tauri::command]
-pub async fn clipboard_set_files(paths: Vec<String>) -> CmdResult<()> {
+pub async fn clipboard_set_files(state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<()> {
+    let st = state.inner().clone();
+    for p in &paths {
+        crate::commands::guard(&st, p)?;
+    }
     tauri::async_runtime::spawn_blocking(move || imp::set_files(paths)).await.map_err(|e| e.to_string())?
 }
 
@@ -582,6 +586,9 @@ pub async fn clipboard_get_files() -> CmdResult<Vec<String>> {
 /// Start the operating system's drag with these files, for dropping into another program.
 #[tauri::command]
 pub async fn drag_out(window: tauri::WebviewWindow, state: State<'_, Shared>, paths: Vec<String>) -> CmdResult<()> {
+    for p in &paths {
+        crate::commands::guard(state.inner(), p)?;
+    }
     // Files on a network location can be handled three ways (Settings > Advanced > Files and lists).
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let (paths, is_direct_network) = {

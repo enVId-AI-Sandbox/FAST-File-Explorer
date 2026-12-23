@@ -260,22 +260,6 @@ pub(crate) fn scan_dir_sizes_raw(
     }
 }
 
-/// String-based wrapper over [`scan_dir_sizes_raw`].
-#[allow(dead_code)]
-pub(crate) fn scan_dir_sizes(
-    path: &Path,
-    cancel: Option<&std::sync::atomic::AtomicBool>,
-    on_subdir: &mut dyn FnMut(String),
-    on_file: &mut dyn FnMut(u64),
-) -> Result<()> {
-    scan_dir_sizes_raw(
-        path,
-        cancel,
-        &mut |os_name| on_subdir(os_name.to_string_lossy().into_owned()),
-        on_file,
-    )
-}
-
 #[doc(hidden)]
 pub fn list_dir_stdlib(path: &Path, show_hidden: bool) -> Result<Vec<FileEntry>> {
     let rd = fs::read_dir(path).map_err(|e| CoreError::io(path, e))?;
@@ -601,10 +585,20 @@ pub fn create_file(path: &Path) -> Result<()> {
         .map_err(|e| CoreError::io(path, e))
 }
 
-pub fn rename(path: &Path, new_name: &str) -> Result<std::path::PathBuf> {
-    if new_name.is_empty() || new_name.contains(['/', '\\']) {
+fn validate_entry_name(new_name: &str) -> Result<()> {
+    if new_name.is_empty()
+        || new_name == "."
+        || new_name == ".."
+        || new_name.contains(['/', '\\', '\0'])
+        || (cfg!(windows) && new_name.contains(':'))
+    {
         return Err(CoreError::Invalid(format!("invalid name: {new_name:?}")));
     }
+    Ok(())
+}
+
+pub fn rename(path: &Path, new_name: &str) -> Result<std::path::PathBuf> {
+    validate_entry_name(new_name)?;
     let target = path
         .parent()
         .ok_or_else(|| CoreError::Invalid("cannot rename a root".into()))?
@@ -636,9 +630,7 @@ pub fn rename_could_copy(path: &Path, error: &CoreError) -> bool {
 pub fn rename_by_copy(path: &Path, new_name: &str, cancel: &std::sync::atomic::AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Option<std::path::PathBuf>> {
     use std::io::{Read, Write};
     use std::sync::atomic::Ordering;
-    if new_name.is_empty() || new_name.contains(['/', '\\']) {
-        return Err(CoreError::Invalid(format!("invalid name: {new_name:?}")));
-    }
+    validate_entry_name(new_name)?;
     let target = path.parent().ok_or_else(|| CoreError::Invalid("cannot rename a root".into()))?.join(new_name);
     if target.exists() {
         return Err(CoreError::Invalid(format!("{new_name} already exists")));
@@ -678,13 +670,6 @@ pub fn rename_by_copy(path: &Path, new_name: &str, cancel: &std::sync::atomic::A
     drop(input);
     fs::remove_file(path).map_err(|e| CoreError::Invalid(format!("copied as {new_name} but the original could not be removed: {e}")))?;
     Ok(Some(target))
-}
-
-/// Permanently delete a file or a whole directory tree.
-pub fn delete_permanently(path: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(path).map_err(|e| CoreError::io(path, e))?;
-    let r = if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-    r.map_err(|e| CoreError::io(path, e))
 }
 
 #[cfg(test)]

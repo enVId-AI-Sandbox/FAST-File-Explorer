@@ -57,7 +57,8 @@ fn parse_recycle_record(b: &[u8]) -> Option<RecycleRecord> {
         1 => b.get(24..24 + 520)?,
         2 => {
             let chars = u32::from_le_bytes(b.get(24..28)?.try_into().ok()?) as usize;
-            b.get(28..28 + chars.checked_mul(2)?)?
+            let end = 28usize.checked_add(chars.checked_mul(2)?)?;
+            b.get(28..end)?
         }
         _ => return None,
     };

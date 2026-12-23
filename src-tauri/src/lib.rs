@@ -555,6 +555,7 @@ pub fn run() {
             commands::clear_history,
             commands::rename_item,
             commands::rename_batch,
+            commands::extract_video_frame,
             commands::create_item,
             commands::open_item,
             commands::open_choices,

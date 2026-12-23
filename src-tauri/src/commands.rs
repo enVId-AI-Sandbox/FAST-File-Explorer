@@ -6248,6 +6248,30 @@ pub async fn clear_history(state: State<'_, Shared>) -> CmdResult<()> {
     .await
 }
 
+/// Extract a single PNG frame from a video file using `ffmpeg`, saving it next to the video
+/// without overwriting existing files. Runs on `active_io` and emits `fs_changed`.
+#[tauri::command]
+pub async fn extract_video_frame(
+    app: AppHandle,
+    state: State<'_, Shared>,
+    path: String,
+    percent: Option<u8>,
+) -> CmdResult<String> {
+    let st = state.inner().clone();
+    let pool = st.pools.active_io();
+    blocking_on_pool(pool, "extract_video_frame", move |_span| {
+        guard(&st, &path)?;
+        let src = PathBuf::from(&path);
+        let pct = percent.unwrap_or(10);
+        let out = fast_core::mediaprobe::extract_frame(&src, None, pct).map_err(err)?;
+        if let Some(parent) = out.parent() {
+            fs_changed(&app, &st, vec![parent.to_path_buf()]);
+        }
+        Ok(out.to_string_lossy().into_owned())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn rename_item(app: AppHandle, state: State<'_, Shared>, path: String, new_name: String) -> CmdResult<String> {
     let st = state.inner().clone();
@@ -7201,6 +7225,7 @@ pub struct AppInfo {
     index: IndexStatus,
     thumbnail_types: &'static [&'static str],
     rendering: fast_core::rendering::RenderingStatus,
+    media_tools: fast_core::mediaprobe::MediaTools,
 }
 
 #[tauri::command]
@@ -7219,6 +7244,7 @@ pub async fn app_info(state: State<'_, Shared>) -> CmdResult<AppInfo> {
             index: st.index_status.lock().clone(),
             thumbnail_types: thumbs::supported_extensions(),
             rendering,
+            media_tools: fast_core::mediaprobe::detect_tools(),
         })
     })
     .await
@@ -8075,6 +8101,7 @@ pub async fn compact_memory(
         fast_core::shellmenu::clear_cache();
         fast_core::sniff::clear_cache();
         fast_core::openwith::clear_cache();
+        fast_core::mediaprobe::clear_cache();
         fast_core::proc::trim_memory();
         Ok((before, read(&st)))
     })

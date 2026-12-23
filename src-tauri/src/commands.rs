@@ -7537,6 +7537,18 @@ fn install_media_tool_now(_tool: &str) -> CmdResult<fast_core::mediaprobe::Media
     Err("External media tools are only supported on desktop.".to_string())
 }
 
+#[cfg(any(windows, test))]
+fn is_winget_already_installed(code: Option<i32>, stdout: &str) -> bool {
+    // APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE (0x8A15002B = -1978335189)
+    if code == Some(-1978335189) {
+        return true;
+    }
+    let lower = stdout.to_lowercase();
+    lower.contains("no newer package versions")
+        || lower.contains("already installed")
+        || lower.contains("no available upgrade")
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn install_media_tool_now(tool: &str) -> CmdResult<fast_core::mediaprobe::MediaTools> {
     let (label, winget_id, brew_pkg, linux_pkg, manual) = match tool {
@@ -7549,7 +7561,7 @@ fn install_media_tool_now(tool: &str) -> CmdResult<fast_core::mediaprobe::MediaT
         ),
         "mediainfo" => (
             "MediaInfo CLI",
-            "MediaArea.MediaInfo.CLI",
+            "MediaArea.MediaInfo",
             "media-info",
             "mediainfo",
             "Install MediaInfo CLI from https://mediaarea.net/en/MediaInfo/Download and try again.",
@@ -7568,10 +7580,10 @@ fn install_media_tool_now(tool: &str) -> CmdResult<fast_core::mediaprobe::MediaT
         cmd.args(["install", "--id", winget_id, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"]);
         fast_core::proc::quiet(&mut cmd);
         let out = cmd.output().map_err(|_| format!("Windows' package installer (winget) is not available here. {manual}"))?;
-        if !out.status.success() {
-            let said = String::from_utf8_lossy(&out.stdout);
-            let said = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it did not finish").trim().to_string();
-            return Err(format!("Could not install {label}: {said}. {manual}"));
+        let said = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() && !is_winget_already_installed(out.status.code(), &said) {
+            let line = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it did not finish").trim().to_string();
+            return Err(format!("Could not install {label}: {line}. {manual}"));
         }
     }
     #[cfg(target_os = "macos")]
@@ -8099,6 +8111,14 @@ mod webview_process_tests {
         );
         assert!(is_webview_process("msedgewebview2.exe", &[]));
         assert!(!is_webview_process("pwsh.exe", &[]));
+    }
+
+    #[test]
+    fn detects_winget_already_installed_without_false_positives() {
+        assert!(is_winget_already_installed(Some(-1978335189), ""));
+        assert!(is_winget_already_installed(Some(1), "No newer package versions are available from the configured sources."));
+        assert!(is_winget_already_installed(None, "Found an existing package already installed."));
+        assert!(!is_winget_already_installed(Some(-1978335212), "No package found matching input criteria."));
     }
 }
 

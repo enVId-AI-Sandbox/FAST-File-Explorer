@@ -2233,6 +2233,20 @@ export function MediaToolsPanel() {
     useStore.setState((s) => (s.info ? { info: { ...s.info, mediaTools: next } } : {}));
   };
 
+  useEffect(() => {
+    if (isMobile) return;
+    let alive = true;
+    void api
+      .refreshMediaTools()
+      .then((next) => {
+        if (alive) applyTools(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isMobile]);
+
   const recheck = async () => {
     setChecking(true);
     try {

@@ -60,9 +60,12 @@ fn extra_tool_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(windows)]
     {
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(&local).join(r"Microsoft\WinGet\Links"));
-            dirs.push(PathBuf::from(&local).join(r"Programs\ffmpeg\bin"));
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(dirs::data_local_dir);
+        if let Some(local) = local {
+            dirs.push(local.join(r"Microsoft\WinGet\Links"));
+            dirs.push(local.join(r"Programs\ffmpeg\bin"));
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
             dirs.push(PathBuf::from(profile).join(r"scoop\shims"));
@@ -86,6 +89,40 @@ fn extra_tool_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(windows)]
+fn find_in_winget_packages(exe_lower: &str) -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(dirs::data_local_dir)?;
+    let pkgs = local.join(r"Microsoft\WinGet\Packages");
+    let entries = std::fs::read_dir(&pkgs).ok()?;
+    let mut stack: Vec<(PathBuf, usize)> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| (e.path(), 0))
+        .filter(|(p, _)| {
+            let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+            (exe_lower.starts_with("ff") && n.contains("ffmpeg"))
+                || (exe_lower.starts_with("mediainfo") && n.contains("mediainfo"))
+        })
+        .collect();
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                    if name.eq_ignore_ascii_case(exe_lower) {
+                        return Some(p);
+                    }
+                }
+            } else if p.is_dir() && depth < 3 {
+                stack.push((p, depth + 1));
+            }
+        }
+    }
+    None
+}
+
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     if let Some(path_var) = std::env::var_os("PATH") {
@@ -101,6 +138,10 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
         if candidate.is_file() {
             return Some(candidate);
         }
+    }
+    #[cfg(windows)]
+    if let Some(found) = find_in_winget_packages(&exe.to_lowercase()) {
+        return Some(found);
     }
     None
 }

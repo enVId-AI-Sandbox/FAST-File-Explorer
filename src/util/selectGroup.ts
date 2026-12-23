@@ -23,15 +23,39 @@ export interface GroupOpts {
 
 export const emptyGroup: GroupOpts = { pattern: "*", regex: false, caseSensitive: false, includeFolders: false, minSize: null, maxSize: null, newerThan: null, olderThan: null, contains: "" };
 
-function wildRegex(w: string, cs: boolean): RegExp {
-  const body = w.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
-  return new RegExp(`^${body}$`, cs ? "" : "i");
+/** Linear-time wildcard matcher (`*` = any chars, `?` = one char) without backtracking regex DoS. */
+function matchWildcard(pattern: string, input: string, cs: boolean): boolean {
+  const p = cs ? pattern : pattern.toLowerCase();
+  const s = cs ? input : input.toLowerCase();
+  let pi = 0;
+  let si = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (si < s.length) {
+    if (pi < p.length && (p[pi] === "?" || p[pi] === s[si])) {
+      pi++;
+      si++;
+    } else if (pi < p.length && p[pi] === "*") {
+      starIdx = pi++;
+      matchIdx = si;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      si = ++matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && p[pi] === "*") pi++;
+  return pi === p.length;
 }
+
+const MAX_REGEX_LEN = 256;
 
 /** `*.jpg;*.png|thumb*` → a test for a name. A pattern without a dot also matches names without extension, like Total Commander's `*`. */
 export function nameTest(pattern: string, regex: boolean, caseSensitive: boolean): ((name: string) => boolean) | null {
   const text = pattern.trim() || "*";
   if (regex) {
+    if (text.length > MAX_REGEX_LEN) return null;
     try {
       const re = new RegExp(`^(?:${text})$`, caseSensitive ? "" : "i");
       return (n) => re.test(n);
@@ -41,9 +65,9 @@ export function nameTest(pattern: string, regex: boolean, caseSensitive: boolean
   }
   const [inc, exc = ""] = text.split("|");
   const list = (s: string) => s.split(/[;, ]+/).map((x) => x.trim()).filter(Boolean);
-  const inclusions = (list(inc).length ? list(inc) : ["*"]).map((w) => wildRegex(w === "*.*" ? "*" : w, caseSensitive));
-  const exclusions = list(exc).map((w) => wildRegex(w === "*.*" ? "*" : w, caseSensitive));
-  return (n) => inclusions.some((r) => r.test(n)) && !exclusions.some((r) => r.test(n));
+  const inclusions = (list(inc).length ? list(inc) : ["*"]).map((w) => (w === "*.*" ? "*" : w));
+  const exclusions = list(exc).map((w) => (w === "*.*" ? "*" : w));
+  return (n) => inclusions.some((w) => matchWildcard(w, n, caseSensitive)) && !exclusions.some((w) => matchWildcard(w, n, caseSensitive));
 }
 
 /** Everything but the text inside the files. */

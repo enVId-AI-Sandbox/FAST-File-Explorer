@@ -94,8 +94,6 @@ export function setAddressPrivacy(hide: boolean, servers: { name: string; host: 
   privacy.names = new Map(servers.map((s) => [s.host.toLowerCase(), s.name]));
 }
 
-export const addressesHidden = () => privacy.hide;
-
 // ---- Plugged-in devices -------------------------------------------------
 // `mtp://3f9a…/Internal storage/DCIM`: the code after the scheme names a phone or
 // camera. Show the device's own name wherever the address is only displayed.

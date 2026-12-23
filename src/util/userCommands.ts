@@ -18,8 +18,10 @@ export interface CommandContext {
 }
 
 const sepOf = (p: string) => (p.includes("\\") && !p.includes("/") ? "\\" : p.startsWith("/") ? "/" : p.includes("\\") ? "\\" : "/");
-const quote = (s: string) => `"${s}"`;
-const needsQuote = (s: string) => /[\s"]/.test(s) || s === "";
+const stripCtl = (s: string) => s.replace(/[\r\n\0]/g, "");
+const escapeInDoubleQuotes = (s: string) => stripCtl(s).replace(/([$`"])/g, "\\$1");
+const quote = (s: string) => `"${escapeInDoubleQuotes(s)}"`;
+const needsQuote = (s: string) => /[\s"'$`;&|<>()]/.test(s) || s === "";
 
 export function joinPath(folder: string, name: string): string {
   if (!folder) return name;
@@ -32,7 +34,7 @@ function splitExt(name: string): [string, string] {
   return i > 0 ? [name.slice(0, i), name.slice(i + 1)] : [name, ""];
 }
 
-/** Replace the placeholders in `text`. */
+/** Replace the placeholders in `text` (shell-safe for double-quoted expansions; strips CR/LF/NUL). */
 export function expandPlaceholders(text: string, ctx: CommandContext): string {
   const folder = ctx.folder.replace(/[\\/]+$/, "") || ctx.folder;
   const sep = sepOf(ctx.folder);
@@ -53,7 +55,11 @@ export function expandPlaceholders(text: string, ctx: CommandContext): string {
       continue;
     }
     const k = text[i + 1];
-    const single = (v: string) => (inQuote || !needsQuote(v) ? v : quote(v));
+    const single = (v: string) => {
+      const clean = stripCtl(v);
+      if (inQuote) return escapeInDoubleQuotes(clean);
+      return needsQuote(clean) ? quote(clean) : clean;
+    };
     let rep: string | null = null;
     switch (k) {
       case "%": rep = "%"; break;
@@ -61,11 +67,15 @@ export function expandPlaceholders(text: string, ctx: CommandContext): string {
       case "p": rep = single(folder); break;
       case "N": rep = single(cur); break;
       case "n": rep = single(stem); break;
-      case "E": rep = ext; break;
+      case "E": {
+        const cleanExt = stripCtl(ext);
+        rep = inQuote ? escapeInDoubleQuotes(cleanExt) : cleanExt && needsQuote(cleanExt) ? quote(cleanExt) : cleanExt;
+        break;
+      }
       case "F": rep = single(cur ? joinPath(ctx.folder, cur) : ""); break;
       case "D": rep = single(folder.split(/[\\/]/).filter(Boolean).pop() ?? ""); break;
-      case "S": rep = chosen.map((n) => (inQuote ? n : quote(n))).join(inQuote ? " " : " "); break;
-      case "L": rep = chosen.map((n) => (inQuote ? joinPath(ctx.folder, n) : quote(joinPath(ctx.folder, n)))).join(" "); break;
+      case "S": rep = chosen.map((n) => (inQuote ? escapeInDoubleQuotes(n) : quote(n))).join(" "); break;
+      case "L": rep = chosen.map((n) => (inQuote ? escapeInDoubleQuotes(joinPath(ctx.folder, n)) : quote(joinPath(ctx.folder, n)))).join(" "); break;
     }
     if (rep === null) {
       out += c;
@@ -75,6 +85,46 @@ export function expandPlaceholders(text: string, ctx: CommandContext): string {
     i++;
   }
   return out;
+}
+
+/** Expand placeholders directly into an argv array without re-splitting expanded filenames (prevents argument injection). */
+function expandRawArg(token: string, ctx: CommandContext): string[] {
+  const folder = ctx.folder.replace(/[\\/]+$/, "") || ctx.folder;
+  const sep = sepOf(ctx.folder);
+  const cur = stripCtl(ctx.cursor?.name ?? "");
+  const [stem, ext] = splitExt(cur);
+  const chosen = (ctx.selected.length ? ctx.selected : cur ? [cur] : []).map(stripCtl);
+  if (token === "%S") return chosen;
+  if (token === "%L") return chosen.map((n) => joinPath(ctx.folder, n));
+  let out = "";
+  for (let i = 0; i < token.length; i++) {
+    const c = token[i];
+    if (c !== "%" || i + 1 >= token.length) {
+      out += c;
+      continue;
+    }
+    const k = token[i + 1];
+    let rep: string | null = null;
+    switch (k) {
+      case "%": rep = "%"; break;
+      case "P": rep = stripCtl(folder.endsWith(sep) ? folder : folder + sep); break;
+      case "p": rep = stripCtl(folder); break;
+      case "N": rep = cur; break;
+      case "n": rep = stem; break;
+      case "E": rep = ext; break;
+      case "F": rep = cur ? joinPath(ctx.folder, cur) : ""; break;
+      case "D": rep = stripCtl(folder.split(/[\\/]/).filter(Boolean).pop() ?? ""); break;
+      case "S": rep = chosen.join(" "); break;
+      case "L": rep = chosen.map((n) => joinPath(ctx.folder, n)).join(" "); break;
+    }
+    if (rep === null) {
+      out += c;
+      continue;
+    }
+    out += rep;
+    i++;
+  }
+  return [out];
 }
 
 /** Split a command line into words, the way a shell would for plain quotes (no variables, no escapes). */
@@ -100,19 +150,23 @@ export function splitWords(text: string): string[] {
   return out;
 }
 
-/** What a button press runs: the program, its arguments, the folder. */
+/** What a button press runs: the program, its arguments (expanded per token to block arg injection), the folder. */
 export function buildRun(cmd: { program: string; params: string; startDir: string }, ctx: CommandContext) {
+  const args = splitWords(cmd.params).flatMap((tok) => expandRawArg(tok, ctx));
+  const rawProg = expandRawArg(cmd.program.trim(), ctx)[0] ?? "";
+  const rawCwd = cmd.startDir.trim() ? expandRawArg(cmd.startDir.trim(), ctx)[0] : ctx.folder;
   return {
-    program: expandPlaceholders(cmd.program, ctx).replace(/^"|"$/g, ""),
-    args: splitWords(expandPlaceholders(cmd.params, ctx)),
-    cwd: cmd.startDir.trim() ? expandPlaceholders(cmd.startDir, ctx).replace(/^"|"$/g, "") : ctx.folder,
+    program: rawProg.replace(/^"|"$/g, ""),
+    args,
+    cwd: rawCwd.replace(/^"|"$/g, ""),
     line: `${expandPlaceholders(cmd.program, ctx)} ${expandPlaceholders(cmd.params, ctx)}`.trim(),
   };
 }
 
 /** Put a name or a path into the command line at the caret (Ctrl+Enter / Ctrl+Shift+Enter), with a space before when needed. */
 export function insertAtCaret(text: string, caret: number, insert: string): { text: string; caret: number } {
-  const value = needsQuote(insert) ? quote(insert) : insert;
+  const clean = stripCtl(insert);
+  const value = needsQuote(clean) ? quote(clean) : clean;
   const before = text.slice(0, caret);
   const lead = before && !/\s$/.test(before) ? " " : "";
   const add = `${lead}${value} `;

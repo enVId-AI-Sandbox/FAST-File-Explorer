@@ -420,7 +420,7 @@ function ViewerBody() {
             ) : kind === "audio" && media.url ? (
               <div className="viewer-audio"><Icon name="file" size={48} /><audio key={media.url} src={media.url} controls /></div>
             ) : kind === "pdf" && media.url ? (
-              <iframe key={media.url} className="viewer-frame" title={name} src={media.url} />
+              <iframe key={media.url} className="viewer-frame" title={name} sandbox="" src={media.url} />
             ) : kind === "html" && media.text !== null ? (
               <iframe key={real} className="viewer-frame" title={name} sandbox="" srcDoc={media.text} />
             ) : null

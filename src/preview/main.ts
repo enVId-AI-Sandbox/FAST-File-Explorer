@@ -390,7 +390,6 @@ const answers: Record<string, (a: Record<string, unknown>) => unknown> = {
     return 900;
   },
   clipboard_get: () => ({ paths: [], cut: false, virtualFiles: false }),
-  check_conflicts: () => [],
   resource_usage: () => ({ cpuPercent: 3, memoryMb: 120, cores: system.cpus, totalRamMb: system.totalRamMb }),
   thumbnail: () => {
     throw new Error("no thumbnails in the preview");

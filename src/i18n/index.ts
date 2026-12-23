@@ -53,8 +53,6 @@ export function setLanguage(code: string): void {
   if (typeof document !== "undefined") document.documentElement.lang = code;
 }
 
-export const currentLanguage = () => current;
-
 /** Translate an English string. `{name}` placeholders are filled from `vars`. */
 export function translate(code: string, en: string, vars?: Record<string, string | number>): string {
   const text = DICTS[code]?.[en] ?? en;

@@ -17,10 +17,6 @@ export function normSelectionDir(path: string): string {
   return /^[a-z]:/i.test(slashed) ? slashed.toLowerCase() : slashed;
 }
 
-export function getSelectionVersion(): number {
-  return selectionVersion;
-}
-
 export function getFolderSelection(path: string): Set<string> {
   const k = normSelectionDir(path);
   const existing = byDir.get(k);

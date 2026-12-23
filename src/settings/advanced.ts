@@ -47,8 +47,6 @@ const css = (def: string, key: string, group: string, label: string, placeholder
   key, group, label, description, control: { type: "css", placeholder }, default: def,
 });
 
-export const ADVANCED_GROUPS = ["Privacy and caches", "Interface", "Files and lists", "Tabs", "Transfers", "Copy window", "Search", "Notifications", "Navigation pane", "Speed and memory", "Thumbnails", "Tasks", "Terminal panel", "Logs"] as const;
-
 export const ADVANCED: AdvDef[] = [
   // ---- Terminal panel (the built-in terminal; the Terminal section is for the outside one) ----
   sel("window", "terminal.detachTo", "Terminal panel", "Dragging a terminal out of the window opens it in", [["window", "A new terminal window in this app"], ["system", "The system's terminal app"]], "Drag the terminal's title bar past the edge of the window. A terminal window in this app keeps your theme, font and shortcuts and has a button to put it back; the system's terminal app is Windows Terminal or the console on Windows, Terminal on a Mac, and your terminal program on Linux (the shell keeps running in the panel too)."),

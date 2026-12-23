@@ -364,7 +364,7 @@ function Viewer() {
         ) : kind === "audio" ? (
           <audio src={shown.url} controls onError={() => failed()} />
         ) : (
-          <iframe src={shown.url} title={baseName(path)} />
+          <iframe src={shown.url} sandbox="" title={baseName(path)} />
         )}
       </div>
     </div>

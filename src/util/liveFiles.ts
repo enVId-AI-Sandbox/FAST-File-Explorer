@@ -128,11 +128,6 @@ export function changedSince(
   return out;
 }
 
-/** The size of a file as it will be when it stops growing is not known; this says what is. */
-export function liveOf(path: string): LiveFile | undefined {
-  return useLive.getState().files[path];
-}
-
 export function intervalFor(
   settings: Parameters<typeof adv>[0],
   tierOrBudget: string | Budget | undefined,

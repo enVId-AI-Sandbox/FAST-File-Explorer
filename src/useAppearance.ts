@@ -95,7 +95,7 @@ export function useAppearance() {
     else if (style.font.startsWith("installed:")) root.style.setProperty("--font", `${cssFamily(style.font.slice("installed:".length))}, ${FONTS[0].stack}`);
     else if (style.font.startsWith("imported:")) {
       void loadFont(style.font.slice("imported:".length)).then((family) => {
-        if (alive && family) root.style.setProperty("--font", `"${family}", ${FONTS[0].stack}`);
+        if (alive && family) root.style.setProperty("--font", `${cssFamily(family)}, ${FONTS[0].stack}`);
       });
     }
     root.style.setProperty("--font-size", `${style.fontSize}px`);

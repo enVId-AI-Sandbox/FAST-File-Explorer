@@ -84,9 +84,10 @@ export function pickMobileReleaseUpdate(
 /** Resolve the best browser download / release page URL for Android & iOS updates. */
 export function mobileUpdateDownloadUrl(info: UpdateInfo, repo?: string): string {
   const direct = info.latest?.downloadUrl?.trim();
-  if (direct && /^https?:\/\//i.test(direct)) return direct;
+  if (direct && /^https:\/\//i.test(direct)) return direct;
   const clean = (repo || DEFAULT_UPDATE_REPO).trim();
-  return `https://github.com/${clean}/releases/latest`;
+  const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(clean) ? clean : DEFAULT_UPDATE_REPO;
+  return `https://github.com/${safeRepo}/releases/latest`;
 }
 
 /** "37.13 (release)" or "f6e5d4c (build)". */

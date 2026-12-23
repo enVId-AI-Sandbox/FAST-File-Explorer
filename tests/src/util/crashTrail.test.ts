@@ -24,7 +24,6 @@ describe("crashTrail noisy command filtering", () => {
       "resource_usage",
       "get_data_limits_status",
       "share_list",
-      "index_status",
       "prefetch",
       "window_set_background",
     ];

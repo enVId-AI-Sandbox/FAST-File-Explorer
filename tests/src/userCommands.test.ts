@@ -33,4 +33,26 @@ describe("user command placeholders", () => {
     expect(insertAtCaret("cat", 3, "my file.txt")).toEqual({ text: 'cat "my file.txt" ', caret: 18 });
     expect(insertAtCaret("", 0, "a.txt").text).toBe("a.txt ");
   });
+  it("neutralizes shell/argument injection in expanded placeholders and caret inserts", () => {
+    const hostile = {
+      folder: "/tmp/safe",
+      cursor: { name: 'a";$(whoami)\r\nrm -rf /.txt', isDir: false },
+      selected: ['x"$(id).txt', "line1\nline2.txt"],
+    };
+    const expanded = expandPlaceholders("%N", hostile);
+    expect(expanded).not.toMatch(/[\r\n]/);
+    expect(expanded).toContain('\\"');
+    expect(expanded).toContain("\\$(");
+    const run = buildRun({ program: "viewer", params: "%S", startDir: "" }, hostile);
+    // Each hostile filename remains a single argv element, never split into extra flags/commands.
+    expect(run.args).toEqual(['x"$(id).txt', "line1line2.txt"]);
+    const inserted = insertAtCaret("echo", 4, 'evil"\n$(id)');
+    expect(inserted.text).not.toMatch(/[\r\n]/);
+    expect(inserted.text).toContain('\\"');
+    expect(inserted.text).toContain("\\$(");
+  });
+  it("quotes hostile extensions in %E", () => {
+    const ctxExt = { folder: "/tmp", cursor: { name: "f.a&b", isDir: false }, selected: [] };
+    expect(expandPlaceholders("%E", ctxExt)).toBe('"a&b"');
+  });
 });

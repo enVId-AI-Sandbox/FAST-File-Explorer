@@ -1202,7 +1202,6 @@ export const api = {
   connectDevice: (id: string) => invoke<string | null>("connect_device", { id }),
   openDeviceInSystem: (open: string) => invoke<void>("open_device_in_system", { open }),
   knownFolders: () => invoke<{ label: string; path: string }[]>("known_folders"),
-  indexStatus: () => invoke<IndexStatus>("index_status"),
   indexMemoryEstimate: () => invoke<IndexMemoryEstimate>("index_memory_estimate"),
   reindex: () => invoke<void>("reindex"),
   search: (query: string, scope: string | null, id: number) => invoke<SearchResponse>("search", { query, scope, id }),
@@ -1221,8 +1220,6 @@ export const api = {
   trashEmpty: () => invoke<number>("trash_empty"),
   archiveStart: (action: "compress" | "extract", paths: string[], here = false) => claimed(invoke<number>("archive_start", { action, paths, here })),
   watchDirs: (dirs: string[]) => invoke<void>("watch_dirs", { dirs }),
-  checkConflicts: (sources: string[], destDir: string) =>
-    invoke<string[]>("check_conflicts", { sources, destDir }),
   transferStart: (spec: TransferSpec) => claimed(invoke<number>("transfer_start", { spec })),
   /** Put files on the system clipboard, so other programs can paste them. */
   clipboardSetFiles: (paths: string[]) => invoke<void>("clipboard_set_files", { paths }),
@@ -1246,7 +1243,6 @@ export const api = {
   activityLog: (after?: number) => invoke<ActivitySnapshot>("activity_log", { after }),
   activityClear: () => invoke<void>("activity_clear"),
   activityExport: () => invoke<string>("activity_export"),
-  activityNote: (level: "info" | "warn" | "error", area: string, what: string, detail = "") => invoke<void>("activity_note", { level, area, what, detail }),
   crashLogs: () => invoke<CrashLog[]>("crash_logs"),
   crashLogRead: (name: string) => invoke<string>("crash_log_read", { name }),
   crashPreview: (name: string, includeMetrics = true, excludedMetrics: string[] = []) =>
@@ -1364,7 +1360,6 @@ export const api = {
   importSettings: (json: string) => invoke<Settings>("import_settings", { json }),
   resolvePath: (input: string) => invoke<{ path: string; isDir: boolean }>("resolve_path", { input }),
   systemReport: (refresh = false) => invoke<FullReport>("system_report", { refresh }),
-  smartctlInstalled: () => invoke<boolean>("smartctl_installed"),
   installSmartmontools: () => invoke<void>("install_smartmontools"),
   refreshMediaTools: () => invoke<MediaTools>("refresh_media_tools"),
   installMediaTool: (tool: "ffmpeg" | "mediainfo") => invoke<MediaTools>("install_media_tool", { tool }),

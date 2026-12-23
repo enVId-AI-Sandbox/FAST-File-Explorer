@@ -17,7 +17,7 @@ export function Docs() {
   // Links between documents name a file ("TRANSFERS.md") and optionally a heading ("#pause").
   const open = (target: string) => {
     const [file, hash] = target.split("#");
-    if (/^https?:/.test(target)) { window.open(target, "_blank", "noopener"); return; }
+    if (/^https?:\/\//i.test(target)) { window.open(target, "_blank", "noopener,noreferrer"); return; }
     const to = file ? DOC_PAGES.find((p) => p.file === file.replace(/^.*\//, "")) : page;
     if (to) { setPageId(to.id); setJump(hash ?? null); }
   };

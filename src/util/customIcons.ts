@@ -67,21 +67,25 @@ export function parseIcons(raw: unknown): IconMap {
       return {};
     }
   }
-  const out: IconMap = {};
+  const out: IconMap = Object.create(null) as IconMap;
   if (!data || typeof data !== "object") return out;
   for (const [slot, v] of Object.entries(data as Record<string, unknown>)) {
+    if (slot === "__proto__" || slot === "constructor" || slot === "prototype") continue;
     if (!v || typeof v !== "object") continue;
     const { app, img, svg } = v as { app?: unknown; img?: unknown; svg?: unknown };
     if (typeof app === "string" && /^[A-Za-z]{1,24}$/.test(app)) out[slot] = { app };
     else if (typeof svg === "string" && safeSvg(svg)) out[slot] = { svg };
-    else if (typeof img === "string" && /^data:image\/(png|jpeg|webp|gif|svg\+xml);base64,/.test(img) && img.length <= MAX_PICTURE_CHARS) out[slot] = { img };
+    else if (typeof img === "string" && /^data:image\/(png|jpeg|webp|gif);base64,/.test(img) && img.length <= MAX_PICTURE_CHARS) out[slot] = { img };
   }
   return out;
 }
 
 /** The setting's new value with `slot` set to `choice`, or back to the default when `choice` is null. */
 export function withIcon(raw: unknown, slot: string, choice: IconChoice | null): string {
-  const map = { ...parseIcons(raw) };
+  if (slot === "__proto__" || slot === "constructor" || slot === "prototype") {
+    return Object.keys(parseIcons(raw)).length ? JSON.stringify(parseIcons(raw)) : "";
+  }
+  const map: IconMap = Object.assign(Object.create(null), parseIcons(raw));
   if (choice) map[slot] = choice;
   else delete map[slot];
   return Object.keys(map).length ? JSON.stringify(map) : "";

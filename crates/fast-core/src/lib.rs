@@ -72,8 +72,10 @@ pub mod usage;
 pub mod watch;
 
 #[cfg(test)]
+#[path = "../../../tests/rust/fast-core/perf_tests.rs"]
 mod perf_tests;
 #[cfg(test)]
+#[path = "../../../tests/rust/fast-core/test_strict.rs"]
 pub(crate) mod test_strict;
 
 pub use error::{CoreError, Result};

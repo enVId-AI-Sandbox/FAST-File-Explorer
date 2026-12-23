@@ -76,7 +76,7 @@ docs/                     the documents you are reading; also shown in Settings 
 * Rust: `cargo fmt`, no warnings in `fast-core`; errors are `CoreError` with a message a person can read. Use `?` and never `unwrap()` on I/O.
 * TypeScript: strict mode; no `any`. State that must survive reloads goes through the session or settings, not module variables.
 * Comments say why. The function name already says what.
-* Tests: pure logic gets unit tests next to it (`#[cfg(test)]`, `*.test.ts`). Transfer behavior gets an end-to-end test in `engine.rs` using temp directories.
+* Tests: strictly separated under the root `tests/` folder (`tests/src/`, `tests/helpers/`, `tests/rust/fast-core/unit/`, `tests/rust/src-tauri/unit/`), never inline in core source files. Transfer behavior gets an end-to-end test in `tests/rust/fast-core/unit/transfer/engine.rs` using temp directories.
 * Paths are `String` at the IPC boundary and `PathBuf` inside Rust. Never join paths with `/` by hand in the interface; use `src/util/path.ts`.
 
 ## Testing what unit tests cannot

@@ -2220,6 +2220,125 @@ export function ThumbBgDirsPanel() {
   );
 }
 
+export function MediaToolsPanel() {
+  const info = useStore((s) => s.info);
+  const { showToast } = useStore.getState();
+  const [installing, setInstalling] = useState<"ffmpeg" | "mediainfo" | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const tools = info?.mediaTools ?? { ffprobe: false, ffmpeg: false, mediainfo: false, preferred: null };
+  const isMobile = info?.os === "android" || info?.os === "ios";
+
+  const applyTools = (next: NonNullable<typeof info>["mediaTools"]) => {
+    useStore.setState((s) => (s.info ? { info: { ...s.info, mediaTools: next } } : {}));
+  };
+
+  const recheck = async () => {
+    setChecking(true);
+    try {
+      const next = await api.refreshMediaTools();
+      applyTools(next);
+      showToast(
+        next.preferred
+          ? `Detected ${next.preferred} for video metadata.`
+          : "No external video metadata tools found yet.",
+      );
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const install = async (tool: "ffmpeg" | "mediainfo", label: string) => {
+    setInstalling(tool);
+    try {
+      const next = await api.installMediaTool(tool);
+      applyTools(next);
+      showToast(`Installed ${label}. Video metadata will now use ${next.preferred ?? label}.`);
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setInstalling(null);
+    }
+  };
+
+  return (
+    <div className="media-tools-panel">
+      <p className="muted">
+        FAST File Explorer is licensed under <strong>GPL-3.0-or-later</strong>. These optional tools are downloaded
+        separately via your system package manager (<code>winget</code>, Homebrew, or your Linux package manager) and
+        are never bundled inside the app.
+      </p>
+      <div className="disk-card">
+        <div className="disk-head">
+          <strong>FFmpeg &amp; ffprobe</strong>
+          <span className="muted">
+            {tools.ffprobe || tools.ffmpeg
+              ? [tools.ffprobe && "ffprobe", tools.ffmpeg && "ffmpeg"].filter(Boolean).join(" + ") + " installed"
+              : "Not installed"}
+          </span>
+        </div>
+        <p className="muted">
+          Fast header-only codecs, HDR / Dolby Vision, bit depth, pixel format, audio/subtitle languages, chapters,
+          accurate thumbnail seeking, and <em>Save frame as PNG</em>.
+        </p>
+        <p className="muted">
+          <strong>License:</strong> LGPL-2.1-or-later / GPL-2.0-or-later (standard builds with x264/x265 such as{" "}
+          <code>Gyan.FFmpeg</code> are GPL — compatible with GPL-3.0-or-later, invoked externally).
+        </p>
+        {!isMobile && (
+          <div className="button-row">
+            <button
+              type="button"
+              className="secondary"
+              disabled={installing !== null || (tools.ffprobe && tools.ffmpeg)}
+              onClick={() => void install("ffmpeg", "FFmpeg & ffprobe")}
+            >
+              {tools.ffprobe && tools.ffmpeg
+                ? "Installed"
+                : installing === "ffmpeg"
+                  ? "Installing…"
+                  : "Install FFmpeg & ffprobe"}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="disk-card">
+        <div className="disk-head">
+          <strong>MediaInfo CLI</strong>
+          <span className="muted">{tools.mediainfo ? "Installed" : "Not installed"}</span>
+        </div>
+        <p className="muted">
+          Fallback inspection engine for container format, codec profiles, bit rate, HDR format, audio tracks, and
+          subtitles when <code>ffprobe</code> is not installed.
+        </p>
+        <p className="muted">
+          <strong>License:</strong> BSD-2-Clause (different, permissive license — compatible with GPL-3.0-or-later,
+          invoked externally).
+        </p>
+        {!isMobile && (
+          <div className="button-row">
+            <button
+              type="button"
+              className="secondary"
+              disabled={installing !== null || tools.mediainfo}
+              onClick={() => void install("mediainfo", "MediaInfo CLI")}
+            >
+              {tools.mediainfo ? "Installed" : installing === "mediainfo" ? "Installing…" : "Install MediaInfo CLI"}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="button-row">
+        <button type="button" className="secondary" disabled={checking || installing !== null} onClick={() => void recheck()}>
+          {checking ? "Checking…" : "Re-check installed tools"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function DataLimitsPanel() {
   const settings = useStore((s) => s.settings)!;
   const { updateSettings, showToast } = useStore.getState();

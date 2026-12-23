@@ -1464,23 +1464,24 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         {!isDir &&
           !isRemote(d.path) &&
           !isArchiveLoc(d.path) &&
-          d.media.length > 0 &&
           VIDEO_EXTS.includes(d.extension?.toLowerCase() ?? "") && (
             <div className="details-row">
               <dt>Video tools</dt>
               <dd className="details-actions">
-                <button
-                  className="secondary"
-                  onClick={() => {
-                    const text = d.media.map((f) => `${f.label}: ${f.value}`).join("\n");
-                    void navigator.clipboard
-                      .writeText(text)
-                      .then(() => useStore.getState().showToast("Copied media info."))
-                      .catch((e) => useStore.getState().showToast(String(e)));
-                  }}
-                >
-                  Copy media info
-                </button>
+                {d.media.length > 0 && (
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      const text = d.media.map((f) => `${f.label}: ${f.value}`).join("\n");
+                      void navigator.clipboard
+                        .writeText(text)
+                        .then(() => useStore.getState().showToast("Copied media info."))
+                        .catch((e) => useStore.getState().showToast(String(e)));
+                    }}
+                  >
+                    Copy media info
+                  </button>
+                )}
                 {mediaTools?.ffmpeg && (
                   <button
                     className="secondary"
@@ -1496,6 +1497,17 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
                     }}
                   >
                     Save frame as PNG
+                  </button>
+                )}
+                {!mediaTools?.preferred && os !== "android" && os !== "ios" && (
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      useStore.setState({ settingsSection: "Thumbnails", settingsQuery: "ffmpeg" });
+                      useStore.getState().openSettings();
+                    }}
+                  >
+                    Install metadata tools…
                   </button>
                 )}
               </dd>

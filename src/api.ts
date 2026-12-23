@@ -1366,6 +1366,8 @@ export const api = {
   systemReport: (refresh = false) => invoke<FullReport>("system_report", { refresh }),
   smartctlInstalled: () => invoke<boolean>("smartctl_installed"),
   installSmartmontools: () => invoke<void>("install_smartmontools"),
+  refreshMediaTools: () => invoke<MediaTools>("refresh_media_tools"),
+  installMediaTool: (tool: "ffmpeg" | "mediainfo") => invoke<MediaTools>("install_media_tool", { tool }),
   tasksList: () => invoke<TasksListing>("tasks_list"),
   tasksSave: (task: Task) => invoke<Task>("tasks_save", { task }),
   tasksDelete: (id: string) => invoke<void>("tasks_delete", { id }),

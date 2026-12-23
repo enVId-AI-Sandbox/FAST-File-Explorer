@@ -217,6 +217,11 @@ const answers: Record<string, (a: Record<string, unknown>) => unknown> = {
     return { renamed, failed: 0, firstError: "" };
   },
   extract_video_frame: (a) => `${String(a.path).replace(/\.[^.\\/]+$/, "")}_frame.png`,
+  refresh_media_tools: () => ({ ffprobe: false, ffmpeg: false, mediainfo: false, preferred: null }),
+  install_media_tool: (a) =>
+    a.tool === "mediainfo"
+      ? { ffprobe: false, ffmpeg: false, mediainfo: true, preferred: "mediainfo" }
+      : { ffprobe: true, ffmpeg: true, mediainfo: false, preferred: "ffprobe" },
   trash_restore: () => 1,
   trash_purge: () => 1,
   trash_empty: () => 3,

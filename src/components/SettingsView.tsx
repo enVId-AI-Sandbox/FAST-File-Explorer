@@ -30,7 +30,7 @@ import { PerfPresetsPanel, ProfilesPanel, ResourcesPanel, UiPresetsPanel } from 
 import { shouldShowBatteryWarning, useBatteryStatus } from "../util/battery";
 import { ActivityLogPanel } from "./ActivityLogPanel";
 import { MetricsSettingsSection } from "./Metrics";
-import { DataLimitsPanel, FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, StoragePanel, ThemeGallery, ThumbBgDirsPanel } from "./SettingsPanels";
+import { DataLimitsPanel, FolderViewsPanel, CustomActionsPanel, UserCommandsPanel, TransferMethodsPanel, DefaultFileManagerPanel, FontAreasPanel, FontPicker, FontSelect, ImportsManager, KeysPanel, LayoutEditor, MaintenancePanel, MediaToolsPanel, StoragePanel, ThemeGallery, ThumbBgDirsPanel } from "./SettingsPanels";
 
 function CacheEverythingWarning({ enabled }: { enabled: boolean }) {
   const [est, setEst] = useState<IndexMemoryEstimate | null>(() => getSettingsCache().indexMemoryEstimate);
@@ -214,6 +214,8 @@ function ControlFor({ def }: { def: SettingDef }) {
       return <MetricsSettingsSection />;
     case "thumbBgDirs":
       return <ThumbBgDirsPanel />;
+    case "mediaTools":
+      return <MediaToolsPanel />;
     case "featureRequest":
       return <FeatureRequestBox />;
     case "menuItems": {

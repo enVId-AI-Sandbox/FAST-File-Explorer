@@ -38,6 +38,7 @@ export type Control =
   | { type: "dataLimits" }
   | { type: "metrics" }
   | { type: "thumbBgDirs" }
+  | { type: "mediaTools" }
   | { type: "featureRequest" };
 
 export interface SettingDef {
@@ -289,6 +290,7 @@ export const SETTINGS: SettingDef[] = [
   { key: "terminal.customCommand", section: "Terminal", label: "Custom command", description: "Replaces all the choices above with a command of your own. {path} stands for the folder, for example: alacritty --working-directory {path}. Leave empty to use the choices above.", control: { type: "text", placeholder: "Use the choices above" }, keywords: "custom launch command template path placeholder" },
   // ---- Background thumbnail folders ----
   { key: "advanced.thumbs.bgCacheDirs", section: "Thumbnails", alsoIn: ["Performance"], label: "Folders for background thumbnail caching", description: "Folders (and optionally their subfolders) whose thumbnails are quietly prepared in the background when Background thumbnail scope is set to Selected folders only.", control: { type: "thumbBgDirs" }, keywords: "thumbnail background cache folders directories scrape" },
+  { key: "media.tools", section: "Thumbnails", alsoIn: ["About"], label: "Video metadata & frame tools", description: "Optional external tools (FFmpeg/ffprobe and MediaInfo CLI) downloaded separately from your system package manager for codecs, HDR, subtitles, chapters, and frame extraction.", control: { type: "mediaTools" }, keywords: "ffmpeg ffprobe mediainfo video codec hdr subtitle chapter frame install download license" },
 ];
 
 /** Advanced options appear in Settings like any other entry (and in search). */

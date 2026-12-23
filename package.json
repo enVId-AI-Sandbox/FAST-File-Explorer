@@ -1,7 +1,7 @@
 {
   "name": "fast-file-explorer",
   "private": true,
-  "version": "44.29.0",
+  "version": "44.30.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

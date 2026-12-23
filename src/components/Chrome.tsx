@@ -63,6 +63,7 @@ import {
   maskAddresses,
   parentPath,
   parseLocation,
+  splitArchive,
   savedServerUrl,
   searchLocation,
   type SearchMode,
@@ -1225,6 +1226,12 @@ const SORT_NAMES: [string, string][] = [
   ["size", "Size"],
 ];
 
+export function extractTargetsFor(folder: string | null, selection: string[]): string[] {
+  const openArchive = folder ? splitArchive(folder)?.archive ?? null : null;
+  if (openArchive) return [openArchive];
+  return selection.filter((p) => !isArchiveLoc(p) && isArchiveName(baseName(p)));
+}
+
 export function CommandBar({ onFilter, vertical = false, only, iconOnly = false }: { onFilter: (anchor: DOMRect) => void; vertical?: boolean; only?: string[]; iconOnly?: boolean }) {
   const chrome = useChrome();
   const os = useStore((s) => s.info?.os);
@@ -1265,6 +1272,10 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
   const hasSel = selection.length > 0;
   const folderView = useStore((s) => s.folderView);
   const level = viewLevelOf(settings, folderView);
+  const extractTargets = extractTargetsFor(folder, selection);
+  const runExtractAll = () => {
+    for (const target of extractTargets) void extractArchive(target, false);
+  };
 
   const below = (e: React.MouseEvent, items: MenuItem[]) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -1440,7 +1451,7 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       }
     };
     const checkboxes = adv<boolean>(settings, "files.checkboxes");
-    const singleArchive = !!singleSel && !isArchiveLoc(singleSel) && isArchiveName(baseName(singleSel));
+    const singleArchive = extractTargets.length > 0;
 
     return (
       <div className="win10-ribbon" role="toolbar" aria-label="Explorer Ribbon" data-collapsed={ribbonCollapsed || undefined}>
@@ -1564,9 +1575,9 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
                   <>
                     {ribbonBtn("share", "Share link…", "share", () => useStore.setState({ shareFor: selection }), { disabled: !hasSel })}
                     {ribbonBtn("zip", "Zip", "archive", () => void compressPaths(selection), { disabled: !hasSel, title: "Compress selected items to ZIP" })}
-                    {ribbonBtn("extract", "Extract", "archive", () => singleSel && void extractArchive(singleSel, false), {
+                    {ribbonBtn("extract", "Extract all", "archive", runExtractAll, {
                       disabled: !singleArchive,
-                      title: "Extract selected archive into its own folder",
+                      title: extractTargets.length > 1 ? `Extract all ${extractTargets.length} selected archives` : "Extract all into a folder next to the archive",
                     })}
                   </>,
                 )}
@@ -1722,6 +1733,17 @@ export function CommandBar({ onFilter, vertical = false, only, iconOnly = false 
       {button("sort", "Sort", "sort", sortMenu, { disabled: !canSortFilter, caret: true })}
       {button("view", "View", "view", viewMenu, { caret: true })}
       {button("filter", isFiltering(filter) ? "Filter •" : "Filter", "filter", (e) => onFilter((e.currentTarget as HTMLElement).getBoundingClientRect()), { disabled: !canSortFilter, caret: true, on: isFiltering(filter) })}
+      {extractTargets.length > 0 && (
+        <>
+          {!only && <span className="cmd-sep" />}
+          {button("extractAll", "Extract all", "archive", runExtractAll, {
+            title:
+              extractTargets.length > 1
+                ? `Extract all ${extractTargets.length} selected archives into folders next to them`
+                : `Extract all from "${baseName(extractTargets[0])}" into a folder next to it`,
+          })}
+        </>
+      )}
       {!only && <span className="cmd-sep" />}
       {button("more", "", "more", more, { title: "See more" })}
       {!only && <span className="cmd-grow" />}

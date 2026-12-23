@@ -1430,6 +1430,7 @@ export function FileView({
     const openHint = single && !single.isDir && showOpener(settings) && openerApplies(fullPath(single.name)) ? openerHint(peekOpener(fullPath(single.name))) : undefined;
     const pathSet = target && paths.length > 1 ? new Set(paths) : null;
     const picked = pathSet ? entries.filter((e) => pathSet.has(fullPath(e.name))) : target ? [target] : [];
+    const pickedArchives = picked.filter((e) => !e.isDir && isArchiveName(e.name));
     const custom: MenuItem[] = settings.customActions
       .filter((a) => {
         if (!picked.length) return false;
@@ -1491,8 +1492,31 @@ export function FileView({
           },
           sendTo.length > 0 && { id: "sendTo", label: "Send to", icon: "forward", children: sendTo },
           { id: "archive-zip", label: "Compress to ZIP", icon: "archive", run: () => void compressPaths(paths) },
+          ...(splitArchive(path)
+            ? [
+                { id: "archive-extractAll", label: "Extract all", icon: "archive", run: () => void extractArchive(splitArchive(path)!.archive, false) } as MenuItem,
+                { id: "archive-extractAllHere", label: "Extract all here", icon: "archive", run: () => void extractArchive(splitArchive(path)!.archive, true) } as MenuItem,
+              ]
+            : []),
+          single && !single.isDir && !isArchiveLoc(path) && isArchiveName(single.name) && {
+            id: "archive-to",
+            label: `Extract all to "${single.name.replace(/(\.tar)?\.[^.]+$/i, "")}"`,
+            icon: "archive",
+            run: () => void extractArchive(fullPath(single.name), false),
+          },
           single && !single.isDir && !isArchiveLoc(path) && isArchiveName(single.name) && { id: "archive-here", label: "Extract here", icon: "archive", run: () => void extractArchive(fullPath(single.name), true) },
-          single && !single.isDir && !isArchiveLoc(path) && isArchiveName(single.name) && { id: "archive-to", label: `Extract to "${single.name.replace(/(\.tar)?\.[^.]+$/i, "")}"`, icon: "archive", run: () => void extractArchive(fullPath(single.name), false) },
+          !single &&
+            !isArchiveLoc(path) &&
+            pickedArchives.length > 0 && {
+              id: "archive-extractMany",
+              label: `Extract all (${pickedArchives.length})`,
+              icon: "archive",
+              run: () => {
+                for (const e of pickedArchives) {
+                  void extractArchive(fullPath(e.name), false);
+                }
+              },
+            },
           single &&
             !single.isDir &&
             !isRemote(path) &&
@@ -1611,7 +1635,14 @@ export function FileView({
     const localOnly = new Set(["share", "sendTo", "archive", "createShortcut", "deletePermanent", "terminal", "terminalAdmin", "analyze", "permissions", "newFile", "custom", "lock"]);
     const inArchive = !!insideArchive(path);
     const remote = isRemote(path) || inArchive;
-    return items.filter((i): i is MenuItem => !!i && !hidden.has(i.id) && !hidden.has(i.id.replace(/-.*/, "")) && !(remote && localOnly.has(i.id.replace(/-.*/, "")) && !(inArchive && i.id === "newFile")));
+    const isArchiveExtractAction = (id: string) => id === "archive-extractAll" || id === "archive-extractAllHere";
+    return items.filter(
+      (i): i is MenuItem =>
+        !!i &&
+        !hidden.has(i.id) &&
+        !hidden.has(i.id.replace(/-.*/, "")) &&
+        !(remote && localOnly.has(i.id.replace(/-.*/, "")) && !(inArchive && (i.id === "newFile" || isArchiveExtractAction(i.id)))),
+    );
   };
 
   /**

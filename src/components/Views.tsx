@@ -910,8 +910,19 @@ export function SearchView({ query, scope, mode = "tree" }: { query: string; sco
       },
       sendTo.length > 0 && { id: "sendTo", label: "Send to", icon: "forward", children: sendTo },
       { id: "archive-zip", label: "Compress to ZIP", icon: "archive", run: () => void compressPaths(paths) },
+      one && !one.isDir && isArchiveName(one.name) && { id: "archive-to", label: `Extract all to "${one.name.replace(/(\.tar)?\.[^.]+$/i, "")}"`, icon: "archive", run: () => void extractArchive(one.path, false) },
       one && !one.isDir && isArchiveName(one.name) && { id: "archive-here", label: "Extract here", icon: "archive", run: () => void extractArchive(one.path, true) },
-      one && !one.isDir && isArchiveName(one.name) && { id: "archive-to", label: `Extract to "${one.name.replace(/(\.tar)?\.[^.]+$/i, "")}"`, icon: "archive", run: () => void extractArchive(one.path, false) },
+      !one &&
+        picked.filter((x) => !x.isDir && isArchiveName(x.name)).length > 0 && {
+          id: "archive-extractMany",
+          label: `Extract all (${picked.filter((x) => !x.isDir && isArchiveName(x.name)).length})`,
+          icon: "archive",
+          run: () => {
+            for (const x of picked.filter((item) => !item.isDir && isArchiveName(item.name))) {
+              void extractArchive(x.path, false);
+            }
+          },
+        },
       { id: "cut", label: "Cut", icon: "cut", shortcut: sk("cut"), separatorBefore: true, run: () => setClipboard({ paths, op: "move" }) },
       { id: "copy", label: "Copy", icon: "copy", shortcut: sk("copy"), run: () => setClipboard({ paths, op: "copy" }) },
       { id: "paste", label: one?.isDir ? "Paste into this folder" : "Paste", icon: "paste", shortcut: sk("paste"), disabled: !dest, run: () => dest && void pasteInto(dest) },

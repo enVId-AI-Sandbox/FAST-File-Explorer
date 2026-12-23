@@ -8,13 +8,14 @@
 
 use crate::media::{duration, Fact};
 use crate::{CoreError, Result};
+use parking_lot::RwLock;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MIN_PROBE_BYTES: u64 = 1024;
@@ -53,11 +54,49 @@ pub struct ProbeResult {
 
 type CacheKey = (PathBuf, u64, i64);
 static PROBE_CACHE: Mutex<Option<HashMap<CacheKey, Option<ProbeResult>>>> = Mutex::new(None);
+static TOOLS_CACHE: RwLock<Option<DetectedPaths>> = RwLock::new(None);
+
+fn extra_tool_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(&local).join(r"Microsoft\WinGet\Links"));
+            dirs.push(PathBuf::from(&local).join(r"Programs\ffmpeg\bin"));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            dirs.push(PathBuf::from(profile).join(r"scoop\shims"));
+        }
+        if let Ok(pd) = std::env::var("ProgramData") {
+            dirs.push(PathBuf::from(pd).join(r"chocolatey\bin"));
+        }
+        dirs.push(PathBuf::from(r"C:\Program Files\MediaInfo"));
+        dirs.push(PathBuf::from(r"C:\Program Files\ffmpeg\bin"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
+    {
+        dirs.push(PathBuf::from("/usr/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    dirs
+}
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(&exe);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    for dir in extra_tool_dirs() {
         let candidate = dir.join(&exe);
         if candidate.is_file() {
             return Some(candidate);
@@ -66,18 +105,24 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn tool_paths() -> &'static DetectedPaths {
-    static TOOLS: OnceLock<DetectedPaths> = OnceLock::new();
-    TOOLS.get_or_init(|| DetectedPaths {
+fn scan_tools() -> DetectedPaths {
+    DetectedPaths {
         ffprobe: find_on_path("ffprobe"),
         ffmpeg: find_on_path("ffmpeg"),
         mediainfo: find_on_path("mediainfo"),
-    })
+    }
 }
 
-/// Report which external media inspection/frame tools are installed on `PATH`.
-pub fn detect_tools() -> MediaTools {
-    let t = tool_paths();
+fn tool_paths() -> DetectedPaths {
+    if let Some(cached) = TOOLS_CACHE.read().clone() {
+        return cached;
+    }
+    let found = scan_tools();
+    *TOOLS_CACHE.write() = Some(found.clone());
+    found
+}
+
+fn status_from(t: &DetectedPaths) -> MediaTools {
     let preferred = if t.ffprobe.is_some() {
         Some("ffprobe".to_string())
     } else if t.mediainfo.is_some() {
@@ -93,6 +138,19 @@ pub fn detect_tools() -> MediaTools {
         mediainfo: t.mediainfo.is_some(),
         preferred,
     }
+}
+
+/// Report which external media inspection/frame tools are installed on `PATH` or standard folders.
+pub fn detect_tools() -> MediaTools {
+    status_from(&tool_paths())
+}
+
+/// Re-scan for installed media tools (e.g. right after installing one in-app) and clear stale probe entries.
+pub fn refresh_tools() -> MediaTools {
+    let found = scan_tools();
+    *TOOLS_CACHE.write() = Some(found.clone());
+    clear_cache();
+    status_from(&found)
 }
 
 /// True when any external video metadata tool (`ffprobe`, `mediainfo`, or `ffmpeg`) is installed.
@@ -784,7 +842,8 @@ pub fn next_frame_path(video: &Path) -> Result<PathBuf> {
 
 /// Extract a single full-resolution PNG frame at `percent` (0..=95) of the video's duration using `ffmpeg`.
 pub fn extract_frame(path: &Path, out_path: Option<&Path>, percent: u8) -> Result<PathBuf> {
-    let Some(ffmpeg) = tool_paths().ffmpeg.as_ref() else {
+    let tools = tool_paths();
+    let Some(ffmpeg) = tools.ffmpeg.as_ref() else {
         return Err(CoreError::Unsupported("ffmpeg is not installed"));
     };
     let dest = match out_path {

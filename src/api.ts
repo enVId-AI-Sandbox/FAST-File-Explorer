@@ -1070,6 +1070,13 @@ export interface DefaultFmStatus {
   limits: string[];
 }
 
+export interface MediaTools {
+  ffprobe: boolean;
+  ffmpeg: boolean;
+  mediainfo: boolean;
+  preferred: "ffprobe" | "mediainfo" | "ffmpeg" | null;
+}
+
 export interface AppInfo {
   os: "windows" | "macos" | "linux" | string;
   version: string;
@@ -1086,6 +1093,7 @@ export interface AppInfo {
   index: IndexStatus;
   thumbnailTypes: string[];
   rendering?: RenderingStatus;
+  mediaTools?: MediaTools;
 }
 
 export type TerminalMode = "here" | "home" | "driveRoot" | "admin";
@@ -1315,6 +1323,8 @@ export const api = {
   renameItem: (path: string, newName: string) => invoke<string>("rename_item", { path, newName }),
   renameBatch: (batchId: number, dir: string, rounds: RenameStep[][], tempPrefix?: string) =>
     invoke<RenameBatchResult>("rename_batch", { batchId, dir, rounds, tempPrefix: tempPrefix ?? null }),
+  extractVideoFrame: (path: string, percent?: number) =>
+    invoke<string>("extract_video_frame", { path, percent: percent ?? null }),
   renameByCopy: (path: string, newName: string) => claimed(invoke<number>("rename_by_copy", { path, newName })),
   createItem: (dir: string, name: string, folder: boolean) =>
     invoke<string>("create_item", { dir, name, folder }),

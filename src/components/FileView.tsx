@@ -5,6 +5,7 @@
 import { sk, skShift } from "../util/shortcutText";
 import { useChrome } from "../util/chrome";
 import { viewLevelOf } from "../util/viewLevel";
+import { VIDEO_EXTS } from "../util/thumbKinds";
 import { createNotice, createPacer, loadingNotice, recallVisit, refreshMinMs, rememberVisit } from "../util/progressive";
 import { wheelSteps } from "../util/zoomKeys";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -1492,6 +1493,46 @@ export function FileView({
           { id: "archive-zip", label: "Compress to ZIP", icon: "archive", run: () => void compressPaths(paths) },
           single && !single.isDir && !isArchiveLoc(path) && isArchiveName(single.name) && { id: "archive-here", label: "Extract here", icon: "archive", run: () => void extractArchive(fullPath(single.name), true) },
           single && !single.isDir && !isArchiveLoc(path) && isArchiveName(single.name) && { id: "archive-to", label: `Extract to "${single.name.replace(/(\.tar)?\.[^.]+$/i, "")}"`, icon: "archive", run: () => void extractArchive(fullPath(single.name), false) },
+          single &&
+            !single.isDir &&
+            !isRemote(path) &&
+            !isArchiveLoc(path) &&
+            VIDEO_EXTS.includes(single.name.split(".").pop()?.toLowerCase() ?? "") &&
+            info?.mediaTools?.ffmpeg && {
+              id: "video-extract-frame",
+              label: "Save frame as PNG",
+              icon: "image",
+              run: () => {
+                const target = fullPath(single.name);
+                const pct = adv<number>(settings, "thumbs.videoPercent");
+                void api
+                  .extractVideoFrame(target, pct)
+                  .then((made) => {
+                    useStore.setState({ pendingSelect: made, pendingSelectMore: [] });
+                    showToast(`Saved frame as ${baseName(made)}`);
+                  })
+                  .catch((e) => showToast(String(e)));
+              },
+            },
+          single &&
+            !single.isDir &&
+            !isRemote(path) &&
+            !isArchiveLoc(path) &&
+            VIDEO_EXTS.includes(single.name.split(".").pop()?.toLowerCase() ?? "") && {
+              id: "video-copy-info",
+              label: "Copy media info",
+              icon: "info",
+              run: () => {
+                void api
+                  .getDetails(fullPath(single.name))
+                  .then((det) => {
+                    const text = det.media.map((f) => `${f.label}: ${f.value}`).join("\n");
+                    if (!text) return showToast("No media metadata found.");
+                    return navigator.clipboard.writeText(text).then(() => showToast("Copied media info."));
+                  })
+                  .catch((e) => showToast(String(e)));
+              },
+            },
           { id: "cut", label: "Cut", shortcut: sk("cut"), icon: "cut", separatorBefore: true, run: () => setClipboard({ paths, op: "move" }) },
           { id: "copy", label: "Copy", shortcut: sk("copy"), icon: "copy", run: () => setClipboard({ paths, op: "copy" }) },
           single?.isDir && {

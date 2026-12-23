@@ -216,6 +216,7 @@ const answers: Record<string, (a: Record<string, unknown>) => unknown> = {
     const renamed = rounds.flat().map((s) => ({ from: s.from, to: s.to }));
     return { renamed, failed: 0, firstError: "" };
   },
+  extract_video_frame: (a) => `${String(a.path).replace(/\.[^.\\/]+$/, "")}_frame.png`,
   trash_restore: () => 1,
   trash_purge: () => 1,
   trash_empty: () => 3,

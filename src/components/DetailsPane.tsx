@@ -27,6 +27,7 @@ import {
   type LiveFile,
 } from "../util/liveFiles";
 import { formatCount, formatDate, formatDuration, formatSize, kindOf, typeLabel } from "../util/format";
+import { VIDEO_EXTS } from "../util/thumbKinds";
 import { baseName, dirKey, isArchiveLoc, isRemote, joinPath, maskAddresses, parentPath, parseLocation } from "../util/path";
 import {
   canAutoCalculateRemoteFolderSizes,
@@ -948,6 +949,7 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
   const drives = useStore((s) => s.drives);
   const connectionState = useStore((s) => s.connectionState);
   const os = useStore((s) => s.info?.os);
+  const mediaTools = useStore((s) => s.info?.mediaTools);
   const devicesLoaded = useStore((s) => s.devicesLoaded);
   const drivesLoaded = useStore((s) => s.drivesLoaded);
 
@@ -1459,6 +1461,46 @@ export function DetailsPane({ paths, embedded }: { paths?: string[]; embedded?: 
         {d.media.map((f) => (
           <Row key={f.label} label={f.label} value={f.value} />
         ))}
+        {!isDir &&
+          !isRemote(d.path) &&
+          !isArchiveLoc(d.path) &&
+          d.media.length > 0 &&
+          VIDEO_EXTS.includes(d.extension?.toLowerCase() ?? "") && (
+            <div className="details-row">
+              <dt>Video tools</dt>
+              <dd className="details-actions">
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    const text = d.media.map((f) => `${f.label}: ${f.value}`).join("\n");
+                    void navigator.clipboard
+                      .writeText(text)
+                      .then(() => useStore.getState().showToast("Copied media info."))
+                      .catch((e) => useStore.getState().showToast(String(e)));
+                  }}
+                >
+                  Copy media info
+                </button>
+                {mediaTools?.ffmpeg && (
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      const pct = adv<number>(settings, "thumbs.videoPercent");
+                      void api
+                        .extractVideoFrame(d.path, pct)
+                        .then((made) => {
+                          useStore.setState({ pendingSelect: made, pendingSelectMore: [] });
+                          useStore.getState().showToast(`Saved frame as ${baseName(made)}`);
+                        })
+                        .catch((e) => useStore.getState().showToast(String(e)));
+                    }}
+                  >
+                    Save frame as PNG
+                  </button>
+                )}
+              </dd>
+            </div>
+          )}
         <Row label="Link target" value={d.symlinkTarget} mono />
         <Row label="Read-only" value={d.readonly ? "Yes" : null} />
         <Row label="Hidden" value={d.hidden ? "Yes" : null} />

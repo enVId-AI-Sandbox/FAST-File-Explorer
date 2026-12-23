@@ -236,8 +236,17 @@ export const COLUMNS: ColumnDef[] = [
   d("frameSize", "Frame size", "Music and video", "text", 110),
   d("frameRate", "Frame rate", "Music and video", "text", 100),
   d("videoCodec", "Video codec", "Music and video", "text", 110),
+  d("videoProfile", "Video profile", "Music and video", "text", 110),
   d("videoBitrate", "Video bit rate", "Music and video", "text", 120),
+  d("hdr", "Color / HDR", "Music and video", "text", 120),
+  d("pixelFormat", "Pixel format", "Music and video", "text", 110),
+  d("rotation", "Rotation", "Music and video", "text", 80),
+  d("container", "Container", "Music and video", "text", 120),
   d("audioCodec", "Audio codec", "Music and video", "text", 110),
+  d("audioLangs", "Audio languages", "Music and video", "text", 120),
+  d("subtitles", "Subtitles", "Music and video", "text", 120),
+  d("chapters", "Chapters", "Music and video", "text", 100),
+  d("metadataEngine", "Metadata engine", "Music and video", "text", 110),
 ];
 
 export const COLUMN_GROUPS = ["Basic", "Name", "Dates", "Size", "Kind and flags", "File system", "Permissions", "Content", "Checksums", "Documents", "Programs", "Archives", "Pictures", "Music and video"];

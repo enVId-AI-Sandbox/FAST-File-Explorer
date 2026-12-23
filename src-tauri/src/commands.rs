@@ -7519,6 +7519,103 @@ fn which_program(name: &str) -> Option<PathBuf> {
         .or_else(|| ["/usr/sbin", "/usr/local/sbin", "/opt/homebrew/bin", r"C:\Program Files\smartmontools\bin"].iter().map(|d| Path::new(d).join(&exe)).find(|p| p.is_file()))
 }
 
+/// Re-scan for installed external media metadata tools (`ffprobe`, `ffmpeg`, `mediainfo`).
+#[tauri::command]
+pub async fn refresh_media_tools() -> CmdResult<fast_core::mediaprobe::MediaTools> {
+    blocking(|| Ok(fast_core::mediaprobe::refresh_tools())).await
+}
+
+/// Install an optional external media metadata tool (`"ffmpeg"` or `"mediainfo"`) using
+/// the OS package manager (`winget`, Homebrew, or Linux package manager). Returns updated status.
+#[tauri::command]
+pub async fn install_media_tool(tool: String) -> CmdResult<fast_core::mediaprobe::MediaTools> {
+    blocking(move || install_media_tool_now(&tool)).await
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn install_media_tool_now(_tool: &str) -> CmdResult<fast_core::mediaprobe::MediaTools> {
+    Err("External media tools are only supported on desktop.".to_string())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn install_media_tool_now(tool: &str) -> CmdResult<fast_core::mediaprobe::MediaTools> {
+    let (label, winget_id, brew_pkg, linux_pkg, manual) = match tool {
+        "ffmpeg" => (
+            "FFmpeg / ffprobe",
+            "Gyan.FFmpeg",
+            "ffmpeg",
+            "ffmpeg",
+            "Install FFmpeg from https://ffmpeg.org/download.html and try again.",
+        ),
+        "mediainfo" => (
+            "MediaInfo CLI",
+            "MediaArea.MediaInfo.CLI",
+            "media-info",
+            "mediainfo",
+            "Install MediaInfo CLI from https://mediaarea.net/en/MediaInfo/Download and try again.",
+        ),
+        other => return Err(format!("Unsupported media tool: {other}")),
+    };
+
+    let already = fast_core::mediaprobe::refresh_tools();
+    if (tool == "ffmpeg" && already.ffmpeg && already.ffprobe) || (tool == "mediainfo" && already.mediainfo) {
+        return Ok(already);
+    }
+
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("winget");
+        cmd.args(["install", "--id", winget_id, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"]);
+        fast_core::proc::quiet(&mut cmd);
+        let out = cmd.output().map_err(|_| format!("Windows' package installer (winget) is not available here. {manual}"))?;
+        if !out.status.success() {
+            let said = String::from_utf8_lossy(&out.stdout);
+            let said = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it did not finish").trim().to_string();
+            return Err(format!("Could not install {label}: {said}. {manual}"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = winget_id;
+        let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+            .iter()
+            .map(Path::new)
+            .find(|p| p.is_file())
+            .ok_or_else(|| format!("Homebrew is not installed. {manual}"))?;
+        let out = std::process::Command::new(brew).args(["install", brew_pkg]).output().map_err(err)?;
+        if !out.status.success() {
+            return Err(format!("Homebrew could not install {label}. {manual}"));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android"), not(target_os = "ios")))]
+    {
+        let _ = (winget_id, brew_pkg);
+        let plan: Option<(&str, Vec<&str>)> = [
+            ("/usr/bin/apt-get", vec!["install", "-y", linux_pkg]),
+            ("/usr/bin/dnf", vec!["install", "-y", linux_pkg]),
+            ("/usr/bin/pacman", vec!["-S", "--noconfirm", linux_pkg]),
+            ("/usr/bin/zypper", vec!["--non-interactive", "install", linux_pkg]),
+        ]
+        .into_iter()
+        .find(|(p, _)| Path::new(p).is_file());
+        let (program, args) = plan.ok_or_else(|| format!("No supported package manager was found. {manual}"))?;
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        match platform::run_elevated(Path::new(program), &args).map_err(err)? {
+            platform::Elevation::Declined => return Err("Administrator permission was not given.".to_string()),
+            platform::Elevation::Completed(0) => {}
+            platform::Elevation::Completed(_) => return Err(format!("The package manager could not install {label}. {manual}")),
+        }
+    }
+    let _ = (winget_id, brew_pkg, linux_pkg);
+
+    let updated = fast_core::mediaprobe::refresh_tools();
+    let found = (tool == "ffmpeg" && (updated.ffmpeg || updated.ffprobe)) || (tool == "mediainfo" && updated.mediainfo);
+    if !found {
+        return Err(format!("{label} installed, but the app could not find it yet. Restart the app and try again. {manual}"));
+    }
+    Ok(updated)
+}
+
 // ---------------------------------------------------------------------------
 // In-app passcodes for folders and drives
 // ---------------------------------------------------------------------------

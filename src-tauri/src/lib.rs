@@ -395,6 +395,8 @@ pub fn run() {
             tasks::autostart_set,
             commands::smartctl_installed,
             commands::install_smartmontools,
+            commands::refresh_media_tools,
+            commands::install_media_tool,
             commands::list_dir,
             commands::list_dir_cancel,
             smartclear::smart_clear_scan,

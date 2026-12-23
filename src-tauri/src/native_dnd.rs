@@ -490,8 +490,9 @@ mod imp {
     }
 
     #[cfg(test)]
-    #[path = "../../../../tests/rust/src-tauri/unit/native_dnd.rs"]
-    mod dnd_tests;
+    mod dnd_tests {
+        include!("../../tests/rust/src-tauri/unit/native_dnd.rs");
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

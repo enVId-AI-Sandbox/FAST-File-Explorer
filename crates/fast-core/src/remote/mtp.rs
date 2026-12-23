@@ -701,8 +701,9 @@ mod engine {
     }
 
     #[cfg(test)]
-    #[path = "../../../../../../tests/rust/fast-core/unit/remote/mtp.rs"]
-    mod tests;
+    mod tests {
+        include!("../../../../tests/rust/fast-core/unit/remote/mtp.rs");
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

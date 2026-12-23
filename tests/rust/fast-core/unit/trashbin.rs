@@ -87,3 +87,41 @@ fn finds_the_account_id_in_whoami_output() {
     assert_eq!(sid_from_whoami("\"DESKTOP-1\\me\",\"S-1-5-21-111-222-333-1001\"\r\n").as_deref(), Some("S-1-5-21-111-222-333-1001"));
     assert_eq!(sid_from_whoami("nothing"), None);
 }
+
+#[cfg(windows)]
+#[test]
+fn recycle_data_path_validation_rejects_unsafe_paths() {
+    let roots = vec![std::path::PathBuf::from(r"C:\$Recycle.Bin")];
+    let sid = Some("S-1-5-21-111-222-333-1001");
+    assert!(imp::is_safe_recycle_data_path(std::path::Path::new(r"C:\$Recycle.Bin\S-1-5-21-111-222-333-1001\$RABC123.pub"), &roots, sid));
+    // Case-insensitive match on Windows
+    assert!(imp::is_safe_recycle_data_path(std::path::Path::new(r"c:\$recycle.bin\s-1-5-21-111-222-333-1001\$Rxyz"), &roots, sid));
+    // Rejects wrong prefix, metadata file, empty rest, wrong SID, nested child, foreign root
+    assert!(!imp::is_safe_recycle_data_path(std::path::Path::new(r"C:\$Recycle.Bin\S-1-5-21-111-222-333-1001\$IABC123.pub"), &roots, sid));
+    assert!(!imp::is_safe_recycle_data_path(std::path::Path::new(r"C:\$Recycle.Bin\S-1-5-21-111-222-333-1001\$R"), &roots, sid));
+    assert!(!imp::is_safe_recycle_data_path(std::path::Path::new(r"C:\$Recycle.Bin\S-1-5-21-999\$RABC123.pub"), &roots, sid));
+    assert!(!imp::is_safe_recycle_data_path(std::path::Path::new(r"C:\$Recycle.Bin\S-1-5-21-111-222-333-1001\$RDIR\child"), &roots, sid));
+    assert!(!imp::is_safe_recycle_data_path(std::path::Path::new(r"C:\Users\me\secret.txt"), &roots, sid));
+    assert!(!imp::is_safe_recycle_data_path(std::path::Path::new(r"D:\$Recycle.Bin\S-1-5-21-111-222-333-1001\$RABC.txt"), &roots, sid));
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+#[test]
+fn force_remove_handles_readonly_files_nested_dirs_and_missing_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("folder/sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    let ro = nested.join("readonly.txt");
+    std::fs::write(&ro, b"locked").unwrap();
+    let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&ro, perms).unwrap();
+
+    let target = dir.path().join("folder");
+    let start = std::time::Instant::now();
+    imp::remove_entry_force(&target).unwrap();
+    assert!(!target.exists());
+    assert!(start.elapsed().as_millis() < 1000, "direct removal should be near-instant");
+    // Missing path is a clean no-op.
+    imp::remove_entry_force(&target).unwrap();
+}

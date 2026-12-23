@@ -156,7 +156,14 @@ mod imp {
                 for f in files.flatten() {
                     let name = f.file_name().to_string_lossy().into_owned();
                     let Some(rest) = name.strip_prefix("$I") else { continue };
+                    if rest.is_empty() {
+                        continue;
+                    }
                     let data = dir.path().join(format!("$R{rest}"));
+                    // Ignore orphaned `$I` metadata whose `$R` payload has already been removed.
+                    if data.symlink_metadata().is_err() {
+                        continue;
+                    }
                     if let Some(r) = std::fs::read(f.path()).ok().and_then(|b| parse_recycle_record(&b)) {
                         out.push((r, data));
                     }
@@ -164,6 +171,87 @@ mod imp {
             }
         }
         out
+    }
+
+    /// True only when `path` is a direct `$R*` child inside this user's own `$Recycle.Bin\<SID>` folder.
+    #[cfg(windows)]
+    pub(super) fn is_safe_recycle_data_path(path: &std::path::Path, roots: &[std::path::PathBuf], sid: Option<&str>) -> bool {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+        if name.len() <= 2 || !name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("$R")) {
+            return false;
+        }
+        let Some(sid_dir) = path.parent() else { return false };
+        let Some(sid_name) = sid_dir.file_name().and_then(|n| n.to_str()) else { return false };
+        if !sid_name.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("S-1-")) {
+            return false;
+        }
+        if sid.is_some_and(|s| !sid_name.eq_ignore_ascii_case(s)) {
+            return false;
+        }
+        let Some(bin_dir) = sid_dir.parent() else { return false };
+        let bin_s = bin_dir.to_string_lossy().to_lowercase();
+        roots.iter().any(|r| r.to_string_lossy().to_lowercase() == bin_s)
+    }
+
+    /// Clears read-only flags and removes a file or directory tree directly.
+    #[cfg(any(windows, unix))]
+    fn clear_readonly(path: &std::path::Path) {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            let mut perms = meta.permissions();
+            #[cfg(windows)]
+            #[allow(clippy::permissions_set_readonly_false)]
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = perms.mode();
+                let extra = if meta.is_dir() { 0o700 } else { 0o200 };
+                if mode & extra != extra {
+                    perms.set_mode(mode | extra);
+                    let _ = std::fs::set_permissions(path, perms);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(windows, unix))]
+    pub(super) fn remove_entry_force(path: &std::path::Path) -> std::io::Result<()> {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if meta.file_type().is_symlink() {
+            clear_readonly(path);
+            #[cfg(windows)]
+            {
+                if meta.is_dir() {
+                    return std::fs::remove_dir(path);
+                }
+            }
+            return std::fs::remove_file(path);
+        }
+        if meta.is_dir() {
+            clear_readonly(path);
+            if let Ok(rd) = std::fs::read_dir(path) {
+                for entry in rd.flatten() {
+                    let _ = remove_entry_force(&entry.path());
+                }
+            }
+            match std::fs::remove_dir(path) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    clear_readonly(path);
+                    std::fs::remove_dir_all(path)
+                }
+            }
+        } else {
+            clear_readonly(path);
+            std::fs::remove_file(path)
+        }
     }
 
     /// The list straight from the bin's own records: no question is put to the system for each item, so even a bin
@@ -197,8 +285,11 @@ mod imp {
 
     /// What the system itself lists, kept after the first time it is asked for: that is the slow question, so it is
     /// put once, in the background, while the person is still looking at the list, and acting on items is quick.
+    /// `SHELL_GEN` prevents a stale background warm from overwriting a newer invalidation after purge/restore/empty.
     #[cfg(windows)]
     static SHELL: parking_lot::Mutex<Option<Vec<trash::TrashItem>>> = parking_lot::Mutex::new(None);
+    #[cfg(windows)]
+    static SHELL_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     #[cfg(windows)]
     fn warm_shell_items() {
@@ -206,9 +297,12 @@ mod imp {
         if WARMING.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return; // already being asked
         }
-        std::thread::spawn(|| {
+        let gen = SHELL_GEN.load(std::sync::atomic::Ordering::Acquire);
+        std::thread::spawn(move || {
             if let Ok(v) = os_limited::list() {
-                *SHELL.lock() = Some(v);
+                if SHELL_GEN.load(std::sync::atomic::Ordering::Acquire) == gen {
+                    *SHELL.lock() = Some(v);
+                }
             }
             WARMING.store(false, std::sync::atomic::Ordering::Release);
         });
@@ -216,21 +310,28 @@ mod imp {
 
     fn shell_items() -> Result<Vec<trash::TrashItem>> {
         #[cfg(windows)]
-        if let Some(v) = SHELL.lock().clone() {
-            return Ok(v);
-        }
-        let v = os_limited::list().map_err(|e| CoreError::Invalid(format!("could not read the {}: {e}", LABEL)))?;
-        #[cfg(windows)]
         {
-            *SHELL.lock() = Some(v.clone());
+            let gen = SHELL_GEN.load(std::sync::atomic::Ordering::Acquire);
+            if let Some(v) = SHELL.lock().clone() {
+                return Ok(v);
+            }
+            let v = os_limited::list().map_err(|e| CoreError::Invalid(format!("could not read the {}: {e}", LABEL)))?;
+            if SHELL_GEN.load(std::sync::atomic::Ordering::Acquire) == gen {
+                *SHELL.lock() = Some(v.clone());
+            }
+            Ok(v)
         }
-        Ok(v)
+        #[cfg(not(windows))]
+        {
+            os_limited::list().map_err(|e| CoreError::Invalid(format!("could not read the {}: {e}", LABEL)))
+        }
     }
 
     /// What was listed is out of date once something is put back or deleted.
     fn forget_shell_items() {
         #[cfg(windows)]
         {
+            SHELL_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             *SHELL.lock() = None;
         }
     }
@@ -324,39 +425,153 @@ mod imp {
     }
 
     pub fn purge(ids: &[String]) -> Result<usize> {
-        let items = chosen(ids)?;
-        let n = items.len();
-        if n > 0 {
-            let done = os_limited::purge_all(items).map_err(|e| CoreError::Invalid(format!("could not delete the items: {e}")));
-            forget_shell_items();
-            done?;
+        let mut deleted = 0usize;
+        let mut fallback: Vec<String> = Vec::new();
+        let mut first_err: Option<CoreError> = None;
+
+        #[cfg(windows)]
+        {
+            let roots = bin_roots();
+            let sid = current_sid();
+            for id in ids {
+                let data = std::path::PathBuf::from(id);
+                if !is_safe_recycle_data_path(&data, &roots, sid.as_deref()) {
+                    fallback.push(id.clone());
+                    continue;
+                }
+                let rest = data.file_name().and_then(|n| n.to_str()).and_then(|s| s.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("$R")).then(|| &s[2..])).unwrap_or("");
+                let info = data.parent().map(|p| p.join(format!("$I{rest}")));
+                let had_data = data.symlink_metadata().is_ok();
+                let had_info = info.as_ref().is_some_and(|p| p.symlink_metadata().is_ok());
+                match remove_entry_force(&data) {
+                    Ok(()) => {
+                        if let Some(ref i) = info {
+                            let _ = remove_entry_force(i);
+                        }
+                        if had_data || had_info {
+                            deleted += 1;
+                        }
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(CoreError::Invalid(format!("could not delete {}: {e}", data.display())));
+                        }
+                        fallback.push(id.clone());
+                    }
+                }
+            }
         }
-        Ok(n)
+
+        #[cfg(not(windows))]
+        {
+            for id in ids {
+                let info = std::path::PathBuf::from(id);
+                let handled = (|| -> Option<std::io::Result<bool>> {
+                    let name = info.file_name()?.to_str()?;
+                    let stem = name.strip_suffix(".trashinfo")?;
+                    if stem.is_empty() || stem.contains('/') || stem.contains('\\') || stem == "." || stem == ".." {
+                        return None;
+                    }
+                    let info_dir = info.parent()?;
+                    if info_dir.file_name()?.to_str()? != "info" {
+                        return None;
+                    }
+                    let data = info_dir.parent()?.join("files").join(stem);
+                    let had_data = data.symlink_metadata().is_ok();
+                    let had_info = info.symlink_metadata().is_ok();
+                    if let Err(e) = remove_entry_force(&data) {
+                        return Some(Err(e));
+                    }
+                    if let Err(e) = remove_entry_force(&info) {
+                        return Some(Err(e));
+                    }
+                    Some(Ok(had_data || had_info))
+                })();
+                match handled {
+                    Some(Ok(true)) => deleted += 1,
+                    Some(Ok(false)) => {}
+                    Some(Err(e)) => {
+                        if first_err.is_none() {
+                            first_err = Some(CoreError::Invalid(format!("could not delete the item: {e}")));
+                        }
+                        fallback.push(id.clone());
+                    }
+                    None => fallback.push(id.clone()),
+                }
+            }
+        }
+
+        if !fallback.is_empty() {
+            let items = chosen(&fallback)?;
+            let n = items.len();
+            if n > 0 {
+                let done = os_limited::purge_all(items).map_err(|e| CoreError::Invalid(format!("could not delete the items: {e}")));
+                forget_shell_items();
+                done?;
+                deleted += n;
+            } else if deleted == 0 {
+                if let Some(e) = first_err {
+                    forget_shell_items();
+                    return Err(e);
+                }
+            }
+        }
+        forget_shell_items();
+        Ok(deleted)
     }
 
     pub fn empty() -> Result<usize> {
-        // Windows empties every drive's bin in one call; asking for each item first would take far longer.
+        // Windows empties every drive's bin in one call; then sweep any leftover `$R*`/`$I*` entries directly.
         #[cfg(windows)]
         {
             use windows_sys::Win32::UI::Shell::{SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND};
-            let n = fast_list().map_or(0, |l| l.len());
+            let before = windows_records().len();
             // SAFETY: no window and no path are given; the flags only switch off questions and sounds.
             let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) };
+            // Sweep any remaining `$R*`/`$I*` entries directly in this user's own SID folders.
+            let sid = current_sid();
+            let mut sweep_err: Option<std::io::Error> = None;
+            for bin in bin_roots() {
+                let Ok(sids) = std::fs::read_dir(&bin) else { continue };
+                for dir in sids.flatten() {
+                    if sid.as_deref().is_some_and(|s| !dir.file_name().to_string_lossy().eq_ignore_ascii_case(s)) {
+                        continue;
+                    }
+                    let Ok(files) = std::fs::read_dir(dir.path()) else { continue };
+                    for f in files.flatten() {
+                        let name = f.file_name().to_string_lossy().into_owned();
+                        if name.starts_with("$R") || name.starts_with("$I") {
+                            if let Err(e) = remove_entry_force(&f.path()) {
+                                if sweep_err.is_none() {
+                                    sweep_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             forget_shell_items();
-            // S_FALSE (1) is what it says when there was nothing to empty.
-            if hr < 0 {
+            let after = windows_records().len();
+            // S_FALSE (1) is what SHEmptyRecycleBinW says when there was nothing to empty.
+            if hr < 0 && after > 0 {
                 return Err(CoreError::Invalid(format!("could not empty the {}: error {:#x}", LABEL, hr)));
             }
-            Ok(n)
+            if let Some(e) = sweep_err {
+                if after > 0 {
+                    return Err(CoreError::Invalid(format!("could not empty all items from the {}: {e}", LABEL)));
+                }
+            }
+            Ok(before.saturating_sub(after))
         }
         #[cfg(not(windows))]
         {
             let items = os_limited::list().map_err(|e| CoreError::Invalid(format!("could not read the {}: {e}", LABEL)))?;
             let n = items.len();
             if n > 0 {
-                os_limited::purge_all(items).map_err(|e| CoreError::Invalid(format!("could not empty the {}: {e}", LABEL)))?;
+                let ids: Vec<String> = items.into_iter().map(|i| i.id.to_string_lossy().into_owned()).collect();
+                return purge(&ids);
             }
-            Ok(n)
+            Ok(0)
         }
     }
 

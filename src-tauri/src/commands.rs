@@ -5487,8 +5487,15 @@ pub async fn trash_restore(app: AppHandle, state: State<'_, Shared>, ids: Vec<St
 
 /// Delete items in the bin for good.
 #[tauri::command]
-pub async fn trash_purge(ids: Vec<String>) -> CmdResult<usize> {
-    blocking(move || fast_core::trashbin::purge(&ids).map_err(err)).await
+pub async fn trash_purge(state: State<'_, Shared>, ids: Vec<String>) -> CmdResult<usize> {
+    let st = state.inner().clone();
+    blocking(move || {
+        let paths: Vec<PathBuf> = ids.iter().map(PathBuf::from).collect();
+        let n = fast_core::trashbin::purge(&ids).map_err(err)?;
+        invalidate_subtrees(&st, &paths);
+        Ok(n)
+    })
+    .await
 }
 
 /// Empty the bin.

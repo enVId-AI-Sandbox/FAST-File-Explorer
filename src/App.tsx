@@ -709,7 +709,7 @@ function AppInner() {
             <SplitArea
               folder={loc.kind === "folder" ? loc.path : plainFolder(location)}
               allowed={loc.kind !== "folder" || (!isRemote(loc.path) && !isArchiveLoc(loc.path))}
-              mainTabs={splitCount > 1 ? <div className="pane-tabs split-main-tabs"><TabBar controls={false} vertical={false} /></div> : null}
+              mainTabs={splitCount > 1 ? <div className="pane-tabs split-main-tabs" data-pane-tabs={0}><TabBar controls={false} vertical={false} /></div> : null}
               main={
                 <ViewErrorBoundary
                   resetKey={`${location}|${adv<boolean>(settings, "view.miller") ? "m" : "s"}`}

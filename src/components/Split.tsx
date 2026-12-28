@@ -182,7 +182,11 @@ export function SplitArea({ main, mainTabs, folder, allowed }: { main: React.Rea
   };
 
   const style = (slot: number): React.CSSProperties => {
-    if (!placed) return { inset: 0 };
+    if (!placed) {
+      // When a preview collapses to one pane (e.g. dragging a pane's only tab to merge into the other),
+      // hide the emptied pane instead of rendering both panes stacked at inset: 0.
+      return slot === shownBase.tree ? { inset: 0 } : { display: "none" };
+    }
     const b = placed.panes[slot];
     return b ? { left: b.x, top: b.y, width: b.w, height: b.h } : { display: "none" };
   };

@@ -588,11 +588,11 @@ function MultiSummary({ paths }: { paths: string[] }) {
   if (!hasArchive) {
     if (!multi) {
       return (
-        <>
+        <div className="multi-summary">
           {title}
           <div className="loading-bar" />
           <p className="muted">Analyzing selection…</p>
-        </>
+        </div>
       );
     }
     const maxCat = Math.max(1, ...multi.categories.map((c) => c.bytes));

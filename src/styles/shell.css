@@ -2843,7 +2843,8 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
   animation: fe-band-out var(--anim-select, 48ms) var(--anim-ease, ease-in-out) forwards;
 }
 :root[data-motion="on"] .meter-fill {
-  transition: width var(--anim-mid, 140ms) var(--anim-ease, ease-in-out);
+  transition: width var(--anim-mid, 160ms) var(--anim-ease, ease-out);
+  will-change: width;
 }
 
 :root[data-motion="on"] .tab,
@@ -3059,10 +3060,17 @@ body[data-terminal-dragging] * { cursor: grabbing !important; }
 :root[data-motion="on"] .tab-group-swatch {
   transition: transform var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), opacity var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), background-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out), border-color var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
 }
-:root[data-motion="on"] .type-row,
 :root[data-motion="on"] .live-file-row,
 :root[data-motion="on"] .drive-card,
 :root[data-motion="on"] .pin-card,
 :root[data-motion="on"] .inspector-folder-row {
   animation: fe-from-bottom var(--anim-fast, 95ms) var(--anim-ease, ease-in-out);
+}
+/* Multi-select summary fades in once when entering multi-select; individual type rows stay steady
+   while their usage bar (.meter-fill) widths animate smoothly. */
+:root[data-motion="on"] .multi-summary {
+  animation: fe-from-bottom var(--anim-fast, 120ms) var(--anim-ease, ease-out);
+}
+:root[data-motion="on"] .details-pane .type-row {
+  animation: none;
 }

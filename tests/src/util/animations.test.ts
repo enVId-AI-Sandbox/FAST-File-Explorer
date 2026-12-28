@@ -206,3 +206,13 @@ describe("ease-in-out appear, selection, menu switch, resize & live measuring co
     expect(shellCss).toContain("animation: none !important;");
   });
 });
+
+describe("details pane multi-select animation stability", () => {
+  it("fades in .multi-summary once, disables per-row fade replay on .type-row, and animates .meter-fill width", () => {
+    expect(shellCss).toMatch(/:root\[data-motion="on"\]\s+\.multi-summary\s*\{[^}]*animation:\s*fe-from-bottom/);
+    expect(shellCss).toMatch(/:root\[data-motion="on"\]\s+\.details-pane\s+\.type-row\s*\{[^}]*animation:\s*none/);
+    expect(shellCss).toMatch(/:root\[data-motion="on"\]\s+\.meter-fill\s*\{[^}]*transition:\s*width\b/);
+    const rowAnimBlock = /:root\[data-motion="on"\]\s+\.live-file-row[\s\S]*?\}/m.exec(shellCss)?.[0] ?? "";
+    expect(rowAnimBlock).not.toContain(".type-row");
+  });
+});

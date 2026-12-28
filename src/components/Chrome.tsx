@@ -5,7 +5,8 @@ import { sk } from "../util/shortcutText";
 import { shellFor } from "../util/shellWords";
 import { viewLevelOf } from "../util/viewLevel";
 import { getAppZoom, toZoomCss } from "../util/appZoom";
-import { focusedFolder, paneCommand } from "../split/state";
+import { dropOnPanes, endHover, focusedFolder, focusPane, hoverPanes, navigatePane, paneCommand, stepPane, useSplit } from "../split/state";
+import { leaves as splitLeaves } from "../util/splitLayout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Select } from "./CustomSelect";
@@ -75,7 +76,6 @@ import { iconMenuItems } from "./IconPicker";
 import { usePulse } from "../util/pulse";
 import { SIDEBAR_LIMITS } from "../util/limits";
 import { splitMenuItems } from "./Split";
-import { dropOnPanes, endHover, hoverPanes } from "../split/state";
 import { driveSlot } from "../util/customIcons";
 import { deviceSlot, deviceTarget, driveTarget, iconTarget, serverSlot } from "../util/iconTarget";
 import { SETTING as LAYOUT_KEY, isDefault as layoutIsDefault, moveNav, parseLayout, placed, serializeLayout, zoneOf, type NavId, type Zone } from "../util/sideLayout";
@@ -764,6 +764,20 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
   const has = (p: ToolbarPart) => parts.includes(p);
   const controlsSide = useStore((st) => (adv<string>(st.settings, "ui.windowControlsSide") === "left" ? "left" : "right"));
   const tab = useStore((s) => s.tabs.find((t) => t.id === s.activeTab));
+  const splitAllowed = useSplit((s) => s.allowed);
+  const splitCount = useSplit((s) => splitLeaves(s.tree).length);
+  const focusedSlot = useSplit((s) => {
+    const open = new Set(splitLeaves(s.tree));
+    return s.history.find((h) => open.has(h)) ?? 0;
+  });
+  const splitTab = useSplit((s) => {
+    const open = new Set(splitLeaves(s.tree));
+    const slot = s.history.find((h) => open.has(h)) ?? 0;
+    if (slot === 0) return undefined;
+    const p = s.panes[slot];
+    return p ? (p.tabs.find((t) => t.id === p.active) ?? p.tabs[0]) : undefined;
+  });
+  const trackingSplit = splitAllowed && splitCount > 1 && focusedSlot > 0 && !!splitTab;
   const info = useStore((s) => s.info);
   const drives = useStore((s) => s.drives);
   const devices = useStore((s) => s.devices);
@@ -779,13 +793,39 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
   const [boxFocused, setBoxFocused] = useState(false);
   const historyLimit = adv<number>(settings, "search.historyLimit");
 
-  const location = tab?.location ?? HOME;
+  const location = trackingSplit ? splitTab.path : (tab?.location ?? HOME);
   const loc = parseLocation(location);
   const folder = loc.kind === "folder" ? loc.path : null;
   // The refresh button turns for a moment after a refresh, so it is clear it happened.
   const refreshedAt = useStore((st) => st.refreshedAt);
   const spinning = usePulse(refreshedAt, 900);
-  const up = folder ? (parentPath(folder) ?? THIS_PC) : null;
+  const up = folder ? (parentPath(folder) ?? (trackingSplit ? null : THIS_PC)) : null;
+  const canBack = trackingSplit ? splitTab.back.length > 0 : !!tab && tab.historyIndex > 0;
+  const canForward = trackingSplit ? splitTab.fwd.length > 0 : !!tab && tab.historyIndex < tab.history.length - 1;
+  const goBack = () => {
+    if (trackingSplit) stepPane(focusedSlot, -1);
+    else back();
+  };
+  const goForward = () => {
+    if (trackingSplit) stepPane(focusedSlot, 1);
+    else forward();
+  };
+  const doRefresh = () => {
+    if (trackingSplit) useStore.getState().bumpDirs([splitTab.path], { refresh: true });
+    else useStore.getState().refreshTab();
+  };
+  const navTo = (dest: string) => {
+    if (trackingSplit && !isAppLocation(dest) && !isRemote(dest) && !isArchiveLoc(dest)) {
+      navigatePane(focusedSlot, dest);
+    } else {
+      if (trackingSplit) focusPane(0);
+      navigate(dest);
+    }
+  };
+  const goUp = () => {
+    if (!up) return;
+    navTo(up);
+  };
 
   // The search box mirrors the query when a search tab is showing.
   const [query, setQuery] = useState("");
@@ -968,16 +1008,16 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
       {controls && controlsSide === "left" && <HeaderControls />}
       {has("nav") && (
       <div className="nav-buttons">
-        <button aria-label="Back" title={tipKey("Back", "back")} disabled={!tab || tab.historyIndex === 0} onClick={back}>
+        <button aria-label="Back" title={tipKey("Back", "back")} disabled={!canBack} onClick={goBack}>
           <Icon name="back" />
         </button>
-        <button aria-label="Forward" title={tipKey("Forward", "forward")} disabled={!tab || tab.historyIndex >= tab.history.length - 1} onClick={forward}>
+        <button aria-label="Forward" title={tipKey("Forward", "forward")} disabled={!canForward} onClick={goForward}>
           <Icon name="forward" />
         </button>
-        <button aria-label="Up" data-nav="up" title={up ? tipKey(`Up to "${tabTitle(up)}"`, "goUp") : tipKey("Up", "goUp")} disabled={!up} onClick={() => up && navigate(up)}>
+        <button aria-label="Up" data-nav="up" title={up ? tipKey(`Up to "${tabTitle(up)}"`, "goUp") : tipKey("Up", "goUp")} disabled={!up} onClick={goUp}>
           <Icon name="up" />
         </button>
-        <button aria-label="Refresh" data-nav="refresh" data-spinning={spinning} title={`Refresh (${[sk("refresh"), sk("refreshAlt")].filter(Boolean).join(" or ")})`} onClick={() => useStore.getState().refreshTab()}>
+        <button aria-label="Refresh" data-nav="refresh" data-spinning={spinning} title={`Refresh (${[sk("refresh"), sk("refreshAlt")].filter(Boolean).join(" or ")})`} onClick={doRefresh}>
           <Icon name="refresh" />
         </button>
       </div>
@@ -1015,7 +1055,7 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
                 const typed = e.currentTarget.value.trim();
                 if (isRemote(typed)) {
                   // A server address: opens it, asking for the login if needed.
-                  navigate(typed);
+                  navTo(typed);
                   setEditing(false);
                   return;
                 }
@@ -1032,13 +1072,13 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
                 void api
                   .resolvePath(typed)
                   .then((r) => {
-                    if (!r.isDir && isArchiveFile(r.path) && adv<boolean>(settings, "files.openArchives")) navigate(archiveUrl(r.path));
-                    else if (r.isDir) navigate(r.path);
+                    if (!r.isDir && isArchiveFile(r.path) && adv<boolean>(settings, "files.openArchives")) navTo(archiveUrl(r.path));
+                    else if (r.isDir) navTo(r.path);
                     else {
                       // A file: show its folder with the file selected.
                       const dir = parentPath(r.path);
                       if (dir) {
-                        navigate(dir);
+                        navTo(dir);
                         useStore.setState({ pendingSelect: r.path });
                       }
                     }
@@ -1047,7 +1087,7 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
                   .catch((err) => {
                     // Not on disk as typed: perhaps it goes through an archive (a.zip/docs).
                     if (viaArchive) {
-                      navigate(viaArchive);
+                      navTo(viaArchive);
                       setEditing(false);
                     } else showToast(String(err));
                   });
@@ -1070,7 +1110,7 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
                     title={dis ? `${disconnectedBannerCopy(dis).title} — ${RECONNECT_COPY_WARNING}` : c.label || undefined}
                     onClick={(e) => {
                       e.stopPropagation();
-                      navigate(c.path);
+                      navTo(c.path);
                     }}
                   >
                     {c.icon ? <Icon name={c.icon} size={14} /> : <span className="crumb-label">{c.label}</span>}

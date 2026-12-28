@@ -64,7 +64,7 @@ function previewOf(tree: Node, drag: ReturnType<typeof useSplit.getState>["drag"
   return { tree: insertPane(base, z.target, z.side, GHOST), merge: null };
 }
 
-export function SplitArea({ main, mainTabs, folder, allowed }: { main: React.ReactNode; mainTabs?: React.ReactNode; folder: string; allowed: boolean }) {
+export function SplitArea({ main, mainTabs, mainNavBar, folder, allowed }: { main: React.ReactNode; mainTabs?: React.ReactNode; mainNavBar?: React.ReactNode; folder: string; allowed: boolean }) {
   const settings = useStore((s) => s.settings);
   const tree = useSplit((s) => s.tree);
   const panes = useSplit((s) => s.panes);
@@ -219,9 +219,10 @@ export function SplitArea({ main, mainTabs, folder, allowed }: { main: React.Rea
           }
         >
           {slot === 0 ? (
-            count > 1 && mainTabs ? (
+            count > 1 && (mainTabs || mainNavBar) ? (
               <div className="split-main-pane">
                 {mainTabs}
+                {mainNavBar}
                 <div className="split-main-body">{main}</div>
               </div>
             ) : (

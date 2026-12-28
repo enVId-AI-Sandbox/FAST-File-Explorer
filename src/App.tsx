@@ -22,7 +22,7 @@ import { IconContextMenu, IconPickerDialog } from "./components/IconPicker";
 import { GlobalContextMenu } from "./components/ContextMenu";
 import { ChooseDetails } from "./components/ChooseDetails";
 import { openTools } from "./components/toolsOpen";
-import { MillerColumns } from "./components/Panes";
+import { MillerColumns, PaneNavBar } from "./components/Panes";
 import { SplitArea } from "./components/Split";
 import { MergeOffer } from "./components/MergeOffer";
 import { handOver, useMerge } from "./util/mergeWindows";
@@ -42,9 +42,9 @@ import { commandById, commandsFor, commandsForSequence, comboOf, hasSequencePref
 import { noteFsActivity, startLiveTracker, useLive } from "./util/liveFiles";
 import { barAtElement, stepBarScale, type ZoomableBar } from "./util/barZoom";
 import { wheelSteps } from "./util/zoomKeys";
-import { ask, deletePaths, onJobFinished, redoLast, showProperties, undoLast, useStore } from "./store";
+import { ask, deletePaths, onJobFinished, redoLast, showProperties, tabTitle, undoLast, useStore } from "./store";
 import { useAppearance } from "./useAppearance";
-import { HOME, THIS_PC, isAppLocation, isArchiveLoc, isRemote, isSshLoc, parentPath, parseLocation, searchLocation } from "./util/path";
+import { HOME, THIS_PC, archiveDisplay, isAppLocation, isArchiveLoc, isRemote, isSshLoc, parentPath, parseLocation, searchLocation } from "./util/path";
 import { Tooltips } from "./components/Tooltip";
 import { listenForExternalDrops } from "./externalDrop";
 import { panelsAt, type PanelId } from "./util/layout";
@@ -102,7 +102,8 @@ function AppInner() {
   }, []);
   useT(); // keeps the page language (and every label) in step with the language setting
   const ready = useStore((s) => s.ready);
-  const location = useStore((s) => s.tabs.find((t) => t.id === s.activeTab)?.location);
+  const mainTab = useStore((s) => s.tabs.find((t) => t.id === s.activeTab));
+  const location = mainTab?.location;
   const settingsOpen = useStore((s) => s.settingsOpen);
   const setupOpen = useStore((s) => s.setupOpen);
   const metricsOpen = useStore((s) => s.metricsOpen);
@@ -509,6 +510,38 @@ function AppInner() {
         return;
       }
       pendingSeq = null;
+      // When split view uses per-pane navigation bars, the top Toolbar is unmounted; handle nav shortcuts here.
+      const splitPerPane = splitLeaves(useSplit.getState().tree).length > 1 && useSplit.getState().allowed && adv<string>(s.settings, "split.navBarMode") === "perPane";
+      const navCmd = splitPerPane ? commandsFor(s.settings, e).find((id) => commandById(id)?.scope === "nav") ?? null : null;
+      if (navCmd && !(e.target as HTMLElement | null)?.closest?.(".term-body, .xterm")) {
+        if (navCmd === "focusAddress" || navCmd === "focusAddressAlt" || navCmd === "focusAddressF4") {
+          if (!(typing && e.key === "F4")) {
+            e.preventDefault();
+            if (!paneCommand(navCmd)) {
+              const el = document.querySelector<HTMLInputElement>('[data-pane-path="0"]');
+              el?.focus();
+              el?.select();
+            }
+            return;
+          }
+        } else if (navCmd === "back" && !(typing && !e.altKey && !e.ctrlKey && !e.metaKey)) {
+          e.preventDefault();
+          if (!paneCommand("back")) s.back();
+          return;
+        } else if (navCmd === "forward" && !(typing && !e.altKey && !e.ctrlKey && !e.metaKey)) {
+          e.preventDefault();
+          if (!paneCommand("forward")) s.forward();
+          return;
+        } else if (navCmd === "goUp" && !(typing && !e.altKey && !e.ctrlKey && !e.metaKey)) {
+          e.preventDefault();
+          if (!paneCommand("goUp")) {
+            const locNow = parseLocation(s.tabs.find((t) => t.id === s.activeTab)?.location ?? HOME);
+            const up = locNow.kind === "folder" ? (parentPath(locNow.path) ?? THIS_PC) : null;
+            if (up) s.navigate(up);
+          }
+          return;
+        }
+      }
       // Undo and Redo work wherever the focus is (a dialog that just closed leaves none), except while typing,
       // where the text box has its own undo. Their keys are the ones set in Settings > Advanced > Keyboard.
       const command = commandsFor(s.settings, e).find((id) => commandById(id)?.scope === "app") ?? null;
@@ -651,11 +684,16 @@ function AppInner() {
     );
 
   const loc = parseLocation(location);
+  const splitNavMode = adv<string>(settings, "split.navBarMode");
+  const hideAddress = splitCount > 1 && splitNavMode === "perPane";
+  const mainUp = loc.kind === "folder" ? (parentPath(loc.path) ?? THIS_PC) : null;
   const winChrome = isWindowsChrome(chrome);
   const hideSingleTab = !winChrome && chrome !== "simplified";
   // When split is active, slot 0 renders its own tab bar inside its split leaf (matching slots 1..7),
   // so the global top bar yields to CaptionStrip for window controls.
-  const topFirst = panelsAt(layout, "top").filter((id) => !(id === "tabs" && ((hideSingleTab && tabCount < 2) || splitCount > 1)))[0];
+  const topFirst = panelsAt(layout, "top").filter(
+    (id) => !(id === "tabs" && ((hideSingleTab && tabCount < 2) || splitCount > 1)) && !(id === "address" && hideAddress)
+  )[0];
   const tabsOwnWindowButtons = topFirst === "tabs";
   // The Finder-like and GNOME-like windows put the window buttons in the header row.
   const headerOwnsControls = !winChrome && topFirst === "address" && !layout.address.collapsed;
@@ -669,6 +707,7 @@ function AppInner() {
         if (hideSingleTab && tabCount < 2) return null;
         return <TabBar controls={tabsOwnWindowButtons && dock === "top"} vertical={vertical} />;
       case "address":
+        if (hideAddress) return null;
         if (chrome === "macos" || chrome === "mac-glass" || chrome === "mac-classic")
           return <Toolbar parts={["nav", "title", "search"]} controls={headerOwnsControls} extra={<CommandBar onFilter={setFilterAnchor} only={["view", "sort", "share", "settings", "more"]} iconOnly />} />;
         if (chrome === "linux")
@@ -710,6 +749,23 @@ function AppInner() {
               folder={loc.kind === "folder" ? loc.path : plainFolder(location)}
               allowed={loc.kind !== "folder" || (!isRemote(loc.path) && !isArchiveLoc(loc.path))}
               mainTabs={splitCount > 1 ? <div className="pane-tabs split-main-tabs" data-pane-tabs={0}><TabBar controls={false} vertical={false} /></div> : null}
+              mainNavBar={
+                splitCount > 1 && splitNavMode === "perPane" ? (
+                  <PaneNavBar
+                    slot={0}
+                    resetKey={mainTab?.id}
+                    path={loc.kind === "folder" ? loc.path : location}
+                    displayPath={loc.kind === "folder" ? archiveDisplay(loc.path) : tabTitle(location)}
+                    canBack={!!mainTab && mainTab.historyIndex > 0}
+                    canForward={!!mainTab && mainTab.historyIndex < mainTab.history.length - 1}
+                    canUp={!!mainUp}
+                    onBack={() => useStore.getState().back()}
+                    onForward={() => useStore.getState().forward()}
+                    onUp={() => mainUp && useStore.getState().navigate(mainUp)}
+                    onNavigate={(p) => useStore.getState().navigate(p)}
+                  />
+                ) : null
+              }
               main={
                 <ViewErrorBoundary
                   resetKey={`${location}|${adv<boolean>(settings, "view.miller") ? "m" : "s"}`}

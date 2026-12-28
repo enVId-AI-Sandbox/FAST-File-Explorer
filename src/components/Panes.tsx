@@ -85,21 +85,80 @@ function useFolder(path: string | null) {
 
 // ---- The extra panes ----------------------------------------------------------------------------------
 
+/** Reusable individual navigation bar rendered inside each split pane when `split.navBarMode === "perPane"`. */
+export function PaneNavBar({
+  slot,
+  resetKey,
+  path,
+  displayPath,
+  canBack,
+  canForward,
+  canUp,
+  onBack,
+  onForward,
+  onUp,
+  onNavigate,
+  onSync,
+}: {
+  slot: number;
+  resetKey?: string;
+  path: string;
+  displayPath?: string;
+  canBack: boolean;
+  canForward: boolean;
+  canUp: boolean;
+  onBack: () => void;
+  onForward: () => void;
+  onUp: () => void;
+  onNavigate: (path: string) => void;
+  onSync?: () => void;
+}) {
+  const shown = displayPath ?? path;
+  const [typed, setTyped] = useState(shown);
+  useEffect(() => {
+    setTyped(shown);
+  }, [resetKey, path, shown]);
+
+  return (
+    <div className="second-pane-bar" data-pane-nav={slot}>
+      <button className="icon-button" aria-label="Back" title="Back (Alt+Left)" disabled={!canBack} onClick={onBack}><Icon name="back" size={14} /></button>
+      <button className="icon-button" aria-label="Forward" title="Forward (Alt+Right)" disabled={!canForward} onClick={onForward}><Icon name="forward" size={14} /></button>
+      <button className="icon-button" aria-label="Up one level" title="Up (Backspace)" disabled={!canUp} onClick={onUp}><Icon name="up" size={14} /></button>
+      <input
+        className="text-input second-pane-path"
+        data-pane-path={slot}
+        aria-label={`Folder of pane ${slot + 1}`}
+        value={typed}
+        spellCheck={false}
+        onChange={(e) => setTyped(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.stopPropagation();
+            const next = typed.trim();
+            if (next) onNavigate(next);
+          } else {
+            e.stopPropagation();
+          }
+        }}
+      />
+      {onSync && (
+        <button className="icon-button" aria-label="Show the folder of the main file list" title="Same folder as the main file list" onClick={onSync}>=</button>
+      )}
+    </div>
+  );
+}
+
 /** An extra pane of the split view (slot 1 to 7) with full FileView parity (virtualization, view modes, thumbnails, copy/cut/paste, rename, drag-and-drop, context menus). */
 export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: string }) {
   const tab = useSplit((s) => {
     const p = s.panes[slot];
     return p ? (p.tabs.find((t) => t.id === p.active) ?? p.tabs[0]) : undefined;
   });
+  const navBarMode = useStore((s) => adv<string>(s.settings, "split.navBarMode"));
   const path = tab?.path ?? leftFolder;
   const tabId = tab?.id ?? "";
-  const [typed, setTyped] = useState(path);
   const root = useRef<HTMLDivElement>(null);
   const store = useStore.getState;
-
-  useEffect(() => {
-    setTyped(path);
-  }, [tabId, path]);
 
   const go = useCallback((p: string) => navigatePane(slot, p), [slot]);
   const up = () => {
@@ -149,27 +208,21 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
       aria-label={`Pane ${slot + 1}`}
     >
       <PaneTabs slot={slot} />
-      <div className="second-pane-bar">
-        <button className="icon-button" aria-label="Back" title="Back (Alt+Left)" disabled={!tab?.back.length} onClick={() => stepPane(slot, -1)}><Icon name="back" size={14} /></button>
-        <button className="icon-button" aria-label="Forward" title="Forward (Alt+Right)" disabled={!tab?.fwd.length} onClick={() => stepPane(slot, 1)}><Icon name="forward" size={14} /></button>
-        <button className="icon-button" aria-label="Up one level" title="Up (Backspace)" disabled={!parentPath(path)} onClick={up}><Icon name="up" size={14} /></button>
-        <input
-          className="text-input second-pane-path"
-          aria-label={`Folder of pane ${slot + 1}`}
-          value={typed}
-          spellCheck={false}
-          onChange={(e) => setTyped(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.stopPropagation();
-              go(typed);
-            } else {
-              e.stopPropagation();
-            }
-          }}
+      {navBarMode === "perPane" && (
+        <PaneNavBar
+          slot={slot}
+          resetKey={tabId}
+          path={path}
+          canBack={!!tab?.back.length}
+          canForward={!!tab?.fwd.length}
+          canUp={!!parentPath(path)}
+          onBack={() => stepPane(slot, -1)}
+          onForward={() => stepPane(slot, 1)}
+          onUp={up}
+          onNavigate={go}
+          onSync={() => go(leftFolder)}
         />
-        <button className="icon-button" aria-label="Show the folder of the main file list" title="Same folder as the main file list" onClick={() => go(leftFolder)}>=</button>
-      </div>
+      )}
       <div className="second-pane-actions">
         <button title="Copy selected items into this pane's folder" onClick={() => transfer("copy", "main")}>← Copy</button>
         <button title="Move selected items into this pane's folder" onClick={() => transfer("move", "main")}>← Move</button>

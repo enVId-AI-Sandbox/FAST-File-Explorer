@@ -11,17 +11,29 @@ function entryKey(name: string, listPath: string): string {
 
 /** Optimistically update a cached `Listing` when an item in that folder is renamed. */
 export function patchListingRename(listing: Listing, fromPath: string, toPath: string): Listing {
-  const parent = parentPath(toPath) ?? parentPath(fromPath);
-  if (!parent || dirKey(listing.path) !== dirKey(parent)) return listing;
-  const oldName = baseName(fromPath);
-  const newName = baseName(toPath);
-  if (!oldName || !newName) return listing;
-  const oldKey = entryKey(oldName, listing.path);
+  return patchListingRenames(listing, [{ from: fromPath, to: toPath }]);
+}
+
+/** Optimistically apply multiple renames simultaneously (safe for chains `a->b, b->c` and swaps `a<->b`). */
+export function patchListingRenames(listing: Listing, pairs: { from: string; to: string }[]): Listing {
+  if (!pairs.length) return listing;
+  const listKey = dirKey(listing.path);
+  const renames = new Map<string, string>();
+  for (const pair of pairs) {
+    const parent = parentPath(pair.to) ?? parentPath(pair.from);
+    if (!parent || dirKey(parent) !== listKey) continue;
+    const oldName = baseName(pair.from);
+    const newName = baseName(pair.to);
+    if (!oldName || !newName) continue;
+    renames.set(entryKey(oldName, listing.path), newName);
+  }
+  if (!renames.size) return listing;
   let changed = false;
   const entries = listing.entries.map((entry) => {
-    if (entryKey(entry.name, listing.path) !== oldKey) return entry;
+    const nextName = renames.get(entryKey(entry.name, listing.path));
+    if (!nextName || nextName === entry.name) return entry;
     changed = true;
-    return { ...entry, name: newName };
+    return { ...entry, name: nextName };
   });
   return changed ? { ...listing, entries } : listing;
 }

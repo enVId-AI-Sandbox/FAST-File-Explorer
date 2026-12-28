@@ -54,7 +54,7 @@ import { orderRenames, type RenameInput, type RenamePlan } from "./util/batchRen
 import { formatDate, formatDuration, formatSize, steadyFraction } from "./util/format";
 import { flushBoot, readBoot, writeBoot, type Boot } from "./util/bootCache";
 import { HOME, THIS_PC, trashLabel, splitArchive, baseName, dirKey, insideArchive, isInside, isAppLocation, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, joinPath, parentPath, parseLocation } from "./util/path";
-import { patchListingAdd, patchListingRemove, patchListingRename } from "./util/listingPatch";
+import { patchListingAdd, patchListingRemove, patchListingRename, patchListingRenames } from "./util/listingPatch";
 import { classifyRemoteFile } from "./util/remoteFileKind";
 import { moveGroupBlock } from "./util/tabs";
 import { resetSize, zoomBy, type ZoomState } from "./util/viewZoom";
@@ -65,6 +65,7 @@ import { isFiltering } from "./util/filter";
 import {
   clearFolderSelections,
   getAllSelectedPaths,
+  getFolderSelection,
   rememberFolderSelection,
   removeSelectedPaths,
   renameSelectedPath,
@@ -3065,6 +3066,17 @@ export async function applyRenames(
     });
   }
 
+  // Snapshot selection before invoking rename_batch because the backend emits fs-changed before returning.
+  const dirKeyHere = dirKey(dir);
+  const nameKey = (n: string) => (/^[a-zA-Z]:/.test(dir) || dir.startsWith("\\\\") ? n.toLowerCase() : n);
+  const beforeSelected = new Set<string>(getFolderSelection(dir));
+  for (const p of s.selection) {
+    if (dirKey(parentPath(p) ?? "") === dirKeyHere) {
+      const n = baseName(p);
+      if (n) beforeSelected.add(n);
+    }
+  }
+
   onProgress?.({ done: 0, total, failed: 0, current: "" });
   const batchId = nextRenameBatchId++;
   let unlisten: (() => void) | undefined;
@@ -3099,8 +3111,24 @@ export async function applyRenames(
     .filter(({ from, to }) => finalName.get(from) === to)
     .map(({ from, to }) => ({ from: joinPath(dir, from), to: joinPath(dir, to) }));
   if (pairs.length) {
-    for (const pair of pairs) replaceSelectionPath(pair.from, pair.to);
-    patchCachedDir((l) => pairs.reduce((acc, pair) => patchListingRename(acc, pair.from, pair.to), l), [dir]);
+    // Build the final selected set simultaneously so chains (a->b, b->c), swaps (a<->b), and
+    // fs-changed events racing ahead of rename_batch return never drop renamed items from selection.
+    const renamedFromKeys = new Set(pairs.map((p) => nameKey(baseName(p.from))));
+    const finalNameSet = new Set<string>();
+    for (const oldName of beforeSelected) {
+      if (!renamedFromKeys.has(nameKey(oldName))) finalNameSet.add(oldName);
+    }
+    for (const pair of pairs) {
+      finalNameSet.add(baseName(pair.to));
+    }
+    const finalPaths = [...finalNameSet].map((n) => joinPath(dir, n));
+    rememberFolderSelection(dir, finalNameSet);
+    patchCachedDir((l) => patchListingRenames(l, pairs), [dir]);
+    useStore.setState({
+      selection: finalPaths,
+      pendingSelect: finalPaths[0] ?? null,
+      pendingSelectMore: finalPaths.slice(1),
+    });
   }
   s.bumpDirs([dir]);
   if (failed) s.showToast(`${failed} item${failed === 1 ? "" : "s"} could not be renamed. ${firstError}`);

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildBreadcrumbs } from "../../../src/components/AddressBreadcrumbs";
 import { ADVANCED } from "../../../src/settings/advanced";
 import { SETTINGS } from "../../../src/settings/schema";
 import { useStore } from "../../../src/store";
@@ -138,5 +139,45 @@ describe("split navBarMode setting & tab history preservation", () => {
     expect(app).toContain('const hideAddress = splitCount > 1 && splitNavMode === "perPane"');
     expect(app).toContain('if (hideAddress) return null;');
     expect(app).toContain('!(id === "address" && hideAddress)');
+  });
+
+  it("builds clickable ancestor breadcrumbs for split pane paths and wires editing shortcut focus", async () => {
+    const trail = buildBreadcrumbs({
+      location: "U:\\Erick Tran\\Games\\Roblox - Topic\\Tower Battles\\old vids",
+      drives: [
+        {
+          mount: "U:\\",
+          name: "media",
+          fs: "NTFS",
+          total: 1000,
+          free: 500,
+          kind: "fixed",
+          removable: false,
+        } as never,
+      ],
+      appearance: { hideNetworkAddress: true } as never,
+      thisPcLabel: "This PC",
+      titleFor: (loc) => loc,
+    });
+    expect(trail.map((c) => c.path)).toEqual([
+      "fast://thispc",
+      "fast://thispc",
+      "U:\\",
+      "U:\\Erick Tran",
+      "U:\\Erick Tran\\Games",
+      "U:\\Erick Tran\\Games\\Roblox - Topic",
+      "U:\\Erick Tran\\Games\\Roblox - Topic\\Tower Battles",
+      "U:\\Erick Tran\\Games\\Roblox - Topic\\Tower Battles\\old vids",
+    ]);
+
+    const nodeFs = "node:fs";
+    const fs = await import(/* @vite-ignore */ nodeFs);
+    const panes = fs.readFileSync(new URL("../../../src/components/Panes.tsx", import.meta.url), "utf8") as string;
+    const splitState = fs.readFileSync(new URL("../../../src/split/state.ts", import.meta.url), "utf8") as string;
+    const app = fs.readFileSync(new URL("../../../src/App.tsx", import.meta.url), "utf8") as string;
+    expect(panes).toContain("<AddressBreadcrumbs");
+    expect(panes).toContain("fast:focus-pane-address");
+    expect(splitState).toContain("fast:focus-pane-address");
+    expect(app).toContain("fast:focus-pane-address");
   });
 });

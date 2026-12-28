@@ -3,6 +3,7 @@
 import { isTooBig, stageRemote } from "./util/stageRemote";
 import { isMobileOs, openOutside } from "./util/native";
 import { clearInstantListingCache, evictInstantListing, evictInstantSubtrees, hydrateBootListing, patchInstantListing, putInstantListing, trimInstantListingCache } from "./util/instantListingCache";
+import { forgetTabScrolls, shiftTabScrolls, truncateTabScrollsAfter } from "./util/scrollMemory";
 import { clearSessionSizes } from "./util/sessionFolderSizes";
 import { clearFolderFillCache } from "./util/folderFill";
 import { forgetSniffed } from "./util/sniffCache";
@@ -506,7 +507,13 @@ function rememberClosed(tab: Tab, index: number) {
   if (keep <= 0) return;
   // A tab still on a start page with no history says nothing worth bringing back.
   if (tab.history.length === 1 && isAppLocation(tab.location) && tab.location === HOME) return;
-  useStore.setState({ closedTabs: [...useStore.getState().closedTabs, { tab, index }].slice(-keep) });
+  const next = [...useStore.getState().closedTabs, { tab, index }];
+  if (next.length > keep) {
+    for (const evicted of next.slice(0, next.length - keep)) {
+      forgetTabScrolls(evicted.tab.id);
+    }
+  }
+  useStore.setState({ closedTabs: next.slice(-keep) });
 }
 
 function makeTab(location: string, groupId: string | null = null): Tab {
@@ -914,6 +921,8 @@ export const useStore = create<State>((set, get) => ({
           return { ...t, location, history };
         }
         const rawHistory = [...t.history.slice(0, t.historyIndex + 1), location];
+        truncateTabScrollsAfter(t.id, t.historyIndex);
+        if (rawHistory.length > 100) shiftTabScrolls(t.id, rawHistory.length - 100);
         const history = rawHistory.length > 100 ? rawHistory.slice(-100) : rawHistory;
         return { ...t, location, history, historyIndex: history.length - 1 };
       }),

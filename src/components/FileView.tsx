@@ -43,6 +43,7 @@ import { columnDef, hideColumn, moveColumn, moveColumnTo, showColumn, widthOf, t
 import { columnFacets } from "../util/columnFilter";
 import { columnsPerFolder } from "../folderViews";
 import { ColumnFilter } from "./ColumnFilter";
+import { getSplitScroll, getTabScroll, rememberSplitScroll, rememberTabScroll } from "../util/scrollMemory";
 import { pruneThumbsOutsideFrontier } from "../util/thumbQueue";
 import { peekInstantListing, putInstantListing, putInstantListingsBatch, saveBootListing } from "../util/instantListingCache";
 import {
@@ -266,6 +267,24 @@ export function FileView({
   const [listing, setListingRaw] = useState<Listing | null>(() => peekInstantListing(path, settings.general.showHidden));
   const listingRef = useRef<Listing | null>(listing);
   const partialStreamRef = useRef(false);
+  const tabScrollMeta = useStore((s) => {
+    if (paneSlot > 0) return "";
+    const t = s.tabs.find((tab) => tab.id === s.activeTab);
+    return t ? `${t.id}\0${t.historyIndex}` : "";
+  });
+  const scrollCtx = useMemo(() => {
+    if (paneSlot > 0) return { isSplit: true as const, id: `split:${paneSlot}:${dirKey(path)}`, idx: 0 };
+    const sep = tabScrollMeta.indexOf("\0");
+    if (sep < 0) return { isSplit: false as const, id: "", idx: 0 };
+    return { isSplit: false as const, id: tabScrollMeta.slice(0, sep), idx: Number(tabScrollMeta.slice(sep + 1)) };
+  }, [paneSlot, path, tabScrollMeta]);
+  const scrollKey = scrollCtx.isSplit ? scrollCtx.id : `${scrollCtx.id}:${scrollCtx.idx}`;
+  const scrollCtxRef = useRef(scrollCtx);
+  scrollCtxRef.current = scrollCtx;
+  const pendingScrollRef = useRef<number | null>(null);
+  const restoringScrollRef = useRef(false);
+  const prevScrollKeyRef = useRef<string | null>(null);
+  const loadingRef = useRef(false);
   const setListing = useCallback((updater: Listing | null | ((prev: Listing | null) => Listing | null)) => {
     setListingRaw((prev) => {
       const next = typeof updater === "function" ? updater(prev) : updater;
@@ -376,6 +395,7 @@ export function FileView({
   // ---- Loading ------------------------------------------------------------
   const progressive = adv<boolean>(settings, "files.progressiveLoad");
   const [loading, setLoading] = useState(false);
+  loadingRef.current = loading;
   const refreshMs = refreshMinMs(settings);
   const seenForceRef = useRef<Record<string, number>>({});
   const seenShowHiddenRef = useRef(settings.general.showHidden);
@@ -384,6 +404,13 @@ export function FileView({
     let off: (() => void) | undefined;
     const forceRefresh = forceVersion > (seenForceRef.current[key] ?? 0);
     seenForceRef.current[key] = forceVersion;
+    if (forceRefresh) {
+      const ctx = scrollCtxRef.current;
+      const saved = ctx.isSplit ? getSplitScroll(ctx.id) : getTabScroll(ctx.id, ctx.idx);
+      const curTop = scroller.current?.scrollTop ?? 0;
+      const keepTop = Math.max(curTop, saved);
+      if (keepTop > 0) pendingScrollRef.current = keepTop;
+    }
     const hiddenChanged = seenShowHiddenRef.current !== settings.general.showHidden;
     seenShowHiddenRef.current = settings.general.showHidden;
     const hotHit = !forceRefresh && !hiddenChanged ? peekInstantListing(path, settings.general.showHidden) : null;
@@ -578,11 +605,24 @@ export function FileView({
     setSelState({ dir: path, names: restored });
     setRenaming(null);
     useStore.setState({ selecting: false });
-    if (!resumed) scroller.current?.scrollTo({ top: 0 });
     // On a phone, focusing would do nothing useful and can bring up the keyboard's accessory bar.
     // Only focus when this pane is the active split pane so slot 0 never steals focus from split panes.
     if (!mobile && paneFocused) scroller.current?.focus();
   }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Save/restore scroll offset per (tabId, historyIndex) — covers tab switches, back/forward, Ctrl+Shift+T, and refresh.
+  useLayoutEffect(() => {
+    if (prevScrollKeyRef.current === scrollKey) return;
+    prevScrollKeyRef.current = scrollKey;
+    const saved = scrollCtx.isSplit ? getSplitScroll(scrollCtx.id) : getTabScroll(scrollCtx.id, scrollCtx.idx);
+    pendingScrollRef.current = saved > 0 ? saved : null;
+    const el = scroller.current;
+    if (el) {
+      restoringScrollRef.current = true;
+      el.scrollTop = saved;
+      restoringScrollRef.current = false;
+    }
+  }, [scrollKey, scrollCtx]);
   // Leaving the folder view (to Settings, another page) ends select mode.
   useEffect(() => () => { if (paneSlot === 0) useStore.setState({ selecting: false }); }, [paneSlot]);
 
@@ -1154,6 +1194,15 @@ export function FileView({
   const onListScroll = useCallback(() => {
     const el = scroller.current;
     if (!el) return;
+    if (!restoringScrollRef.current) {
+      const target = pendingScrollRef.current;
+      // Do not overwrite a pending restore offset with a clamped value while streaming/loading.
+      if (!(target !== null && el.scrollTop < target && (partialStreamRef.current || loadingRef.current))) {
+        const ctx = scrollCtxRef.current;
+        if (ctx.isSplit) rememberSplitScroll(ctx.id, el.scrollTop);
+        else rememberTabScroll(ctx.id, ctx.idx, el.scrollTop);
+      }
+    }
     const v = velocityTracker.current.push(el.scrollTop);
     const nextPlan = adaptiveScrollPlan(v, overscanRows, baseThumbDelayMs, settings.performance.lazyLoading);
     const curPlan = scrollPlanRef.current;
@@ -1198,6 +1247,25 @@ export function FileView({
           : Math.max(2, Math.round(scrollPlan.overscan / 2)),
   });
   useEffect(() => virtualizer.measure(), [rowHeight, virtualizer]);
+  // Apply pending scroll restore once virtualizer height can accommodate it (or once loading settles).
+  useLayoutEffect(() => {
+    const target = pendingScrollRef.current;
+    if (target === null) return;
+    const el = scroller.current;
+    if (!el || !current) return;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxScroll >= target - 1 || (!loading && !partialStreamRef.current)) {
+      restoringScrollRef.current = true;
+      el.scrollTop = Math.min(target, maxScroll > 0 ? maxScroll : target);
+      restoringScrollRef.current = false;
+      pendingScrollRef.current = null;
+      if (!loading && !partialStreamRef.current) {
+        const ctx = scrollCtxRef.current;
+        if (ctx.isSplit) rememberSplitScroll(ctx.id, el.scrollTop);
+        else rememberTabScroll(ctx.id, ctx.idx, el.scrollTop);
+      }
+    }
+  }, [scrollKey, current, loading, rowCount, rowHeight, virtualizer]);
   // Ask for the extra details of the rows on screen, a moment after scrolling settles.
   const visibleRows = virtualizer.getVirtualItems();
   const firstRow = visibleRows[0]?.index ?? 0;
@@ -1384,6 +1452,8 @@ export function FileView({
   const terminalLabel = (admin: boolean) => (inArchiveHere ? (admin ? "Unpack, then open terminal as administrator" : "Unpack, then open terminal here") : admin ? "Open terminal as administrator" : "Open terminal here");
 
   const refresh = () => {
+    const curTop = scroller.current?.scrollTop ?? (scrollCtx.isSplit ? getSplitScroll(scrollCtx.id) : getTabScroll(scrollCtx.id, scrollCtx.idx));
+    if (curTop > 0) pendingScrollRef.current = curTop;
     if (paneSlot > 0) {
       useStore.getState().bumpDirs([path], { refresh: true });
       return;

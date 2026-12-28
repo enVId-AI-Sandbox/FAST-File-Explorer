@@ -653,6 +653,7 @@ input[type="checkbox"]:indeterminate::after { content: ""; width: 8px; height: 2
 .second-pane:focus-within { box-shadow: inset 2px 0 0 var(--accent); }
 .second-pane-bar, .second-pane-actions { display: flex; align-items: center; gap: 4px; padding: 3px 6px; flex: none; }
 .second-pane-path { flex: 1; min-width: 0; }
+.second-pane-address { min-width: 0; height: 28px; }
 .second-pane-actions button { padding: 2px 8px; font-size: var(--font-size-small); border-radius: var(--radius-small); }
 .second-pane-actions button:hover { background: var(--surface-hover); }
 .second-pane-list { flex: 1; min-height: 0; overflow: auto; }

@@ -5,9 +5,10 @@
 import { commandsFor } from "../settings/keys";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type FileEntry } from "../api";
-import { openFile, useStore } from "../store";
-import { baseName, dirKey, joinPath, parentPath } from "../util/path";
+import { openFile, tabTitle, thisPcLabel, useStore } from "../store";
+import { baseName, dirKey, isAppLocation, isArchiveLoc, isRemote, joinPath, parentPath } from "../util/path";
 import { formatDate, formatSize } from "../util/format";
+import { AddressBreadcrumbs, buildBreadcrumbs } from "./AddressBreadcrumbs";
 import { FileIcon, Icon } from "./Icons";
 import { Thumb } from "./Thumb";
 import { createDoublePressTracker, resolveFolderOpenClicks } from "../util/doublePress";
@@ -114,33 +115,100 @@ export function PaneNavBar({
   onSync?: () => void;
 }) {
   const shown = displayPath ?? path;
+  const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState(shown);
+  const drives = useStore((s) => s.drives);
+  const devices = useStore((s) => s.devices);
+  const devicesLoaded = useStore((s) => s.devicesLoaded);
+  const drivesLoaded = useStore((s) => s.drivesLoaded);
+  const info = useStore((s) => s.info);
+  const appearance = useStore((s) => s.settings?.appearance);
+  const deviceSnap = { devices, drives, os: info?.os, devicesLoaded, drivesLoaded };
+  const trail = useMemo(
+    () =>
+      buildBreadcrumbs({
+        location: path,
+        drives,
+        appearance,
+        thisPcLabel: thisPcLabel(info?.os),
+        titleFor: tabTitle,
+      }),
+    [path, drives, info?.os, appearance],
+  );
+
   useEffect(() => {
     setTyped(shown);
+    setEditing(false);
   }, [resetKey, path, shown]);
+
+  useEffect(() => {
+    const onFocusAddr = (e: Event) => {
+      if ((e as CustomEvent<number>).detail === slot) setEditing(true);
+    };
+    window.addEventListener("fast:focus-pane-address", onFocusAddr);
+    return () => window.removeEventListener("fast:focus-pane-address", onFocusAddr);
+  }, [slot]);
+
+  const handleCrumb = (dest: string) => {
+    if (slot > 0 && (isAppLocation(dest) || isRemote(dest) || isArchiveLoc(dest))) {
+      focusPane(0);
+      useStore.getState().navigate(dest);
+    } else {
+      onNavigate(dest);
+    }
+  };
 
   return (
     <div className="second-pane-bar" data-pane-nav={slot}>
       <button className="icon-button" aria-label="Back" title="Back (Alt+Left)" disabled={!canBack} onClick={onBack}><Icon name="back" size={14} /></button>
       <button className="icon-button" aria-label="Forward" title="Forward (Alt+Right)" disabled={!canForward} onClick={onForward}><Icon name="forward" size={14} /></button>
       <button className="icon-button" aria-label="Up one level" title="Up (Backspace)" disabled={!canUp} onClick={onUp}><Icon name="up" size={14} /></button>
-      <input
-        className="text-input second-pane-path"
-        data-pane-path={slot}
-        aria-label={`Folder of pane ${slot + 1}`}
-        value={typed}
-        spellCheck={false}
-        onChange={(e) => setTyped(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.stopPropagation();
-            const next = typed.trim();
-            if (next) onNavigate(next);
-          } else {
-            e.stopPropagation();
+      <div
+        className="address-bar second-pane-address"
+        data-editing={editing || undefined}
+        title={editing ? undefined : "Click empty space or press Ctrl+L to type a path"}
+        onMouseDown={(e) => {
+          if (!editing && e.button === 0 && !(e.target as HTMLElement).closest(".crumb")) {
+            e.preventDefault();
+            setEditing(true);
           }
         }}
-      />
+      >
+        {editing ? (
+          <input
+            className="address-input second-pane-path"
+            data-pane-path={slot}
+            aria-label={`Folder of pane ${slot + 1}`}
+            autoFocus
+            value={typed}
+            spellCheck={false}
+            onFocus={(e) => e.target.select()}
+            onBlur={() => setEditing(false)}
+            onChange={(e) => setTyped(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.stopPropagation();
+                const next = typed.trim();
+                if (next) onNavigate(next);
+                setEditing(false);
+              } else if (e.key === "Escape") {
+                e.stopPropagation();
+                setTyped(shown);
+                setEditing(false);
+              } else {
+                e.stopPropagation();
+              }
+            }}
+          />
+        ) : (
+          <AddressBreadcrumbs
+            trail={trail}
+            deviceSnap={deviceSnap}
+            onNavigate={handleCrumb}
+            scrollToEndKey={`${resetKey ?? ""}:${path}`}
+          />
+        )}
+      </div>
       {onSync && (
         <button className="icon-button" aria-label="Show the folder of the main file list" title="Same folder as the main file list" onClick={onSync}>=</button>
       )}

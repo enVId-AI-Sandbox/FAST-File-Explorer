@@ -518,9 +518,13 @@ function AppInner() {
           if (!(typing && e.key === "F4")) {
             e.preventDefault();
             if (!paneCommand(navCmd)) {
-              const el = document.querySelector<HTMLInputElement>('[data-pane-path="0"]');
-              el?.focus();
-              el?.select();
+              if (document.querySelector('[data-pane-nav="0"]')) {
+                window.dispatchEvent(new CustomEvent("fast:focus-pane-address", { detail: 0 }));
+              } else {
+                const el = document.querySelector<HTMLInputElement>('[data-pane-path="0"]');
+                el?.focus();
+                el?.select();
+              }
             }
             return;
           }

@@ -636,6 +636,10 @@ export function paneCommand(command: string): boolean {
     case "focusAddress":
     case "focusAddressAlt":
     case "focusAddressF4": {
+      if (document.querySelector(`[data-pane-nav="${slot}"]`)) {
+        window.dispatchEvent(new CustomEvent("fast:focus-pane-address", { detail: slot }));
+        return true;
+      }
       const el = document.querySelector<HTMLInputElement>(`[data-split-pane="${slot}"] .second-pane-path`);
       if (el) {
         el.focus();

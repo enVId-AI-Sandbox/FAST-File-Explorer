@@ -35,6 +35,7 @@ import { commandById, commandsFor, keyFor } from "../settings/keys";
 import { clampBarScale } from "../util/limits";
 import { formatSize } from "../util/format";
 import { driveName, driveRemote, driveSpace, hidesAddress, visibleDrives } from "../util/drives";
+import { AddressBreadcrumbs, buildBreadcrumbs } from "./AddressBreadcrumbs";
 import { deviceIcon, deviceStatus, isMainDevice, openDevice } from "../util/devices";
 import {
   disconnectedBannerCopy,
@@ -55,7 +56,6 @@ import {
   archiveFromTyped,
   archiveUrl,
   baseName,
-  crumbs,
   isAppLocation,
   isArchiveFile,
   isArchiveLoc,
@@ -987,21 +987,13 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
   };
 
   /** This PC > Main-Dev-Drive (A:) > Projects: the drive shows its name and letter. */
-  const trail: { label: string; path: string; icon?: string }[] = [{ label: "", path: THIS_PC, icon: "pc" }, { label: thisPcLabel(info?.os), path: THIS_PC }];
-  if (folder && isRemote(folder)) {
-    // A server starts its own trail: "tester@host › folder › subfolder".
-    trail.length = 0;
-    trail.push({ label: "", path: THIS_PC, icon: "pc" });
-    for (const c of crumbs(folder)) trail.push({ label: c.label, path: c.path });
-  } else if (folder) {
-    for (const [i, c] of crumbs(folder).entries()) {
-      const drive = i === 0 ? drives.find((d) => d.mount === c.path || d.mount.replace(/[\\/]$/, "") === c.path.replace(/[\\/]$/, "")) : undefined;
-      trail.push({ label: drive ? driveName(drive, settings.appearance) : c.label, path: c.path });
-    }
-  } else if (loc.kind !== "thispc") {
-    trail.length = 0;
-    trail.push({ label: tabTitle(location), path: location });
-  }
+  const trail = buildBreadcrumbs({
+    location,
+    drives,
+    appearance: settings.appearance,
+    thisPcLabel: thisPcLabel(info?.os),
+    titleFor: tabTitle,
+  });
 
   return (
     <div className="toolbar" data-parts={parts.join(" ")} data-tauri-drag-region={controls || undefined}>
@@ -1096,30 +1088,7 @@ export function Toolbar({ parts = ALL_PARTS, controls = false, extra, showSettin
             }}
           />
         ) : (
-          <div className="breadcrumbs">
-            {trail.map((c, i) => {
-              const dis = disconnectedDeviceForPath(c.path, deviceSnap);
-              return (
-                <span key={`${i}-${c.path}`} className="crumb-wrap">
-                  <button
-                    className="crumb"
-                    data-disconnected={dis ? true : undefined}
-                    data-drop={isAppLocation(c.path) ? undefined : "folder"}
-                    data-drop-path={isAppLocation(c.path) ? undefined : c.path}
-                    aria-label={c.label || "This PC"}
-                    title={dis ? `${disconnectedBannerCopy(dis).title} — ${RECONNECT_COPY_WARNING}` : c.label || undefined}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      navTo(c.path);
-                    }}
-                  >
-                    {c.icon ? <Icon name={c.icon} size={14} /> : <span className="crumb-label">{c.label}</span>}
-                  </button>
-                  {i < trail.length - 1 && <Icon name="chevron" size={10} />}
-                </span>
-              );
-            })}
-          </div>
+          <AddressBreadcrumbs trail={trail} deviceSnap={deviceSnap} onNavigate={navTo} />
         )}
       </div>
       )}

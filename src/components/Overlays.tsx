@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useDragView } from "../dnd";
 import { api, type Details, type OpenApp, type OpenChoices } from "../api";
 import { useStore, type DialogRequest } from "../store";
-import { formatDate, formatSize } from "../util/format";
+import { formatDate, formatSize, sizeDiffLabel } from "../util/format";
 import { looksLikeError } from "../util/errorText";
 import { Thumb } from "./Thumb";
 import { adv } from "../settings/advanced";
@@ -20,12 +20,12 @@ import { getAppZoom, toZoomCss } from "../util/appZoom";
 function ConflictPreview({ c }: { c: NonNullable<DialogRequest["compare"]> }) {
   const side = (label: string, f: typeof c.here, other: typeof c.here) => {
     const newer = f.modified != null && other.modified != null && f.modified !== other.modified ? (f.modified > other.modified ? "newer" : "older") : null;
-    const bigger = f.size !== other.size ? (f.size > other.size ? "larger" : "smaller") : null;
+    const diff = sizeDiffLabel(f.size, other.size);
     return (
       <div className="conflict-side">
         <strong>{label}</strong>
         <div className="conflict-thumb"><Thumb path={f.path} name={c.name} isDir={false} modified={f.modified} size={160} iconSize={48} view="xl" /></div>
-        <span>{formatSize(f.size)}{bigger && <em className="conflict-tag" data-kind={bigger}> {bigger}</em>}</span>
+        <span>{formatSize(f.size)}{diff && <em className="conflict-tag" data-kind={diff.kind}> {diff.label}</em>}</span>
         <span className="muted">{f.modified ? formatDate(f.modified * 1000) : "unknown date"}{newer && <em className="conflict-tag" data-kind={newer}> {newer}</em>}</span>
       </div>
     );

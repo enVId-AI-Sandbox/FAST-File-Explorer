@@ -51,7 +51,7 @@ import type { IconTarget } from "./util/iconTarget";
 import { metricOn } from "./settings/transferMetrics";
 import { syncDetailsPane } from "./util/layout";
 import { orderRenames, type RenameInput, type RenamePlan } from "./util/batchRename";
-import { formatDate, formatDuration, formatSize, steadyFraction } from "./util/format";
+import { formatDate, formatDuration, formatSize, sizeDiffLabel, steadyFraction } from "./util/format";
 import { flushBoot, readBoot, writeBoot, type Boot } from "./util/bootCache";
 import { HOME, THIS_PC, trashLabel, splitArchive, baseName, dirKey, insideArchive, isInside, isAppLocation, isArchiveFile, isArchiveLoc, isRemote, isSshLoc, joinPath, parentPath, parseLocation } from "./util/path";
 import { patchListingAdd, patchListingRemove, patchListingRename, patchListingRenames } from "./util/listingPatch";
@@ -2408,10 +2408,12 @@ async function askAboutConflict(id: number, c: ConflictInfo, canShow: boolean) {
   if (askedConflicts.has(key) || !canShow) return; // asked already, or another dialog is open: the next progress update retries
   askedConflicts.add(key);
   const line = (label: string, size: number, at: number | null) => `${label}: ${formatSize(size)}${at ? `, changed ${formatDate(at * 1000)}` : ""}`;
-  const newer = c.srcModified != null && c.dstModified != null ? (c.srcModified > c.dstModified ? " (newer)" : c.srcModified < c.dstModified ? " (older)" : " (same time)") : "";
+  const diff = sizeDiffLabel(c.srcSize, c.dstSize);
+  const newer = c.srcModified != null && c.dstModified != null ? (c.srcModified > c.dstModified ? "newer" : c.srcModified < c.dstModified ? "older" : "same time") : "";
+  const tags = [diff?.label, newer].filter(Boolean).join(", ");
   const answer = await ask({
     title: `"${c.name}" already exists here`,
-    message: `${line("Already here", c.dstSize, c.dstModified)}\n${line("Coming in", c.srcSize, c.srcModified)}${newer}\n\n${c.dst}`,
+    message: `${line("Already here", c.dstSize, c.dstModified)}\n${line("Coming in", c.srcSize, c.srcModified)}${tags ? ` (${tags})` : ""}\n\n${c.dst}`,
     compare: { name: c.name, here: { path: c.dst, size: c.dstSize, modified: c.dstModified }, incoming: { path: c.src, size: c.srcSize, modified: c.srcModified } },
     buttons: [
       { id: "replace", label: "Replace", primary: true },

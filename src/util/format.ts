@@ -41,6 +41,21 @@ export function formatSize(bytes: number): string {
   return `${v.toFixed(digits)} ${prefs.labels[i]}`;
 }
 
+/** Relative percentage size difference comparing `size` against `otherSize` (e.g. `25% smaller`, `40% larger`). */
+export function sizeDiffLabel(size: number, otherSize: number): { kind: "larger" | "smaller"; label: string } | null {
+  if (!Number.isFinite(size) || !Number.isFinite(otherSize) || size === otherSize) return null;
+  if (size > otherSize) {
+    if (otherSize <= 0) return { kind: "larger", label: "larger" };
+    const pct = ((size - otherSize) / otherSize) * 100;
+    const text = pct < 1 ? "<1%" : `${Math.round(pct)}%`;
+    return { kind: "larger", label: `${text} larger` };
+  }
+  if (size <= 0) return { kind: "smaller", label: "100% smaller" };
+  const pct = ((otherSize - size) / otherSize) * 100;
+  const text = pct < 1 ? "<1%" : `${Math.min(99, Math.round(pct))}%`;
+  return { kind: "smaller", label: `${text} smaller` };
+}
+
 /**
  * Memory and similar hardware figures are made in powers of two but sold by
  * their nearest round number: 16 GiB of RAM is "16 GB". Binary mode says GiB.

@@ -518,7 +518,7 @@ impl History {
         let busy = r.secs as f64 * (r.workers.max(1) as f64).min(files);
         let share = (r.overhead_share as f64).clamp(0.0, 1.0);
         let share = if r.overhead_share > 0.0 || mb <= 0.0 { share } else { (files / (files + mb * 40.0)).clamp(0.0, 1.0) };
-        (busy > 0.0).then(|| (busy * share / files, if mb > 0.0 { busy * (1.0 - share) / mb } else { 0.0 }))
+        (busy > 0.0).then_some((busy * share / files, if mb > 0.0 { busy * (1.0 - share) / mb } else { 0.0 }))
     }
 
     /// Predict a job from the past ones. Transfers on this very route always count, whatever the sizes of

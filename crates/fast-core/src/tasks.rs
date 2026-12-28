@@ -1205,7 +1205,7 @@ impl RunRecord {
     }
     pub fn bytes_per_sec(&self) -> Option<f64> {
         let s = self.secs();
-        (self.bytes > 0 && s >= 0.2).then(|| self.bytes as f64 / s)
+        (self.bytes > 0 && s >= 0.2).then_some(self.bytes as f64 / s)
     }
 }
 

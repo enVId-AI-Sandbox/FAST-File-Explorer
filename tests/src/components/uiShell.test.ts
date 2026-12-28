@@ -5,6 +5,7 @@ import { applyUiPreset, UI_PRESETS } from "../../../src/settings/presets";
 import { useStore } from "../../../src/store";
 import { assertUiRender, setupUiTestEnv, teardownUiTestEnv } from "../../helpers/uiTestHarness";
 import { GHOST } from "../../../src/util/splitLayout";
+import { AddressBreadcrumbs } from "../../../src/components/AddressBreadcrumbs";
 import { CaptionStrip, CommandBar, FilterPanel, Sidebar, TabBar, Toolbar } from "../../../src/components/Chrome";
 import { Shell } from "../../../src/components/Layout";
 import { MillerColumns, SplitPane } from "../../../src/components/Panes";
@@ -82,6 +83,20 @@ describe("UI Shell, Navigation, Chrome & Split Panes", () => {
     assertUiRender("Chrome/Toolbar", () => createElement(Toolbar), {
       mustContain: ["Back", "Forward"],
     });
+    assertUiRender(
+      "Chrome/AddressBreadcrumbs",
+      () =>
+        createElement(AddressBreadcrumbs, {
+          trail: [
+            { label: "This PC", path: "fast://thispc", icon: "pc" },
+            { label: "C:", path: "C:\\" },
+            { label: "Projects", path: "C:\\Projects" },
+          ],
+          deviceSnap: { devices: [], drives: [], os: "windows", devicesLoaded: true, drivesLoaded: true },
+          onNavigate: () => {},
+        }),
+      { mustContain: ["breadcrumbs", "Projects", 'data-drop-path="C:\\Projects"'] },
+    );
     assertUiRender(
       "Chrome/CommandBar",
       () => createElement(CommandBar, { onFilter: () => {} }),

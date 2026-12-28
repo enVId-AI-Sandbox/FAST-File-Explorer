@@ -93,4 +93,20 @@ describe("transfer completion selection preservation", () => {
     expect([...getFolderSelection(dir)]).toEqual([]);
     expect(useStore.getState().pendingSelect).toBeNull();
   });
+
+  it("keeps replaced files selected when conflict policy is replace (single or multiple)", () => {
+    const dest = "A:\\dest";
+    const sources = ["A:\\src\\one.txt", "A:\\src\\two.txt"];
+    useStore.setState({
+      specs: {
+        10: { sources, destDir: dest, op: "copy", conflict: "overwrite", skipIdentical: false },
+      },
+    });
+
+    useStore.getState().onProgress(makeDoneProgress(10, "copy", dest, 2));
+
+    expect([...getFolderSelection(dest)]).toEqual(["one.txt", "two.txt"]);
+    expect(useStore.getState().pendingSelect).toBe("A:\\dest\\one.txt");
+    expect(useStore.getState().pendingSelectMore).toEqual(["A:\\dest\\two.txt"]);
+  });
 });

@@ -224,6 +224,7 @@ export function FileView({
   const filter = useStore((s) => s.filter);
   const command = useStore((s) => s.command);
   const pendingSelect = useStore((s) => s.pendingSelect);
+  const pendingSelectMore = useStore((s) => s.pendingSelectMore);
   const storeNav = useStore.getState().navigate;
   const storeNewTab = useStore.getState().newTab;
   const { setSelection, setClipboard, startTransfer, pasteInto, togglePin, addRecent, showToast, setSort, setViewLevel } =
@@ -1118,18 +1119,25 @@ export function FileView({
     const targetDir = dirKey(parentPath(pendingSelect) ?? "");
     const hereKey = dirKey(path);
     if (targetDir !== hereKey) return;
-    const name = baseName(pendingSelect);
-    if (current.entries.some((e) => e.name === name)) {
-      // Several items can be asked for at once ("Show in folder", or items just copied/moved here).
-      const more = useStore
-        .getState()
-        .pendingSelectMore.filter((p) => dirKey(parentPath(p) ?? "") === hereKey)
-        .map(baseName)
-        .filter((n) => current.entries.some((e) => e.name === n));
-      setSelected(new Set([name, ...more]));
+    const ci = /^[a-zA-Z]:/.test(path) || path.startsWith("\\\\");
+    const entryByKey = new Map<string, string>();
+    for (const e of current.entries) entryByKey.set(ci ? e.name.toLowerCase() : e.name, e.name);
+    const wanted = [
+      pendingSelect,
+      ...pendingSelectMore.filter((p) => dirKey(parentPath(p) ?? "") === hereKey),
+    ]
+      .map(baseName)
+      .filter(Boolean);
+    const matched = wanted
+      .map((n) => entryByKey.get(ci ? n.toLowerCase() : n))
+      .filter((n): n is string => !!n);
+    if (!matched.length) return;
+    const allArrived = matched.length >= wanted.length;
+    if (allArrived || (!loading && !partialStreamRef.current)) {
+      setSelected(new Set(matched));
       useStore.setState({ pendingSelect: null, pendingSelectMore: [] });
     }
-  }, [pendingSelect, current, path, setSelected]);
+  }, [pendingSelect, pendingSelectMore, current, loading, path, setSelected]);
 
   // ---- Ctrl + scroll changes the view, like Windows 11 -----------------------
   const wheelDelta = useRef(0);

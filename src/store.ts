@@ -1655,7 +1655,7 @@ export const useStore = create<State>((set, get) => ({
           const destKey = dirKey(destDir);
           const sameFolderCopy =
             spec.op === "copy" &&
-            spec.sources.some((src) => dirKey(parentPath(src) ?? "") === destKey);
+            spec.sources.every((src) => dirKey(parentPath(src) ?? "") === destKey);
           if (!sameFolderCopy) {
             const landedNames = spec.sources.map(baseName).filter(Boolean);
             if (landedNames.length) {
@@ -2078,7 +2078,7 @@ export const useStore = create<State>((set, get) => ({
           return false;
         }
         try {
-          await api.archiveCopyStart(sources, destDir, false, op === "move");
+          remoteJobs.set(await api.archiveCopyStart(sources, destDir, false, op === "move"), { op, destDir, sources });
           started = true;
         } catch (e) {
           s.showToast(friendlyRemoteError(e, [...sources, destDir]));
@@ -3356,6 +3356,14 @@ function remoteFinished(p: DeleteProgress) {
   }
   if (p.action === "remote-delete") return s.notify("delete", `Deleted ${name}`, p.errorCount ? `${p.errorCount} could not be deleted` : `${p.itemsDone} item${p.itemsDone === 1 ? "" : "s"}`);
   if (p.action === "unpack") {
+    if (p.errorCount === 0 && job?.destDir && job.sources?.length) {
+      const landedNames = job.sources.map(baseName).filter(Boolean);
+      if (landedNames.length) {
+        rememberFolderSelection(job.destDir, landedNames);
+        const landedPaths = landedNames.map((n) => joinPath(job.destDir!, n));
+        useStore.setState({ pendingSelect: landedPaths[0], pendingSelectMore: landedPaths.slice(1) });
+      }
+    }
     const left = p.skipped ? `${p.skipped} already there, left as they were` : "";
     return s.notify("copy", `Copied out of the archive: ${name}`, p.errors[0]?.message ?? [files, left].filter(Boolean).join(", "));
   }
@@ -3366,7 +3374,7 @@ function remoteFinished(p: DeleteProgress) {
     const destKey = dirKey(destDir);
     const sameFolderCopy =
       job.op === "copy" &&
-      job.sources.some((src) => dirKey(parentPath(src) ?? "") === destKey);
+      job.sources.every((src) => dirKey(parentPath(src) ?? "") === destKey);
     if (!sameFolderCopy) {
       const landedNames = job.sources.map(baseName).filter(Boolean);
       if (landedNames.length) {

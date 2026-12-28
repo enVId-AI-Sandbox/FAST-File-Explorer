@@ -59,6 +59,18 @@ export function shiftTabScrolls(tabId: string, dropCount: number): void {
   else byTab.set(tabId, next);
 }
 
+/** Snapshot all saved scroll positions for a tab (e.g., when moving it between panes). */
+export function snapshotTabScrolls(tabId: string): Map<number, number> | null {
+  const entries = byTab.get(tabId);
+  return entries && entries.size ? new Map(entries) : null;
+}
+
+/** Restore snapshotted scroll positions onto a destination tab id. */
+export function restoreTabScrolls(tabId: string, snapshot: Map<number, number> | null): void {
+  if (!tabId || !snapshot || snapshot.size === 0) return;
+  byTab.set(tabId, new Map(snapshot));
+}
+
 /** Drop all saved scroll positions for a tab (e.g., when evicted from closedTabs). */
 export function forgetTabScrolls(tabId: string): void {
   byTab.delete(tabId);

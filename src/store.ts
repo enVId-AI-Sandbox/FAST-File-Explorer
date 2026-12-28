@@ -376,7 +376,7 @@ interface State {
   /** Leave a search and show the folder it was started from again (a search of everywhere goes back to where it began). */
   closeSearch: () => void;
   forward: () => void;
-  newTab: (location?: string, opts?: { background?: boolean; groupId?: string | null }) => void;
+  newTab: (location?: string, opts?: { background?: boolean; groupId?: string | null; history?: string[]; historyIndex?: number }) => void;
   closeTab: (id: string) => void;
   /** Tabs closed in this window, newest last, with where each one was. */
   closedTabs: { tab: Tab; index: number }[];
@@ -970,6 +970,12 @@ export const useStore = create<State>((set, get) => ({
     if (max > 0 && s.tabs.length >= max) return s.showToast(`The tab limit is ${max}. Change it in Settings > Advanced.`);
     const gid = opts?.groupId ?? null;
     const tab = makeTab(location ?? start, gid);
+    if (opts?.history?.length) {
+      tab.history = [...opts.history];
+      const rawIdx = opts.historyIndex ?? tab.history.length - 1;
+      tab.historyIndex = Math.max(0, Math.min(rawIdx, tab.history.length - 1));
+      tab.location = tab.history[tab.historyIndex];
+    }
     let tabs: Tab[];
     if (gid) {
       let lastInGroup = -1;

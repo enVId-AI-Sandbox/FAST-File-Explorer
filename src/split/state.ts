@@ -2,7 +2,7 @@
 // of tabs onto the panes. The normal file list (pane 0) keeps using the tabs of the window; the extra panes (1 to 7)
 // each have tabs of their own, which are only folders.
 
-import { forgetTabScrolls, shiftTabScrolls, truncateTabScrollsAfter } from "../util/scrollMemory";
+import { forgetTabScrolls, restoreTabScrolls, shiftTabScrolls, snapshotTabScrolls, truncateTabScrollsAfter } from "../util/scrollMemory";
 import { create } from "zustand";
 import { useStore } from "../store";
 import { isAppLocation, isRemote, isArchiveLoc, parentPath } from "../util/path";
@@ -125,8 +125,8 @@ function freeSlot(tree: Node): number | null {
 /** The panes of a layout other than the normal file list, in the order they are drawn. */
 const othersOf = (tree: Node) => leaves(tree).filter((s) => s !== 0);
 
-function withPane(panes: Record<number, PaneState>, slot: number, path: string): Record<number, PaneState> {
-  const tab: PTab = { id: uid(), path, back: [], fwd: [] };
+function withPane(panes: Record<number, PaneState>, slot: number, tabOrPath: string | PTab): Record<number, PaneState> {
+  const tab: PTab = typeof tabOrPath === "string" ? { id: uid(), path: tabOrPath, back: [], fwd: [] } : tabOrPath;
   return { ...panes, [slot]: { tabs: [tab], active: tab.id } };
 }
 
@@ -294,7 +294,13 @@ export function applyPreset(preset: Preset) {
   if (preset.panes !== n + 1) return;
   const slot = freeSlot(tree);
   if (slot === null) return;
-  set({ tree: preset.build([...slotsInOrder(tree), slot]), panes: withPane(panes, slot, mainFolder()) });
+  const activeMain = useStore.getState().tabs.find((t) => t.id === useStore.getState().activeTab);
+  const cloned = activeMain ? sourceTab({ slot: 0, tabId: activeMain.id }) : undefined;
+  const nextTab: PTab | string = cloned?.tab ?? mainFolder();
+  if (cloned?.scrolls && typeof nextTab !== "string") {
+    restoreTabScrolls(`pane:${slot}:${nextTab.id}`, cloned.scrolls);
+  }
+  set({ tree: preset.build([...slotsInOrder(tree), slot]), panes: withPane(panes, slot, nextTab) });
   focusPane(slot);
 }
 
@@ -318,9 +324,29 @@ export interface Source {
   tabId: string;
 }
 
-function sourcePath(src: Source): string | undefined {
-  if (src.slot === 0) return plainFolder(useStore.getState().tabs.find((t) => t.id === src.tabId)?.location);
-  return get().panes[src.slot]?.tabs.find((t) => t.id === src.tabId)?.path;
+const isPlainFolder = (loc: string | undefined): loc is string =>
+  !!loc && !isAppLocation(loc) && !isRemote(loc) && !isArchiveLoc(loc);
+
+/** Extract a cloned pane tab with full back/forward history and optional scroll snapshot (when indices match 1:1). */
+function sourceTab(src: Source): { tab: PTab; scrolls: Map<number, number> | null } | undefined {
+  if (src.slot === 0) {
+    const main = useStore.getState().tabs.find((t) => t.id === src.tabId);
+    if (!main) return undefined;
+    const path = plainFolder(main.location);
+    if (!path) return undefined;
+    const idx = Math.max(0, Math.min(main.historyIndex, main.history.length - 1));
+    const rawBack = main.history.slice(0, idx);
+    const rawFwd = main.history.slice(idx + 1);
+    const back = rawBack.filter(isPlainFolder);
+    const fwd = rawFwd.filter(isPlainFolder);
+    const exactIndices = back.length === rawBack.length && fwd.length === rawFwd.length && isPlainFolder(main.location);
+    const scrolls = exactIndices ? snapshotTabScrolls(src.tabId) : null;
+    return { tab: { id: uid(), path, back, fwd }, scrolls };
+  }
+  const existing = get().panes[src.slot]?.tabs.find((t) => t.id === src.tabId);
+  if (!existing) return undefined;
+  const scrolls = snapshotTabScrolls(`pane:${src.slot}:${src.tabId}`);
+  return { tab: { id: uid(), path: existing.path, back: [...existing.back], fwd: [...existing.fwd] }, scrolls };
 }
 
 /** The pane a tab would empty by leaving it: its only tab, in an extra pane. */
@@ -338,17 +364,23 @@ function takeOut(src: Source) {
 
 /** Put the tab where the zone says: among the tabs of a pane, or in a new pane beside one. */
 export function moveTab(src: Source, zone: Zone): boolean {
-  const path = sourcePath(src);
-  if (path === undefined) return false;
+  const extracted = sourceTab(src);
+  if (!extracted) return false;
+  const { tab, scrolls } = extracted;
   if (zone.side === "merge") {
     if (zone.target === src.slot) return false;
     if (zone.target !== 0 && !get().panes[zone.target]) return false;
     takeOut(src);
-    if (zone.target === 0) useStore.getState().newTab(path);
-    else {
+    if (zone.target === 0) {
+      const beforeId = useStore.getState().activeTab;
+      const history = [...tab.back, tab.path, ...tab.fwd];
+      useStore.getState().newTab(tab.path, { history, historyIndex: tab.back.length });
+      const newMainId = useStore.getState().activeTab;
+      if (scrolls && newMainId && newMainId !== beforeId) restoreTabScrolls(newMainId, scrolls);
+    } else {
       const p = get().panes[zone.target];
       if (!p) return false;
-      const tab: PTab = { id: uid(), path, back: [], fwd: [] };
+      if (scrolls) restoreTabScrolls(`pane:${zone.target}:${tab.id}`, scrolls);
       patchPane(zone.target, () => ({ tabs: [...p.tabs, tab], active: tab.id }));
     }
     focusPane(zone.target);
@@ -362,21 +394,23 @@ export function moveTab(src: Source, zone: Zone): boolean {
   if (!leaves(tree).includes(zone.target)) return false;
   const slot = freeSlot(tree);
   if (slot === null) return false;
-  set({ tree: insertPane(tree, zone.target, zone.side, slot), panes: withPane(panes, slot, path) });
+  if (scrolls) restoreTabScrolls(`pane:${slot}:${tab.id}`, scrolls);
+  set({ tree: insertPane(tree, zone.target, zone.side, slot), panes: withPane(panes, slot, tab) });
   focusPane(slot);
   return true;
 }
 
 /** Put the tab in a new pane, in the places of a ready-made layout for one more pane. */
 export function moveTabToPreset(src: Source, presetId: string): boolean {
-  const path = sourcePath(src);
+  const extracted = sourceTab(src);
   const preset = presetsFor(paneCount() + 1).find((p) => p.id === presetId);
-  if (path === undefined || !preset || emptiesOf(src) !== null) return false;
+  if (!extracted || !preset || emptiesOf(src) !== null) return false;
   takeOut(src);
   const { tree, panes } = get();
   const slot = freeSlot(tree);
   if (slot === null) return false;
-  set({ tree: preset.build([...slotsInOrder(tree), slot]), panes: withPane(panes, slot, path) });
+  if (extracted.scrolls) restoreTabScrolls(`pane:${slot}:${extracted.tab.id}`, extracted.scrolls);
+  set({ tree: preset.build([...slotsInOrder(tree), slot]), panes: withPane(panes, slot, extracted.tab) });
   focusPane(slot);
   return true;
 }
@@ -503,10 +537,13 @@ export function splitTabs(srcs: Source[], presetId?: string): number {
   const seen = new Set<string>();
   const picked = srcs.filter((s) => (seen.has(`${s.slot}:${s.tabId}`) ? false : (seen.add(`${s.slot}:${s.tabId}`), true)));
   const room = splitCapacity(picked);
-  const chosen = picked.map((s) => ({ s, path: sourcePath(s) })).filter((x): x is { s: Source; path: string } => x.path !== undefined).slice(0, room);
+  const chosen = picked
+    .map((s) => ({ s, extracted: sourceTab(s) }))
+    .filter((x): x is { s: Source; extracted: { tab: PTab; scrolls: Map<number, number> | null } } => x.extracted !== undefined)
+    .slice(0, room);
   if (!chosen.length) return 0;
   for (const { s } of chosen) takeOut(s);
-  return makePanes(chosen.map((c) => c.path), presetId);
+  return makePanes(chosen.map((c) => c.extracted), presetId);
 }
 
 /** Make a pane for each folder (up to the room there is), laid out by the ready-made layout `presetId` if it fits. */
@@ -514,18 +551,23 @@ export function splitPaths(paths: string[], presetId?: string): number {
   return makePanes(paths.slice(0, Math.max(0, MAX_PANES - paneCount())), presetId);
 }
 
-function makePanes(paths: string[], presetId?: string): number {
-  if (!paths.length) return 0;
+function makePanes(items: Array<string | { tab: PTab; scrolls: Map<number, number> | null }>, presetId?: string): number {
+  if (!items.length) return 0;
   let { tree, panes } = get();
   const fresh: number[] = [];
   const used = new Set(leaves(tree));
-  for (const path of paths) {
+  for (const item of items) {
     let slot = 1;
     while (used.has(slot) && slot < MAX_PANES) slot++;
     if (used.has(slot)) break;
     used.add(slot);
     fresh.push(slot);
-    panes = withPane(panes, slot, path);
+    if (typeof item === "string") {
+      panes = withPane(panes, slot, item);
+    } else {
+      if (item.scrolls) restoreTabScrolls(`pane:${slot}:${item.tab.id}`, item.scrolls);
+      panes = withPane(panes, slot, item.tab);
+    }
   }
   const order = [...slotsInOrder(tree), ...fresh];
   const options = presetsFor(order.length);

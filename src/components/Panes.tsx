@@ -178,7 +178,14 @@ export function SplitPane({ slot, leftFolder }: { slot: number; leftFolder: stri
         <button title="Move this pane's selection to the other pane (F6)" onClick={() => transfer("move", "this")}>Move →</button>
       </div>
       <div className="second-pane-body" data-drop="folder" data-drop-path={path}>
-        <FileView path={path} paneSlot={slot} onPaneNavigate={go} onPaneNewTab={(p) => openPaneTab(slot, p)} />
+        <FileView
+          path={path}
+          paneSlot={slot}
+          paneTabId={tabId}
+          paneHistoryIndex={tab?.back.length ?? 0}
+          onPaneNavigate={go}
+          onPaneNewTab={(p) => openPaneTab(slot, p)}
+        />
       </div>
     </div>
   );

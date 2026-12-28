@@ -2,6 +2,7 @@
 // of tabs onto the panes. The normal file list (pane 0) keeps using the tabs of the window; the extra panes (1 to 7)
 // each have tabs of their own, which are only folders.
 
+import { forgetTabScrolls, shiftTabScrolls, truncateTabScrollsAfter } from "../util/scrollMemory";
 import { create } from "zustand";
 import { useStore } from "../store";
 import { isAppLocation, isRemote, isArchiveLoc, parentPath } from "../util/path";
@@ -188,6 +189,10 @@ const patchTab = (slot: number, id: string, fn: (t: PTab) => PTab) => patchPane(
 export function navigatePane(slot: number, path: string) {
   const tab = activeTabOf(slot);
   if (!tab || tab.path === path) return;
+  const scrollKey = `pane:${slot}:${tab.id}`;
+  truncateTabScrollsAfter(scrollKey, tab.back.length);
+  const rawBack = [...tab.back, tab.path];
+  if (rawBack.length > 100) shiftTabScrolls(scrollKey, rawBack.length - 100);
   patchTab(slot, tab.id, (t) => ({ ...t, path, back: [...t.back, t.path].slice(-100), fwd: [] }));
 }
 
@@ -214,6 +219,7 @@ export function activatePaneTab(slot: number, id: string) {
 export function closePaneTab(slot: number, id: string) {
   const p = get().panes[slot];
   if (!p) return;
+  forgetTabScrolls(`pane:${slot}:${id}`);
   if (p.tabs.length <= 1) return closePane(slot);
   const i = p.tabs.findIndex((t) => t.id === id);
   const tabs = p.tabs.filter((t) => t.id !== id);
@@ -221,6 +227,10 @@ export function closePaneTab(slot: number, id: string) {
 }
 
 export function closeOtherPaneTabs(slot: number, id: string) {
+  const p = get().panes[slot];
+  if (p) {
+    for (const t of p.tabs) if (t.id !== id) forgetTabScrolls(`pane:${slot}:${t.id}`);
+  }
   patchPane(slot, (p) => ({ tabs: p.tabs.filter((t) => t.id === id), active: id }));
 }
 
@@ -244,6 +254,10 @@ export function reorderPaneTab(slot: number, id: string, index: number) {
 /** Close a pane and everything in it; the others take its room. */
 export function closePane(slot: number) {
   if (slot === 0) return;
+  const closing = get().panes[slot];
+  if (closing) {
+    for (const t of closing.tabs) forgetTabScrolls(`pane:${slot}:${t.id}`);
+  }
   set((s) => {
     const panes = { ...s.panes };
     delete panes[slot];
@@ -253,6 +267,9 @@ export function closePane(slot: number) {
 
 /** Back to one pane. */
 export function closeAllPanes() {
+  for (const [slotStr, p] of Object.entries(get().panes)) {
+    for (const t of p.tabs) forgetTabScrolls(`pane:${slotStr}:${t.id}`);
+  }
   set({ tree: 0, panes: {}, history: [0] });
 }
 

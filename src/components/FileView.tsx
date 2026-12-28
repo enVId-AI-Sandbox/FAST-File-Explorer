@@ -195,11 +195,15 @@ let listTickets = 0;
 export function FileView({
   path,
   paneSlot = 0,
+  paneTabId,
+  paneHistoryIndex,
   onPaneNavigate,
   onPaneNewTab,
 }: {
   path: string;
   paneSlot?: number;
+  paneTabId?: string;
+  paneHistoryIndex?: number;
   onPaneNavigate?: (p: string) => void;
   onPaneNewTab?: (p: string, opts?: { background?: boolean }) => void;
 }) {
@@ -274,11 +278,14 @@ export function FileView({
     return t ? `${t.id}\0${t.historyIndex}` : "";
   });
   const scrollCtx = useMemo(() => {
-    if (paneSlot > 0) return { isSplit: true as const, id: `split:${paneSlot}:${dirKey(path)}`, idx: 0 };
+    if (paneSlot > 0) {
+      if (paneTabId) return { isSplit: false as const, id: `pane:${paneSlot}:${paneTabId}`, idx: paneHistoryIndex ?? 0 };
+      return { isSplit: true as const, id: `split:${paneSlot}:${dirKey(path)}`, idx: 0 };
+    }
     const sep = tabScrollMeta.indexOf("\0");
     if (sep < 0) return { isSplit: false as const, id: "", idx: 0 };
     return { isSplit: false as const, id: tabScrollMeta.slice(0, sep), idx: Number(tabScrollMeta.slice(sep + 1)) };
-  }, [paneSlot, path, tabScrollMeta]);
+  }, [paneSlot, paneTabId, paneHistoryIndex, path, tabScrollMeta]);
   const scrollKey = scrollCtx.isSplit ? scrollCtx.id : `${scrollCtx.id}:${scrollCtx.idx}`;
   const scrollCtxRef = useRef(scrollCtx);
   scrollCtxRef.current = scrollCtx;

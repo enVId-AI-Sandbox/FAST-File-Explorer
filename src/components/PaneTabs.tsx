@@ -106,7 +106,7 @@ export function PaneTabs({ slot }: { slot: number }) {
   };
 
   const dragged = drag && pane.tabs.find((t) => t.id === drag.id);
-  const hint = !drag ? "" : drag.where === "strip" ? "" : drag.where === "main" ? "Open in the window's tab bar" : drag.where === "panes" ? (drag.over ? "Drop here" : "Drop on a pane") : "";
+  const hint = !drag ? "" : drag.where === "strip" ? "" : drag.where === "main" ? "Add to main tab bar" : drag.where === "panes" ? (drag.over ? "Drop to add or split" : "Drop on a pane") : "";
   return (
     <div className="pane-tabs" data-pane-tabs={slot} ref={strip} role="tablist" aria-label={`Tabs of pane ${slot + 1}`}>
       {pane.tabs.map((t, i) => {

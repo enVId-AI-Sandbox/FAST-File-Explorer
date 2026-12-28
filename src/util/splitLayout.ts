@@ -284,7 +284,7 @@ export function zoneAt(x: number, y: number, rects: Record<number, Rect>, can: {
     const rx = (x - r.left) / Math.max(1, r.width);
     const ry = (y - r.top) / Math.max(1, r.height);
     const merge: Zone | null = can.merge(target) ? { target, side: "merge" } : null;
-    if (rx > 0.28 && rx < 0.72 && ry > 0.28 && ry < 0.72) return merge;
+    if (rx > 0.2 && rx < 0.8 && ry > 0.2 && ry < 0.8) return merge;
     if (!can.split(target)) return merge;
     const side: Side = Math.abs(rx - 0.5) > Math.abs(ry - 0.5) ? (rx < 0.5 ? "left" : "right") : ry < 0.5 ? "top" : "bottom";
     return { target, side };

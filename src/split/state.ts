@@ -325,6 +325,7 @@ export function moveTab(src: Source, zone: Zone): boolean {
   if (path === undefined) return false;
   if (zone.side === "merge") {
     if (zone.target === src.slot) return false;
+    if (zone.target !== 0 && !get().panes[zone.target]) return false;
     takeOut(src);
     if (zone.target === 0) useStore.getState().newTab(path);
     else {

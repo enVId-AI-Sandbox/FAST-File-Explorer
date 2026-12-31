@@ -325,23 +325,32 @@ export function Setup() {
                 <h2>{t("Which file manager are you used to?")}</h2>
                 <p className="lead">{t("This sets the layout, icons and shortcuts together.")}</p>
                 <div className="os-grid" role="radiogroup" aria-label={t("Interface style")}>
-                  {OS_CARDS.filter((c) => LOOKS.some((l) => l.id === c.id)).map((c) => (
-                    <div className="os-col" key={c.id}>
-                      <span className="os-rec" aria-hidden={c.id !== mine} data-show={c.id === mine || undefined}>{t("Recommended")}</span>
-                      <button className="os-card" role="radio" aria-checked={ui.id === c.id} data-on={ui.id === c.id || undefined} onClick={() => pickUi(c.id)}>
-                        <div className="os-preview" data-os={c.id} aria-hidden="true">
-                          <div className="wf-top"><b /><b /><b /><u /></div>
-                          <div className="wf-bar" />
-                          <div className="wf-body">
-                            <div className="wf-side"><i /><i /><i /><i /></div>
-                            <div className="wf-main"><i /><i /><i /><i /><i /></div>
-                          </div>
+                  {(() => {
+                    const visible = OS_CARDS.filter((c) => LOOKS.some((l) => l.id === c.id));
+                    return visible.map((c, i) => {
+                      const pairStart = Math.floor(i / 2) * 2;
+                      const showBadgeSlot = mobile ? c.id === mine : visible.slice(pairStart, pairStart + 2).some((x) => x.id === mine);
+                      return (
+                        <div className="os-col" key={c.id}>
+                          {showBadgeSlot && (
+                            <span className="os-rec" aria-hidden={c.id !== mine} data-show={c.id === mine || undefined}>{t("Recommended")}</span>
+                          )}
+                          <button className="os-card" role="radio" aria-checked={ui.id === c.id} data-on={ui.id === c.id || undefined} onClick={() => pickUi(c.id)}>
+                            <div className="os-preview" data-os={c.id} aria-hidden="true">
+                              <div className="wf-top"><b /><b /><b /><u /></div>
+                              <div className="wf-bar" />
+                              <div className="wf-body">
+                                <div className="wf-side"><i /><i /><i /><i /></div>
+                                <div className="wf-main"><i /><i /><i /><i /><i /></div>
+                              </div>
+                            </div>
+                            <strong>{c.name}</strong>
+                            <span className="muted">{t(c.tagline)}</span>
+                          </button>
                         </div>
-                        <strong>{c.name}</strong>
-                        <span className="muted">{t(c.tagline)}</span>
-                      </button>
-                    </div>
-                  ))}
+                      );
+                    });
+                  })()}
                 </div>
                 {!mobile && (
                   <div className="setup-simple-row">

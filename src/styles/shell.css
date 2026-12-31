@@ -766,19 +766,19 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 
 /* Shared: a "Recommended" tab sits above the recommended card of a row. */
 .setup-stage { width: min(1440px, 100%); }
-.setup-stage[data-fill] { flex: 1; margin: 0 auto; min-height: 0; }
-.os-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-content: start; }
+.setup-stage[data-fill] { flex: 1 0 auto; margin: 0 auto; }
+.os-grid { flex: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; align-content: start; }
 .setup[data-mobile] .os-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-.os-grid .os-card { padding: 16px 18px; }
-.os-grid .os-preview { min-height: clamp(165px, 24vh, 235px); }
-.setup-modes { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.os-grid .os-card { padding: 14px 16px; gap: 8px; }
+.os-grid .os-preview { flex: none; height: clamp(120px, 16vh, 175px); min-height: 120px; }
+.setup-modes { flex: 1 0 auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; align-content: start; }
 @media (max-width: 720px) { .os-grid { grid-template-columns: 1fr; } }
-.os-col { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.os-rec { align-self: center; padding: 4px 16px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 13px; font-weight: 700; visibility: hidden; position: relative; }
+.os-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.os-rec { align-self: center; padding: 4px 16px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 13px; font-weight: 700; visibility: hidden; position: relative; flex: none; }
 .os-rec[data-show] { visibility: visible; }
 .os-rec[data-show]::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px; background: var(--accent); transform: translateX(-50%) rotate(45deg); }
-.os-col > button { flex: 1; }
-.setup-simple-row { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.os-col > button { flex: 1 0 auto; }
+.setup-simple-row { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; flex: none; }
 .setup-simple-sep { font-size: 13px; text-align: center; }
 .os-card-simple { padding: 14px 18px; border-radius: 16px; }
 .os-card-simple strong { font-size: 18px; }
@@ -818,7 +818,7 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .os-preview[data-os="linux"] .wf-side { width: 20%; border-radius: 0; }
 
 /* Color choice: three big previews that fill the view. */
-.setup-modes .os-col { min-height: clamp(300px, 52vh, 640px); }
+.setup-modes .os-col { min-height: clamp(240px, 38vh, 460px); }
 .mode-preview { flex: 1; min-height: 210px; border-radius: 14px; border: 1px solid rgba(128,128,128,.4); position: relative; overflow: hidden; display: flex; }
 .mode-preview .pane { flex: 1; display: flex; flex-direction: column; }
 .mode-preview .pane > b { display: block; height: 26px; flex: none; }
@@ -908,7 +908,10 @@ body[data-dragging], body[data-dragging] * { cursor: default !important; user-se
 .setup-tile-note { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 8px; padding: 22px 24px; border-radius: 20px; border: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .setup-tile-note strong { font-size: 20px; } .setup-tile-note .muted { font-size: 15px; line-height: 1.4; }
 .setup-lang { display: inline-flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 15px; color: var(--text-muted); }
-.setup-lang select { min-width: 220px; height: 40px; padding: 0 12px; border-radius: 10px; font-size: 15px; }
+.setup-lang select,
+.setup-lang .cs-trigger { min-width: 240px; height: 42px; padding: 0 14px; border-radius: 10px; font-size: 15px; font-weight: 500; color: var(--text); background: color-mix(in srgb, var(--surface-raised) 88%, transparent); border: 1.5px solid var(--border-strong); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14); }
+.setup-lang .cs-trigger:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-hover); }
+.setup-lang .cs-trigger[data-open] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent); }
 
 /* ======================================================================
  * Window arrangements. The same parts, rearranged like another system's

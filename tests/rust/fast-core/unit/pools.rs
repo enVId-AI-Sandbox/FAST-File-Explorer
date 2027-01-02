@@ -208,3 +208,36 @@ fn background_pools_run_at_lower_os_priority_than_active_ui() {
         assert_eq!(pools.thumb_bg().install(|| 3), 3);
     }
 }
+
+#[test]
+fn caps_actual_os_threads_and_reuses_pool_when_effective_size_is_unchanged() {
+    let mut b = Budget::minimal();
+    b.io_threads = 32;
+    b.index_threads = 32;
+    b.thumb_threads = 32;
+    b.slow_thumb_threads = 32;
+    b.thumbnails = true;
+    let pools = WorkerPools::new(&b);
+    assert_eq!(pools.counts(), (32, 32, 32, 32));
+    assert_eq!(pools.active_io().current_num_threads(), 16);
+    assert_eq!(pools.background_io().current_num_threads(), 4);
+    assert_eq!(pools.thumb_fast().current_num_threads(), 8);
+    assert_eq!(pools.thumb_bg().current_num_threads(), 4);
+
+    let active_before = pools.active_io();
+    let bg_before = pools.background_io();
+    let tf_before = pools.thumb_fast();
+    let tb_before = pools.thumb_bg();
+
+    // Shrinking logical budget from 32 -> 24 stays at the same capped OS counts: no pool churn.
+    b.io_threads = 24;
+    b.index_threads = 16;
+    b.thumb_threads = 16;
+    b.slow_thumb_threads = 12;
+    pools.resize(&b);
+    assert_eq!(pools.counts(), (24, 16, 16, 12));
+    assert!(Arc::ptr_eq(&active_before, &pools.active_io()));
+    assert!(Arc::ptr_eq(&bg_before, &pools.background_io()));
+    assert!(Arc::ptr_eq(&tf_before, &pools.thumb_fast()));
+    assert!(Arc::ptr_eq(&tb_before, &pools.thumb_bg()));
+}

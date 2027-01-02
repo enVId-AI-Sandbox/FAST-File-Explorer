@@ -342,3 +342,20 @@ fn runs_of_automated_tasks_teach_the_estimates() {
     assert!(p.same_route && p.samples >= 2);
     assert!((p.typical_secs - 10.0).abs() < 2.0, "{}", p.typical_secs);
 }
+
+#[test]
+fn compact_names_drops_unreferenced_route_strings_and_remaps_records() {
+    let mut h = History::default();
+    let r1 = route("A:\\", "B:\\", Media::Ssd, Media::Hdd);
+    let r2 = route("C:\\", "D:\\", Media::Ssd, Media::Hdd);
+    assert!(h.record_external(&r1, 10, 100_000_000, 2.0, 0, 1_000, 10));
+    assert!(h.record_external(&r2, 20, 200_000_000, 4.0, 0, 2_000, 10));
+    assert_eq!(h.names.len(), 4);
+    h.trim(1);
+    assert_eq!(h.names.len(), 4);
+    h.compact_names();
+    assert_eq!(h.names.len(), 2);
+    assert_eq!(h.records.len(), 1);
+    assert_eq!(h.names[h.records[0].src as usize], "C:\\");
+    assert_eq!(h.names[h.records[0].dst as usize], "D:\\");
+}

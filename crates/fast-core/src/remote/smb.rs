@@ -21,7 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const CHUNK_SIZE: usize = 512 * 1024;
 
 struct Smb {
-    rt: Runtime,
+    rt: &'static Runtime,
     client: Client,
     host: String,
     port: u16,
@@ -45,11 +45,7 @@ pub(crate) fn split_smb_path(path: &str) -> (String, String) {
 }
 
 pub(super) fn connect(server: &Server) -> Result<Box<dyn Session>> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .map_err(fail)?;
+    let rt = super::shared_runtime()?;
     let client = Client::new(ClientConfig {
         connection: ConnectionConfig {
             timeout: Some(TIMEOUT),

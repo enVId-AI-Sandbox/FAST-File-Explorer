@@ -8,7 +8,27 @@ use std::sync::Arc;
 
 struct Slot {
     threads: usize,
+    actual: usize,
     pool: Option<Arc<ThreadPool>>,
+}
+
+/// Hard ceiling on OS threads per pool so high-core machines (e.g. 32+ threads) and manual/uncapped
+/// presets never multiply across 7 pools into hundreds of resident OS threads.
+fn cap_actual(prefix: &'static str, desired: usize) -> usize {
+    if desired == 0 {
+        return 0;
+    }
+    let max = match prefix {
+        "fast-active-io" => 16,
+        "fast-ui-read" => 4,
+        "fast-stats" => 6,
+        "fast-metrics" => 2,
+        "fast-bg-io" => 4,
+        "fast-thumb-fast" => 8,
+        "fast-thumb-bg" => 4,
+        _ => 8,
+    };
+    desired.min(max).max(1)
 }
 
 /// Separate thread pools for interactive I/O, secondary UI element readers, folder measurement,
@@ -52,28 +72,45 @@ fn build_pool(prefix: &'static str, threads: usize, low_priority: bool) -> Arc<T
 }
 
 fn update_slot(slot: &RwLock<Slot>, prefix: &'static str, desired: usize, low_priority: bool) {
-    if slot.read().threads == desired {
-        return;
+    let actual = cap_actual(prefix, desired);
+    {
+        let r = slot.read();
+        if r.threads == desired && r.actual == actual {
+            return;
+        }
     }
     let mut w = slot.write();
-    if w.threads == desired {
+    if w.threads == desired && w.actual == actual {
         return;
     }
     w.threads = desired;
-    w.pool = if desired == 0 { None } else { Some(build_pool(prefix, desired, low_priority)) };
+    // Reuse the existing OS thread pool when the effective capped count is unchanged so
+    // focus/blur/startup-ramp transitions never churn or retain duplicate ThreadPools.
+    if w.actual != actual || (actual > 0 && w.pool.is_none()) || (actual == 0 && w.pool.is_some()) {
+        w.actual = actual;
+        w.pool = if actual == 0 { None } else { Some(build_pool(prefix, actual, low_priority)) };
+    }
 }
 
 impl WorkerPools {
     pub fn new(budget: &Budget) -> Self {
         let (active, ui_readers, stats, bg, tf, tb) = target_counts(budget);
+        let mk = |prefix: &'static str, desired: usize, low_priority: bool| {
+            let actual = cap_actual(prefix, desired);
+            RwLock::new(Slot {
+                threads: desired,
+                actual,
+                pool: (actual > 0).then(|| build_pool(prefix, actual, low_priority)),
+            })
+        };
         Self {
-            active_io: RwLock::new(Slot { threads: active, pool: Some(build_pool("fast-active-io", active, false)) }),
-            ui_readers: RwLock::new(Slot { threads: ui_readers, pool: Some(build_pool("fast-ui-read", ui_readers, false)) }),
-            stats: RwLock::new(Slot { threads: stats, pool: Some(build_pool("fast-stats", stats, true)) }),
-            metrics: RwLock::new(Slot { threads: 2, pool: Some(build_pool("fast-metrics", 2, false)) }),
-            background_io: RwLock::new(Slot { threads: bg, pool: Some(build_pool("fast-bg-io", bg, true)) }),
-            thumb_fast: RwLock::new(Slot { threads: tf, pool: (tf > 0).then(|| build_pool("fast-thumb-fast", tf, false)) }),
-            thumb_bg: RwLock::new(Slot { threads: tb, pool: (tb > 0).then(|| build_pool("fast-thumb-bg", tb, true)) }),
+            active_io: mk("fast-active-io", active, false),
+            ui_readers: mk("fast-ui-read", ui_readers, false),
+            stats: mk("fast-stats", stats, true),
+            metrics: mk("fast-metrics", 2, false),
+            background_io: mk("fast-bg-io", bg, true),
+            thumb_fast: mk("fast-thumb-fast", tf, false),
+            thumb_bg: mk("fast-thumb-bg", tb, true),
         }
     }
 

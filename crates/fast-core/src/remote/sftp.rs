@@ -35,7 +35,7 @@ impl Handler for Client {
 }
 
 struct Sftp {
-    rt: Runtime,
+    rt: &'static Runtime,
     // Kept so the connection stays open.
     _handle: Handle<Client>,
     sftp: SftpSession,
@@ -45,9 +45,8 @@ struct Sftp {
     raw_failed: bool,
 }
 
-pub(super) fn connect_handle(server: &Server, known_hosts: &Path) -> Result<(Runtime, Handle<Client>)> {
-    // One background thread keeps the connection alive between calls.
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(fail)?;
+pub(super) fn connect_handle(server: &Server, known_hosts: &Path) -> Result<(&'static Runtime, Handle<Client>)> {
+    let rt = super::shared_runtime()?;
     let known = known_host(known_hosts, &server.host, server.port);
     let seen = Arc::new(Mutex::new(None));
     // A fingerprint the person just agreed to is accepted, and remembered.
@@ -110,7 +109,7 @@ pub(super) fn connect_handle(server: &Server, known_hosts: &Path) -> Result<(Run
 }
 
 #[allow(clippy::result_large_err)]
-pub(super) fn try_from_handle(rt: Runtime, handle: Handle<Client>) -> std::result::Result<Box<dyn Session>, (Runtime, Handle<Client>, CoreError)> {
+pub(super) fn try_from_handle(rt: &'static Runtime, handle: Handle<Client>) -> std::result::Result<Box<dyn Session>, (&'static Runtime, Handle<Client>, CoreError)> {
     let opened = rt.block_on(async {
         let channel = handle.channel_open_session().await.map_err(fail)?;
         channel.request_subsystem(true, "sftp").await.map_err(|_| fail("The server does not offer SFTP."))?;

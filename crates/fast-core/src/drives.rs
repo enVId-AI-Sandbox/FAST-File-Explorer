@@ -281,14 +281,38 @@ pub fn parse_remote(device: &str) -> Option<Share> {
     Some(Share { share: share.to_string(), server: host.to_string(), remote: device.to_string() })
 }
 
+/// Prevent detached network/drive probe threads from piling up when a share is hung/offline.
+fn in_flight_probes() -> &'static parking_lot::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| parking_lot::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn try_claim_probe(key: &str) -> bool {
+    in_flight_probes().lock().insert(key.to_string())
+}
+
+struct ProbeGuard(String);
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        in_flight_probes().lock().remove(&self.0);
+    }
+}
+
 /// Can a connection be made to `host` on one of these ports within `wait`? For telling whether a network drive's server
 /// answers at all, which the drive's own (cached) state does not say.
 pub fn can_connect(host: &str, ports: &[u16], wait: std::time::Duration) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    let mut spawned = 0usize;
     for &port in ports {
+        let key = format!("tcp:{host}:{port}");
+        if !try_claim_probe(&key) {
+            continue;
+        }
+        spawned += 1;
         let (tx, host) = (tx.clone(), host.to_string());
         std::thread::spawn(move || {
+            let _guard = ProbeGuard(key);
             // Looking the name up can take as long as the connection, so it is part of the wait too.
             let ok = (host.as_str(), port)
                 .to_socket_addrs()
@@ -299,8 +323,11 @@ pub fn can_connect(host: &str, ports: &[u16], wait: std::time::Duration) -> bool
         });
     }
     drop(tx);
+    if spawned == 0 {
+        return false;
+    }
     let deadline = std::time::Instant::now() + wait + std::time::Duration::from_millis(300);
-    for _ in ports {
+    for _ in 0..spawned {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         match rx.recv_timeout(left) {
             Ok(true) => return true,
@@ -321,9 +348,14 @@ fn service_ports(remote: &str) -> &'static [u16] {
 }
 
 fn mount_readable(mount: &str, wait: std::time::Duration) -> bool {
+    let key = format!("mnt:{mount}");
+    if !try_claim_probe(&key) {
+        return false;
+    }
     let path = mount.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let _guard = ProbeGuard(key);
         let _ = tx.send(std::fs::read_dir(&path).is_ok());
     });
     rx.recv_timeout(wait).unwrap_or(false)
@@ -648,23 +680,7 @@ mod win {
         }
     }
 
-    /// Prevent detached SMB/drive probe threads from piling up every 10s when a share is hung/offline.
-    fn in_flight_probes() -> &'static parking_lot::Mutex<std::collections::HashSet<String>> {
-        static SET: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
-        SET.get_or_init(|| parking_lot::Mutex::new(std::collections::HashSet::new()))
-    }
-
-    fn try_claim_probe(key: &str) -> bool {
-        in_flight_probes().lock().insert(key.to_string())
-    }
-
-    struct ProbeGuard(String);
-    impl Drop for ProbeGuard {
-        fn drop(&mut self) {
-            in_flight_probes().lock().remove(&self.0);
-        }
-    }
-
+    use super::{try_claim_probe, ProbeGuard};
     /// `(letter, \\server\share)` for every persistent mapping of the user.
     fn registry_mappings() -> Vec<(char, String)> {
         use windows_sys::Win32::System::Registry::{

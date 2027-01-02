@@ -21,6 +21,23 @@ use crate::error::{CoreError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+/// Shared bounded Tokio runtime for all remote/MTP/SFTP/SMB/SSH sessions so opening
+/// multiple connections never spawns a new OS runtime per session.
+pub(super) fn shared_runtime() -> Result<&'static tokio::runtime::Runtime> {
+    static RT: OnceLock<std::result::Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    let res = RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(8)
+            .thread_name("fast-remote")
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    res.as_ref().map_err(|e| fail(format!("could not start remote runtime: {e}")))
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]

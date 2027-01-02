@@ -42,7 +42,7 @@ pub(super) fn connect(server: &Server, known_hosts: &Path) -> Result<Box<dyn Ses
 }
 
 struct SshExec {
-    rt: Runtime,
+    rt: &'static Runtime,
     handle: Handle<Client>,
 }
 

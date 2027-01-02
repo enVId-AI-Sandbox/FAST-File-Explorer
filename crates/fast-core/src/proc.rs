@@ -37,12 +37,10 @@ pub fn apply_process_priority(mode: &str, intensity: u8, background: bool) {
             if background { 0 } else { 1 }
         }
         _ => {
-            // Keep visible/desktop-adjacent windows at NORMAL priority so dragging, resizing, or
-            // interacting with the desktop never wakes up at BELOW_NORMAL priority.
+            // Keep visible windows at NORMAL priority (never elevate auto mode to ABOVE_NORMAL,
+            // which can starve WebView2 renderer/GPU threads and desktop dragging).
             if background && intensity <= 10 {
                 -1
-            } else if !background && intensity >= 80 {
-                1
             } else {
                 0
             }

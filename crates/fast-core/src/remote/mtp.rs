@@ -150,8 +150,8 @@ mod engine {
         Mtp::new(rt, device)
     }
 
-    fn runtime() -> Result<tokio::runtime::Runtime> {
-        tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(fail)
+    fn runtime() -> Result<&'static tokio::runtime::Runtime> {
+        super::super::shared_runtime()
     }
 
     /// As [`explain`], for a step whose failure is not obvious: says which step it was and keeps
@@ -185,9 +185,11 @@ mod engine {
         Object { storage: usize, handle: ObjectHandle, dir: bool },
     }
 
+    const MAX_NODES: usize = 8_192;
+
     /// One open device.
     struct Mtp {
-        rt: tokio::runtime::Runtime,
+        rt: &'static tokio::runtime::Runtime,
         /// Kept open for as long as the storages are used.
         _device: MtpDevice,
         storages: Vec<Storage>,
@@ -202,7 +204,7 @@ mod engine {
 
     impl Mtp {
         #[allow(clippy::new_ret_no_self)]
-        fn new(rt: tokio::runtime::Runtime, device: MtpDevice) -> Result<Box<dyn Session>> {
+        fn new(rt: &'static tokio::runtime::Runtime, device: MtpDevice) -> Result<Box<dyn Session>> {
             let storages = rt.block_on(device.storages()).map_err(|e| explain_at("reading the list of storages", e))?;
             if storages.is_empty() {
                 return Err(fail(LOCKED_HINT));
@@ -219,6 +221,13 @@ mod engine {
             let minutes = chrono::Local::now().offset().local_minus_utc() / 60;
             let offset = i16::try_from(minutes).ok().and_then(UtcOffset::from_minutes).unwrap_or_else(|| UtcOffset::from_minutes(0).expect("zero is a valid offset"));
             Ok(Box::new(Mtp { rt, _device: device, storages, storage_names: names, nodes: HashMap::new(), offset, dead: false, stale: false }))
+        }
+
+        fn cache_node(&mut self, path: String, node: Node) {
+            if self.nodes.len() >= MAX_NODES {
+                self.nodes.retain(|_, n| matches!(n, Node::Root | Node::Storage(_)));
+            }
+            self.nodes.insert(path, node);
         }
 
         fn note<T>(&mut self, r: std::result::Result<T, MtpError>) -> Result<T> {
@@ -309,7 +318,7 @@ mod engine {
                 if e.name == name {
                     found = Some(node);
                 }
-                self.nodes.insert(child, node);
+                self.cache_node(child, node);
             }
             found.ok_or_else(|| fail(format!("\"{name}\" was not found on the device.")))
         }
@@ -372,7 +381,7 @@ mod engine {
             let kids = self.children(node)?;
             let mut out = Vec::with_capacity(kids.len());
             for (e, n) in kids {
-                self.nodes.insert(format!("{base}/{}", e.name), n);
+                self.cache_node(format!("{base}/{}", e.name), n);
                 out.push(e);
             }
             Ok(out)
@@ -414,7 +423,7 @@ mod engine {
                     Ok(ListingItem::Object(o)) => {
                         let mut entry = self.entry_of(&o);
                         entry.name = unique_name(&mut seen, entry.name);
-                        self.nodes.insert(format!("{base}/{}", entry.name), Node::Object { storage, handle: o.handle, dir: o.is_folder() });
+                        self.cache_node(format!("{base}/{}", entry.name), Node::Object { storage, handle: o.handle, dir: o.is_folder() });
                         batch.push(entry.clone());
                         out.push(entry);
                     }

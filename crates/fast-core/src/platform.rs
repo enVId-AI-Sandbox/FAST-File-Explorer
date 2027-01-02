@@ -696,7 +696,7 @@ pub fn show_properties_page(paths: &[std::path::PathBuf], page: Option<&str>) ->
     std::thread::Builder::new()
         .name("properties".into())
         .spawn(move || unsafe {
-            CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
             let page_ptr = page_wide.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
             let mut ok = SHObjectProperties(std::ptr::null_mut(), SHOP_FILEPATH as u32, file.as_ptr(), page_ptr) != 0;
             if !ok {
@@ -719,7 +719,9 @@ pub fn show_properties_page(paths: &[std::path::PathBuf], page: Option<&str>) ->
                 }
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
-            CoUninitialize();
+            if hr >= 0 {
+                CoUninitialize();
+            }
         })
         .map_err(|e| CoreError::Invalid(format!("could not open properties: {e}")))?;
     Ok(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap_or(false))

@@ -858,20 +858,28 @@ pub async fn update_download(app: AppHandle, state: State<'_, Shared>) -> CmdRes
 
 /// Install what was downloaded and restart.
 #[tauri::command]
-pub fn update_install(app: AppHandle, state: State<'_, Shared>) -> CmdResult<()> {
-    let st = state.inner();
-    let ready = memory(st).ready.filter(|r| r.installer.exists()).ok_or("There is no downloaded update to install.")?;
-    apply(&app, st, &ready)
+pub async fn update_install(app: AppHandle, state: State<'_, Shared>) -> CmdResult<()> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ready = memory(&st).ready.filter(|r| r.installer.exists()).ok_or("There is no downloaded update to install.")?;
+        apply(&app, &st, &ready)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Run the installer of the update that did not take effect with its own screens, so that what it asks and where it
 /// installs can be seen. The app closes first if the installer needs it to (it asks).
 #[tauri::command]
-pub fn update_install_manual(state: State<'_, Shared>) -> CmdResult<()> {
-    let st = state.inner();
-    let m = memory(st);
-    let installer = m.failed.map(|f| f.installer).or_else(|| m.ready.map(|r| r.installer)).filter(|p| p.exists()).ok_or("The downloaded installer is gone. Use Check now and download the update again.")?;
-    fast_core::platform::open_path(&installer).map_err(|e| e.to_string())
+pub async fn update_install_manual(state: State<'_, Shared>) -> CmdResult<()> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let m = memory(&st);
+        let installer = m.failed.map(|f| f.installer).or_else(|| m.ready.map(|r| r.installer)).filter(|p| p.exists()).ok_or("The downloaded installer is gone. Use Check now and download the update again.")?;
+        fast_core::platform::open_path(&installer).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Forget that the last update failed, so that it is offered (and downloaded) again.

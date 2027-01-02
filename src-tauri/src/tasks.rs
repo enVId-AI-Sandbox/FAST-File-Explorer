@@ -587,8 +587,11 @@ pub fn shutdown(app: &AppHandle) {
 // ---- commands -------------------------------------------------------------
 
 #[tauri::command]
-pub fn tasks_list(app: AppHandle) -> Result<Listing, String> {
-    Ok(hub(&app)?.listing())
+pub async fn tasks_list(app: AppHandle) -> Result<Listing, String> {
+    let hub = hub(&app)?;
+    tauri::async_runtime::spawn_blocking(move || Ok(hub.listing()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn new_id() -> String {
@@ -649,8 +652,11 @@ pub async fn tasks_delete(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn tasks_run(app: AppHandle, id: String, admin: bool) -> Result<(), String> {
-    hub(&app)?.start(&id, "manual", admin)
+pub async fn tasks_run(app: AppHandle, id: String, admin: bool) -> Result<(), String> {
+    let hub = hub(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hub.start(&id, "manual", admin))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -665,13 +671,22 @@ pub async fn tasks_preview(task: Task) -> Result<Preview, String> {
 }
 
 #[tauri::command]
-pub fn tasks_history(app: AppHandle, id: Option<String>, limit: Option<usize>) -> Result<Vec<RunRecord>, String> {
+pub async fn tasks_history(app: AppHandle, id: Option<String>, limit: Option<usize>) -> Result<Vec<RunRecord>, String> {
     let hub = hub(&app)?;
-    let records = hub.records.lock();
-    let mut out: Vec<RunRecord> = records.iter().filter(|r| id.as_ref().is_none_or(|i| &r.task_id == i)).cloned().collect();
-    out.reverse();
-    out.truncate(limit.unwrap_or(200));
-    Ok(out)
+    tauri::async_runtime::spawn_blocking(move || {
+        let cap = limit.unwrap_or(200);
+        let records = hub.records.lock();
+        let out: Vec<RunRecord> = records
+            .iter()
+            .rev()
+            .filter(|r| id.as_ref().is_none_or(|i| &r.task_id == i))
+            .take(cap)
+            .cloned()
+            .collect();
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Serialize)]

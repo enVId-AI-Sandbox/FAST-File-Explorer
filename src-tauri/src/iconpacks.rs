@@ -116,10 +116,21 @@ mod net {
         resp.body_mut().with_config().limit(limit).read_to_string().map_err(offline)
     }
 
+    fn names_cache() -> &'static Mutex<HashMap<String, Vec<String>>> {
+        static KEPT: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+        KEPT.get_or_init(Default::default)
+    }
+
+    /// Clear cached icon-pack name listings during memory compaction.
+    pub(super) fn clear_names_cache() {
+        let mut g = names_cache().lock().unwrap();
+        g.clear();
+        g.shrink_to_fit();
+    }
+
     /// The names in a collection, kept for the run so typing in the search box does not ask again.
     fn names(id: &str) -> Result<Vec<String>, String> {
-        static KEPT: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
-        let kept = KEPT.get_or_init(Default::default);
+        let kept = names_cache();
         if let Some(n) = kept.lock().unwrap().get(id) {
             return Ok(n.clone());
         }
@@ -129,7 +140,11 @@ mod net {
         if n.is_empty() {
             return Err("The icon list was empty.".into());
         }
-        kept.lock().unwrap().insert(id.to_string(), n.clone());
+        let mut g = kept.lock().unwrap();
+        if g.len() >= 16 {
+            g.clear();
+        }
+        g.insert(id.to_string(), n.clone());
         Ok(n)
     }
 
@@ -276,12 +291,18 @@ mod net {
     pub fn preview(_: &str, _: &str, _: usize) -> Result<Preview, String> {
         Err(NO.into())
     }
+    pub(super) fn clear_names_cache() {}
     pub fn search(_: &[String], _: &str, _: usize) -> SearchResults {
         SearchResults { hits: Vec::new(), failed: Some(NO.into()) }
     }
     pub fn install(_: &tauri::AppHandle, _: &Shared, _: &str) -> Result<(), String> {
         Err(NO.into())
     }
+}
+
+/// Clear cached icon-pack name listings during memory compaction.
+pub fn clear_cache() {
+    net::clear_names_cache();
 }
 
 /// A look at a collection from the internet, without installing it.

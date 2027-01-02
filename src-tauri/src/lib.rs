@@ -341,11 +341,11 @@ pub fn run() {
                     }
                 }
                 let st = window.state::<state::Shared>().inner().clone();
-                let pred_bytes = st.predictor.lock().save_bytes().ok();
-                let sess = st.session.lock().clone();
-                let size_bytes = st.folder_sizes.lock().take_save_bytes().ok().flatten();
-                let stats_flush = st.folder_stats_cache.lock().take_dirty_for_disk();
                 st.pools.background_io().spawn(move || {
+                    let pred_bytes = st.predictor.lock().save_bytes().ok();
+                    let sess = st.session.lock().clone();
+                    let size_bytes = st.folder_sizes.lock().take_save_bytes().ok().flatten();
+                    let stats_flush = st.folder_stats_cache.lock().take_dirty_for_disk();
                     if let Some(bytes) = pred_bytes {
                         let _ = fast_core::predict::Predictor::write_save_bytes(&st.paths.predictor, &bytes);
                     }

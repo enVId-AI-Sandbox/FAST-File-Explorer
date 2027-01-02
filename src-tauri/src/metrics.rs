@@ -425,6 +425,18 @@ impl SamplerState {
         }
         self.last_sample = None;
         self.rtt_cache.clear();
+        self.rtt_cache.shrink_to_fit();
+    }
+}
+
+/// Release metrics sampler caches when no active subscriber needs them (or trim `rtt_cache` unconditionally).
+pub fn compact_cache() {
+    let mut g = sampler().lock();
+    if g.subscribers.is_empty() {
+        g.clear_samplers();
+    } else if g.rtt_cache.len() > 256 {
+        g.rtt_cache.clear();
+        g.rtt_cache.shrink_to_fit();
     }
 }
 
@@ -825,6 +837,9 @@ fn spawn_rtt_probes(endpoints: Vec<(String, String, u16)>) {
             let now = Instant::now();
             let mut g = sampler().lock();
             if !g.subscribers.is_empty() {
+                if g.rtt_cache.len() >= 256 {
+                    g.rtt_cache.clear();
+                }
                 for (url, rtt) in results {
                     g.rtt_cache.insert(url, (now, rtt));
                 }
@@ -1190,9 +1205,9 @@ fn sample_hardware(_g: &mut SamplerState, _now: Instant, _dt: f64) -> CmdResult<
 
 fn collect_snapshot(st: &Shared) -> CmdResult<MetricsSnapshot> {
     let mut g = sampler().lock();
+    // Do NOT permanently insert a leaked `"default"` subscriber when polled once:
+    // callers with a live view subscribe explicitly via `metrics_set_active`.
     if g.subscribers.is_empty() {
-        // If invoked directly (e.g. initial open), ensure active tracking is enabled.
-        g.subscribers.insert("default".into());
         telemetry::set_active(true);
     }
 

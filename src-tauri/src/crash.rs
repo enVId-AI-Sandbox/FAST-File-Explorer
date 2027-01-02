@@ -26,16 +26,22 @@ pub fn crash_note(lines: Vec<String>) {
 }
 
 #[tauri::command]
-pub fn crash_context(text: String) {
-    crashlog::set_context(&text.chars().take(2000).collect::<String>());
+pub async fn crash_context(text: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        crashlog::set_context(&text.chars().take(2000).collect::<String>());
+    })
+    .await;
 }
 
 /// The page caught an error of its own.
 #[tauri::command]
-pub fn crash_report(kind: String, message: String) {
-    crashlog::note(&format!("!! page error: {}", message.lines().next().unwrap_or("").chars().take(200).collect::<String>()));
-    crashlog::flush();
-    crashlog::report(&kind.chars().take(60).collect::<String>(), &message.chars().take(8000).collect::<String>(), None);
+pub async fn crash_report(kind: String, message: String) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        crashlog::note(&format!("!! page error: {}", message.lines().next().unwrap_or("").chars().take(200).collect::<String>()));
+        crashlog::flush();
+        crashlog::report(&kind.chars().take(60).collect::<String>(), &message.chars().take(8000).collect::<String>(), None);
+    })
+    .await;
 }
 
 #[tauri::command]
@@ -412,10 +418,14 @@ pub fn crash_folder(state: State<'_, Shared>) -> String {
 
 /// Opens the folder of reports in the system's file manager.
 #[tauri::command]
-pub fn crash_open_folder(state: State<'_, Shared>) -> CmdResult<()> {
+pub async fn crash_open_folder(state: State<'_, Shared>) -> CmdResult<()> {
     let dir = state.paths.crash.clone();
-    let _ = std::fs::create_dir_all(&dir);
-    fast_core::platform::open_path(&dir).map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        fast_core::platform::open_path(&dir).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Combines webview visibility with native window/tray state so minimizing never leaves the freeze watchdog armed.

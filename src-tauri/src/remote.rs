@@ -33,6 +33,11 @@ pub struct Remote {
 }
 
 impl Remote {
+    pub(crate) fn clear_idle(&mut self) {
+        self.idle.clear();
+        self.idle.shrink_to_fit();
+    }
+
     pub(crate) fn summary(&self) -> (String, String, u16, usize) {
         (self.server.base_url(), self.server.host.clone(), self.server.port, self.idle.len())
     }

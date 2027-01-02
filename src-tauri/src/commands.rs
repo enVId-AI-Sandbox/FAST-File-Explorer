@@ -134,8 +134,10 @@ pub fn activity_clear() {
 
 /// The whole log as text, for saving.
 #[tauri::command]
-pub fn activity_export() -> String {
-    fast_core::activity::export()
+pub async fn activity_export() -> String {
+    tauri::async_runtime::spawn_blocking(fast_core::activity::export)
+        .await
+        .unwrap_or_default()
 }
 
 fn now_secs() -> i64 {
@@ -320,6 +322,15 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
     if let Some(t) = ticket {
         LISTINGS.lock().insert(t, ListingHandle { cancel: cancel.clone(), notify: cancel_notify.clone() });
     }
+    struct ListingTicketGuard(Option<u64>);
+    impl Drop for ListingTicketGuard {
+        fn drop(&mut self) {
+            if let Some(t) = self.0.take() {
+                LISTINGS.lock().remove(&t);
+            }
+        }
+    }
+    let _listing_guard = ListingTicketGuard(ticket);
     let span = fast_core::activity::begin("command", "list_dir", &path, false);
     let beat = span.beat_handle();
     let cancel_work = cancel.clone();
@@ -489,9 +500,6 @@ pub async fn list_dir(app: AppHandle, state: State<'_, Shared>, path: String, ti
         _ = cancel_notify.notified() => Err("Cancelled.".to_string()),
         res = worker => res.map_err(|e| e.to_string())?,
     };
-    if let Some(t) = ticket {
-        LISTINGS.lock().remove(&t);
-    }
     fast_core::telemetry::finish_guard(op, &result);
     result
 }
@@ -2248,7 +2256,7 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                 let mut last = (u64::MAX, u64::MAX, u64::MAX, u32::MAX, u64::MAX);
                 let mut first = true;
                 while !done_prog.load(Ordering::Relaxed) && !cancel_prog.load(Ordering::Relaxed) {
-                    std::thread::sleep(std::time::Duration::from_millis(if first { 20 } else { 80 }));
+                    std::thread::sleep(std::time::Duration::from_millis(if first { 20 } else { 150 }));
                     first = false;
                     if done_prog.load(Ordering::Relaxed) || cancel_prog.load(Ordering::Relaxed) {
                         break;
@@ -2351,8 +2359,15 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                     });
                 }
             };
+            struct ProgressDoneGuard(Arc<AtomicBool>);
+            impl Drop for ProgressDoneGuard {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+            let _done_guard = ProgressDoneGuard(progress_done.clone());
             // Run on dedicated stats pool so heavy folder measurements never block navigation or metrics.
-            let res = details::folder_stats_live_prioritized(
+            details::folder_stats_live_prioritized(
                 target,
                 threads,
                 Some(&cancel),
@@ -2360,9 +2375,7 @@ pub async fn folder_stats(app: AppHandle, state: State<'_, Shared>, path: String
                 (!force).then_some(&cached_child as &(dyn Fn(&Path) -> Option<FolderStats> + Sync)),
                 Some(&child_size_hint),
                 Some(&on_child_done),
-            );
-            progress_done.store(true, Ordering::Relaxed);
-            res
+            )
         };
         if stats.complete && !cache_off(&st, target) {
             let mtime = fast_phase
@@ -3517,6 +3530,7 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                     };
                     let skip_list: Vec<PathBuf> = fast_core::index::default_skip_list();
                     let rules = cache_rules(&state);
+                    const MAX_BG_DIRS: usize = 50_000;
                     let mut queue: std::collections::VecDeque<PathBuf> = seeds.into_iter().collect();
                     let mut visited_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
                     let mut generated = 0usize;
@@ -3528,6 +3542,7 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                             || state.thumb_bg_gen.load(Ordering::Relaxed) != run_gen
                             || !advanced_bool(&state, "thumbs.bgCacheEnabled", false)
                             || generated >= max_items
+                            || visited_dirs.len() >= MAX_BG_DIRS
                             || current_disk >= max_disk_bytes.saturating_mul(95) / 100
                         {
                             break;
@@ -3604,6 +3619,9 @@ pub fn start_thumb_bg_scrape(state: Shared) {
                             }
                         }
                         for sd in subdirs_here {
+                            if queue.len() >= MAX_BG_DIRS {
+                                break;
+                            }
                             queue.push_back(sd);
                         }
                     }
@@ -3819,10 +3837,12 @@ pub async fn connect_device(id: String) -> CmdResult<Option<String>> {
 
 /// Open a device in the system's own tool (File Explorer, Image Capture, ...).
 #[tauri::command]
-pub fn open_device_in_system(open: String) -> CmdResult<()> {
+pub async fn open_device_in_system(open: String) -> CmdResult<()> {
     #[cfg(any(windows, target_os = "macos"))]
     {
-        fast_core::devices::open_in_system(&open).map_err(err)
+        tauri::async_runtime::spawn_blocking(move || fast_core::devices::open_in_system(&open).map_err(err))
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -5111,16 +5131,9 @@ pub(crate) fn fs_watched(app: &AppHandle, st: &Shared, batch: fast_core::watch::
         let mut fallback: Vec<PathBuf> = Vec::new();
         let mut ext_candidates: Vec<PathBuf> = Vec::new();
         let mut ext_seen = std::collections::HashSet::new();
-        for f in &batch.files {
-            if let Some(p) = f.parent() {
-                let k = fast_core::foldercache::norm_key(&p.to_string_lossy());
-                if ext_seen.insert(k) {
-                    ext_candidates.push(p.to_path_buf());
-                }
-            }
-        }
-        // Only add `d` to `ext_candidates` after confirming its fingerprint actually changed,
-        // avoiding repeated full subtree walks on metadata/access noise.
+        // Only add `d` (and changed file parents) to `ext_candidates` after confirming its
+        // directory fingerprint actually changed, avoiding repeated full subtree walks on
+        // metadata/access noise or tiny continuous background writes.
 
         for d in batch.dirs {
             let cached = st2.listings.lock().peek_ram(&d);
@@ -6474,28 +6487,26 @@ pub fn rename_by_copy(app: AppHandle, state: State<'_, Shared>, path: String, ne
         }
     };
     emit(ops::DeletePhase::Scanning, 0, 0, None, "");
-    std::thread::Builder::new()
-        .name(format!("rename-copy-{id}"))
-        .spawn(move || {
-            let source = PathBuf::from(&path);
-            let mut last = Instant::now() - std::time::Duration::from_secs(1);
-            let r = entry::rename_by_copy(&source, &new_name, &cancel, &mut |done, total| {
-                if last.elapsed() >= std::time::Duration::from_millis(200) {
-                    last = Instant::now();
-                    emit(ops::DeletePhase::Running, done, total, None, "");
-                }
-            });
-            match r {
-                Ok(Some(target)) => emit(ops::DeletePhase::Done, 1, 1, None, &target.to_string_lossy()),
-                Ok(None) => emit(ops::DeletePhase::Cancelled, 0, 0, None, ""),
-                Err(e) => emit(ops::DeletePhase::Failed, 0, 0, Some(&err(e)), ""),
+    let st_bg = st.clone();
+    st_bg.pools.background_io().spawn(move || {
+        let source = PathBuf::from(&path);
+        let mut last = Instant::now() - std::time::Duration::from_secs(1);
+        let r = entry::rename_by_copy(&source, &new_name, &cancel, &mut |done, total| {
+            if last.elapsed() >= std::time::Duration::from_millis(200) {
+                last = Instant::now();
+                emit(ops::DeletePhase::Running, done, total, None, "");
             }
-            invalidate_subtrees(&st, std::slice::from_ref(&source));
-            fs_changed(&app, &st, ops::parents(&[source]));
-            st.deletes.lock().remove(&id);
-            release_job(&st, id);
-        })
-        .map_err(|e| e.to_string())?;
+        });
+        match r {
+            Ok(Some(target)) => emit(ops::DeletePhase::Done, 1, 1, None, &target.to_string_lossy()),
+            Ok(None) => emit(ops::DeletePhase::Cancelled, 0, 0, None, ""),
+            Err(e) => emit(ops::DeletePhase::Failed, 0, 0, Some(&err(e)), ""),
+        }
+        invalidate_subtrees(&st, std::slice::from_ref(&source));
+        fs_changed(&app, &st, ops::parents(&[source]));
+        st.deletes.lock().remove(&id);
+        release_job(&st, id);
+    });
     Ok(id)
 }
 
@@ -8150,6 +8161,25 @@ pub async fn compact_memory(
         fast_core::sniff::clear_cache();
         fast_core::openwith::clear_cache();
         fast_core::mediaprobe::clear_cache();
+        fast_core::trashbin::clear_cache();
+        fast_core::thumbs::flush_manifest_notes();
+        crate::iconpacks::clear_cache();
+        crate::metrics::compact_cache();
+        {
+            let mut q = QUIET_STATS_CHECK_AT.lock();
+            q.clear();
+            q.shrink_to_fit();
+        }
+        if strip_all {
+            fast_core::activity::clear_and_shrink();
+            st.history.lock().compact_names();
+            // Evict idle remote/MTP sessions (which hold full listed node caches) while keeping saved logins.
+            for r in st.remotes.lock().values_mut() {
+                r.clear_idle();
+            }
+            // Reset cached sysinfo process table after taking `before` snapshot.
+            *st.monitor.lock() = sysinfo::System::new();
+        }
         fast_core::proc::trim_memory();
         Ok((before, read(&st)))
     })

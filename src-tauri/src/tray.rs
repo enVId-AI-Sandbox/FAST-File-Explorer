@@ -41,28 +41,44 @@ pub fn enter_tray(app: &AppHandle) {
         crate::webview_perf::hibernate_for_tray(app, "main");
 
         let st_bg = st.inner().clone();
-        let pred_bytes = st_bg.predictor.lock().save_bytes().ok();
-        let sess = st_bg.session.lock().clone();
-        let size_bytes = st_bg.folder_sizes.lock().take_save_bytes().ok().flatten();
-        let stats_flush = st_bg.folder_stats_cache.lock().take_dirty_for_disk();
-        let (list_dir, list_dirty, list_max) = {
-            let mut fc = st_bg.listings.lock();
-            let items = if fc.disk_enabled { fc.take_all_dirty() } else { Vec::new() };
-            let dir = fc.disk_dir.clone();
-            let max_b = fc.disk_max_bytes;
-            fc.clear_ram();
-            (dir, items, max_b)
+        // Swap the index to empty right away so reads see empty, but defer dropping the old Arc
+        // and all cache serialization/clearing to background_io so the main thread never stalls.
+        let old_index = {
+            let mut w = st_bg.index.write();
+            if w.is_empty() {
+                None
+            } else {
+                Some(std::mem::replace(&mut *w, std::sync::Arc::new(fast_core::indexset::IndexSet::default())))
+            }
         };
-        st_bg.folder_sizes.lock().clear_ram();
-        st_bg.folder_stats_cache.lock().clear_ram();
-        st_bg.thumb_cache.lock().clear();
-        if !st_bg.index.read().is_empty() {
-            *st_bg.index.write() = std::sync::Arc::new(fast_core::indexset::IndexSet::default());
-        }
-        fast_core::browse::clear_cache();
 
         st.pools.background_io().spawn(move || {
+            drop(old_index);
             st_bg.watcher.set_dirs(Vec::new());
+            let pred_bytes = st_bg.predictor.lock().save_bytes().ok();
+            let sess = st_bg.session.lock().clone();
+            let size_bytes = {
+                let mut sz = st_bg.folder_sizes.lock();
+                let b = sz.take_save_bytes().ok().flatten();
+                sz.clear_ram();
+                b
+            };
+            let stats_flush = {
+                let mut fs = st_bg.folder_stats_cache.lock();
+                let f = fs.take_dirty_for_disk();
+                fs.clear_ram();
+                f
+            };
+            let (list_dir, list_dirty, list_max) = {
+                let mut fc = st_bg.listings.lock();
+                let items = if fc.disk_enabled { fc.take_all_dirty() } else { Vec::new() };
+                let dir = fc.disk_dir.clone();
+                let max_b = fc.disk_max_bytes;
+                fc.clear_ram();
+                (dir, items, max_b)
+            };
+            st_bg.thumb_cache.lock().clear();
+            fast_core::browse::clear_cache();
             if let Some(bytes) = pred_bytes {
                 let _ = fast_core::predict::Predictor::write_save_bytes(&st_bg.paths.predictor, &bytes);
             }

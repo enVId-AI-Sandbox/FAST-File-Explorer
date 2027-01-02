@@ -139,9 +139,14 @@ pub async fn tool_run(app: AppHandle, state: State<'_, Shared>, id: u64, spec: T
     let stage_root = state.paths.remote_tmp.clone();
     crate::remote::sweep_staging(&stage_root, "cmp-", Some(std::time::Duration::from_secs(6 * 3600)));
     let out = tauri::async_runtime::spawn_blocking(move || {
-        let r = run(&app, id, spec, &cancel, &stage_root);
-        RUNNING.lock().remove(&id);
-        r
+        struct RunningGuard(u64);
+        impl Drop for RunningGuard {
+            fn drop(&mut self) {
+                RUNNING.lock().remove(&self.0);
+            }
+        }
+        let _guard = RunningGuard(id);
+        run(&app, id, spec, &cancel, &stage_root)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -212,15 +217,21 @@ pub async fn view_find(state: State<'_, Shared>, id: u64, path: String, needle: 
 /// Hand a quick look to QuickLook (Windows), Seer (Windows), the system's preview (`qlmanage` on macOS, Sushi on
 /// GNOME) when the person chose that and it is installed. `false` means "not available": the built-in viewer is used.
 #[tauri::command]
-pub fn preview_external(path: String, engine: String) -> bool {
+pub async fn preview_external(path: String, engine: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || preview_external_sync(&path, &engine))
+        .await
+        .unwrap_or(false)
+}
+
+fn preview_external_sync(path: &str, engine: &str) -> bool {
     use std::process::{Command, Stdio};
-    let p = Path::new(&path);
+    let p = Path::new(path);
     if !p.is_file() {
         return false;
     }
     let spawn = |mut c: Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok();
     let first_existing = |list: Vec<std::path::PathBuf>| list.into_iter().find(|x| x.is_file());
-    match engine.as_str() {
+    match engine {
         "quicklook" => {
             if cfg!(windows) {
                 let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
@@ -239,7 +250,7 @@ pub fn preview_external(path: String, engine: String) -> bool {
                 match first_existing(cands) {
                     Some(exe) => spawn({
                         let mut c = Command::new(exe);
-                        c.arg(&path);
+                        c.arg(path);
                         c
                     }),
                     None => false,
@@ -262,7 +273,7 @@ pub fn preview_external(path: String, engine: String) -> bool {
                 match first_existing(cands) {
                     Some(exe) => spawn({
                         let mut c = Command::new(exe);
-                        c.arg(&path);
+                        c.arg(path);
                         c
                     }),
                     None => false,
@@ -275,13 +286,13 @@ pub fn preview_external(path: String, engine: String) -> bool {
             if cfg!(target_os = "macos") {
                 spawn({
                     let mut c = Command::new("qlmanage");
-                    c.args(["-p", &path]);
+                    c.args(["-p", path]);
                     c
                 })
             } else if cfg!(target_os = "linux") {
                 spawn({
                     let mut c = Command::new("sushi");
-                    c.arg(&path);
+                    c.arg(path);
                     c
                 })
             } else {

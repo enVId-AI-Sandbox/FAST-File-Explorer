@@ -310,33 +310,43 @@ pub async fn term_attach(app: AppHandle, state: State<'_, Shared>, sid: String) 
 }
 
 #[tauri::command]
-pub fn term_input(app: AppHandle, state: State<'_, Shared>, sid: String, data: String) -> CmdResult<()> {
-    if is_ssh_sid(&sid) {
-        let bytes = B64.decode(&data).map_err(|e| e.to_string())?;
-        if let Some(entry) = state.inner().terminal.ssh.lock().get(&sid).cloned() {
-            if let Some(term) = &entry.lock().term {
-                term.write(bytes);
+pub async fn term_input(app: AppHandle, state: State<'_, Shared>, sid: String, data: String) -> CmdResult<()> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if is_ssh_sid(&sid) {
+            let bytes = B64.decode(&data).map_err(|e| e.to_string())?;
+            if let Some(entry) = st.terminal.ssh.lock().get(&sid).cloned() {
+                if let Some(term) = &entry.lock().term {
+                    term.write(bytes);
+                }
             }
+            return Ok(());
         }
-        return Ok(());
-    }
-    connect(&app, state.inner())?.send(Request::Input { sid, data })
+        connect(&app, &st)?.send(Request::Input { sid, data })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn term_resize(app: AppHandle, state: State<'_, Shared>, sid: String, cols: u16, rows: u16) -> CmdResult<()> {
-    if is_ssh_sid(&sid) {
-        if let Some(entry) = state.inner().terminal.ssh.lock().get(&sid).cloned() {
-            let mut s = entry.lock();
-            s.info.cols = cols.max(2);
-            s.info.rows = rows.max(2);
-            if let Some(term) = &s.term {
-                term.resize(cols, rows);
+pub async fn term_resize(app: AppHandle, state: State<'_, Shared>, sid: String, cols: u16, rows: u16) -> CmdResult<()> {
+    let st = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if is_ssh_sid(&sid) {
+            if let Some(entry) = st.terminal.ssh.lock().get(&sid).cloned() {
+                let mut s = entry.lock();
+                s.info.cols = cols.max(2);
+                s.info.rows = rows.max(2);
+                if let Some(term) = &s.term {
+                    term.resize(cols, rows);
+                }
             }
+            return Ok(());
         }
-        return Ok(());
-    }
-    connect(&app, state.inner())?.send(Request::Resize { sid, cols, rows })
+        connect(&app, &st)?.send(Request::Resize { sid, cols, rows })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// kill, remove, clear, title or cwd: the small requests.

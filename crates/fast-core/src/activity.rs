@@ -344,6 +344,14 @@ pub fn clear() {
     with(|l| l.clear());
 }
 
+/// Drop buffered events and shrink backing capacity during explicit memory compaction.
+pub fn clear_and_shrink() {
+    with(|l| {
+        l.events.clear();
+        l.events.shrink_to_fit();
+    });
+}
+
 pub fn export() -> String {
     with(|l| l.export()).unwrap_or_default()
 }

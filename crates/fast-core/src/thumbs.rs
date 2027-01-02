@@ -91,9 +91,9 @@ impl Default for Options {
 }
 
 /// Decoder memory ceiling; protects against decompression bombs.
-const MAX_DECODE_BYTES: u64 = 384 * 1024 * 1024;
-/// Higher ceiling when no source file size limit is imposed (e.g. high-memory / God-like tiers).
-const UNLOCKED_DECODE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_DECODE_BYTES: u64 = 96 * 1024 * 1024;
+/// Higher ceiling when no source file size limit is imposed (still bounded to stop multi-GB spikes).
+const UNLOCKED_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 /// Skip very large sources: decoding them costs more than the preview is worth.
 const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 /// How long an outside program may take to render one thumbnail.
@@ -376,9 +376,19 @@ pub(crate) fn encode(img: image::DynamicImage) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn decode_limited(raw: &[u8], what: &str) -> Result<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|e| CoreError::Invalid(format!("{what}: {e}")))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    reader.decode().map_err(|e| CoreError::Invalid(format!("{what}: {e}")))
+}
+
 /// Scale an image another program made down to at most `px` on its longest side, as PNG.
 pub fn fit(png: &[u8], px: u32) -> Result<Vec<u8>> {
-    let img = image::load_from_memory(png).map_err(|e| CoreError::Invalid(format!("cannot read the rendered preview: {e}")))?;
+    let img = decode_limited(png, "cannot read the rendered preview")?;
     if img.width().max(img.height()) <= px {
         return Ok(png.to_vec());
     }
@@ -422,7 +432,7 @@ pub fn via_local_copy(path: &Path, px: u32, opts: &Options, head_bytes: u64, max
 
 /// A device's own preview picture (JPEG, usually), shrunk to `px` and made into a PNG.
 pub fn from_device(raw: &[u8], px: u32) -> Result<Vec<u8>> {
-    let img = image::load_from_memory(raw).map_err(|e| CoreError::Invalid(format!("cannot read the device's preview: {e}")))?;
+    let img = decode_limited(raw, "cannot read the device's preview")?;
     let px = px.clamp(16, 512);
     if img.width().max(img.height()) <= px {
         return encode(img);

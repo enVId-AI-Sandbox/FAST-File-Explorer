@@ -301,6 +301,25 @@ impl History {
         }
     }
 
+    /// Reclaim unreferenced route/device strings kept in `names` after trimming.
+    pub fn compact_names(&mut self) {
+        let mut used: Vec<u16> = self.records.iter().flat_map(|r| [r.src, r.dst]).collect();
+        used.sort_unstable();
+        used.dedup();
+        if used.len() == self.names.len() {
+            self.names.shrink_to_fit();
+            return;
+        }
+        let remap = |old: u16| used.binary_search(&old).unwrap_or(0) as u16;
+        let names: Vec<String> = used.iter().map(|&i| self.names[i as usize].clone()).collect();
+        for r in &mut self.records {
+            r.src = remap(r.src);
+            r.dst = remap(r.dst);
+        }
+        self.names = names;
+        self.names.shrink_to_fit();
+    }
+
     /// Add a finished transfer. Transfers that teach nothing (cancelled,
     /// failed, too short to time) are ignored; instant moves are kept for the record.
     /// Returns whether a record was stored.

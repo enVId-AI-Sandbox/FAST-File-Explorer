@@ -309,6 +309,12 @@ mod imp {
         });
     }
 
+    #[cfg(windows)]
+    pub(super) fn clear_cache() {
+        SHELL_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        *SHELL.lock() = None;
+    }
+
     fn shell_items() -> Result<Vec<trash::TrashItem>> {
         #[cfg(windows)]
         {
@@ -666,6 +672,12 @@ pub fn purge(ids: &[String]) -> Result<usize> {
 /// Delete everything in the bin for good.
 pub fn empty() -> Result<usize> {
     imp::empty()
+}
+
+/// Drop cached Recycle Bin listings during explicit memory compaction.
+pub fn clear_cache() {
+    #[cfg(windows)]
+    imp::clear_cache();
 }
 
 #[cfg(test)]
